@@ -1,0 +1,54 @@
+# Client contract changes found in Gate 0
+
+What a client of the coordinator sees differently from (a) the Accounts UI's
+Stellar requirements spec and (b) Guardian's current EVM API, as built in the
+Gate 0 prototype. The generated OpenAPI documents are in `docs/openapi/`
+(`cargo run -p coordinator-server --bin gen-openapi`; a test fails when they are
+stale). Each item names whether it needs agreement before production.
+
+## Both families
+
+| Change | Source | Needs agreement |
+|---|---|---|
+| `409 session_changed` (retryable) when verify or logout presents a session cookie that is unknown, expired, revoked or replaced, including a change between lookup and commit. No `Set-Cookie` is sent, so a losing request cannot replace the winning cookie. A refused join leaves its challenge usable for a retry with the current cookie | RFC 0003 4.3; amends Stellar SESS-6, SESS-11, SESS-16 | yes, Q1 |
+| Logout with no cookie returns 200 and clears the cookie; with a stale cookie it returns `session_changed` and clears nothing | RFC 0003 4.3; amends SESS-11 | yes, Q1 |
+| `404 not_found` (JSON) for a path that is no operation | not defined by the Stellar spec | yes |
+| `409 account_settings_conflict` when an account is registered again with different settings (for EVM, another validator); the stored settings, `created_at` and pause are kept | RFC 0003 5.2 | yes |
+| `409 pending_proposals_limit` on create when the operator sets `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`; returning an existing proposal does not count against it | Stellar PROP-17, RFC 0003 4.4 | no |
+| A create, approve, cancel or registration whose session is revoked, rotated or loses the acting signer while the request runs gets `401 authentication_failed` | RFC 0003 4.3 | no |
+| Every rejected request body is `400 invalid_input`, including a missing or wrong `Content-Type` (the framework's 415); an oversized body is `413 request_too_large` with `meta.limit_bytes`; a wrong method is `405 invalid_input` | Stellar ERR-1 | no |
+| `GET /status` has no `environment` or `sessions.max_ttl_seconds`; it has `domains.stellar` and `domains.evm`, each with `deployment_id`, `session_ttl_seconds`, `networks[{name, ...}]` and `health` | RFC 0003 4.2; breaking for Guardian clients | yes |
+| Proposals and bundles of every family share a skeleton: `proposal_id`, `account_id`, `network`, `account_address`, `payload`, `proposer`, `signatures[{signer_id, kind, value, signed_at}]`, `created_at`; family fields come on top. `value` keeps the family's encoding: base64 for Stellar (its spec), `0x` hex for EVM | alignment after the EVM port | no |
+| `409 session_signer_limit` when a verify would exceed the signers a session may hold; Stellar keeps the spec's `stellar_session_signer_limit` until the spec adopts the common code | common code | yes, Q16 |
+| One cookie per (family, network): `__Host-guardian_<family>_session_<network>` with `Secure`, or `guardian_<family>_session_<network>` when the operator disables `Secure` for local HTTP | Stellar SESS-10 | no |
+| Every operation's OpenAPI entry lists 200, 400, 405, 500 and the other statuses it can return; error codes are listed in the document description | Stellar SCOPE-7, EVM-5 | no |
+
+## Stellar, against the requirements spec
+
+| Change | Source | Needs agreement |
+|---|---|---|
+| Only Ed25519 signers in Gate 0; WebAuthn and delegated proofs and signatures return `invalid_input` with a "not implemented in Gate 0" detail | Gate 0 scope | no (temporary) |
+| No pagination yet; the list response is `{proposals: [...]}` as in PROP-22 | Q3 open | yes, Q3 |
+| No per-endpoint rate limits (LIM-17) yet | Gate 0 scope | no (temporary) |
+| A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (LIFE-13 says delete) | RFC 0003 6.3 | yes, Q15 |
+
+## EVM, against Guardian's current `/evm` API
+
+The coordinator's EVM family is a new contract, not a drop-in for Guardian's.
+
+| Area | Guardian today | Coordinator prototype |
+|---|---|---|
+| Challenge | `GET /evm/auth/challenge?address=` | `POST /evm/auth/challenge` `{network: "<chain id>", signer_id: "<address>"}`, same as Stellar |
+| Login message | EIP-712 `GuardianEvmSession {wallet, nonce, issued_at, expires_at}`, domain `{name: "Guardian EVM Session", version: "1"}` | EIP-712 `GuardianEvmSession {wallet, deployment, nonce, issuedAt, expiresAt}`, domain `{name: "Guardian Coordinator EVM Session", version: "1", chainId}`; the deployment id is signed (EVM-9) |
+| Verify | `{address, nonce, signature}` | `{network, signer_id, nonce, proof: {kind: "eip712", value}}`; sessions can hold several signers |
+| Register | `{chain_id, account_address, multisig_validator_address}`; response includes `signers`, `threshold` | `{network, account_address, multisig_validator_address, signer_id}`; response has `multisig_validator_address`, `signers`, `threshold` |
+| Validator check | not installed: `502 rpc_validation_failed` | not installed: `400 evm_validator_not_installed`, at registration and create |
+| Nonce | uint256, key in the high 192 bits | the same; a value above 2^256 - 1 or not canonical decimal is `400 invalid_input` |
+| Execution detection | EntryPoint nonce read at the latest block | read at the finalized block, so an executed proposal stays visible until the consuming block is final (RFC 6.3); create refuses a nonce already used at the latest block |
+| Create, approve, cancel | no acting signer field; signature is a bare hex string | `signer_id` names the acting signer; `signature: {kind: "ecdsa", value}`; `ttl_seconds` capped at 608,400 (EVM-7) |
+| List | 403 for the whole list if the caller is absent from one proposal | omits proposals the session's signers are not members of (EVM-2) |
+| Approve | read, append, unconditional write (concurrent approvals can be lost) | one row per signature; concurrent approvals are all kept (EVM-3) |
+| Executable | withheld until the validator threshold is met; `{hash, payload, signatures, signers}` | returns every collected signature, as Stellar does (Q6), as `{proposal_id, account_id, network, account_address, user_op_hash, nonce, payload, signatures[{signer_id, kind, value}]}`; the proposal's `signer_snapshot` carries `threshold` so clients decide readiness |
+| Proposal object | `chain_id`, flat `signatures[{signer, signature}]` | `network`, `signer_snapshot{multisig_validator_address, threshold, signers[{signer_id, kind}]}`, `signatures[{signer_id, kind, value, signed_at}]` |
+| Errors | `{code, message, meta}` except framework rejections | `{code, message, meta}` for every non-2xx (EVM-4) |
+| Cookie | no `Secure` | `Secure` and `__Host-` by default (EVM-6) |

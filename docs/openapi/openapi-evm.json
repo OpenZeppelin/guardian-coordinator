@@ -1,0 +1,1633 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Guardian Coordinator: evm",
+    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, unsupported_for_network, authentication_failed, signer_not_authorized, authorization_failed, account_not_found, proposal_not_found, proposal_already_signed, invalid_proposal_signature, pending_proposals_limit, GUARDIAN_ACCOUNT_PAUSED, rpc_unavailable, rpc_validation_failed, storage_error, rate_limit_exceeded, session_changed, account_settings_conflict, session_signer_limit, unsupported_evm_chain, invalid_evm_proposal, evm_validator_not_installed.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/evm/accounts": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Register an account",
+        "operationId": "evm_register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/auth/challenge": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Issue a login challenge",
+        "operationId": "evm_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvmChallenge"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/auth/logout": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "End the session, or remove one signer",
+        "operationId": "evm_logout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/auth/verify": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Verify a login proof; creates a session or adds the signer to one",
+        "operationId": "evm_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/proposals": {
+      "get": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "List the account's active proposals visible to the session",
+        "operationId": "evm_list",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Create a proposal with the proposer's signature",
+        "operationId": "evm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvmProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/proposals/{proposal_id}": {
+      "get": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Get a proposal",
+        "operationId": "evm_get",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvmProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/proposals/{proposal_id}/approve": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Add a signature",
+        "operationId": "evm_approve",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvmProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/proposals/{proposal_id}/cancel": {
+      "post": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Delete the coordinator's copy of a proposal",
+        "operationId": "evm_cancel",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/evm/proposals/{proposal_id}/executable": {
+      "get": {
+        "tags": [
+          "evm"
+        ],
+        "summary": "Get every collected signature for submission",
+        "operationId": "evm_executable",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvmBundle"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApproveRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id",
+          "signature"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "BundleSignature": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind",
+          "value"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "CancelRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChallengeRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id",
+          "user_op_hash",
+          "nonce",
+          "ttl_seconds",
+          "payload",
+          "signature"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "user_op_hash": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "meta"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "meta": {
+            "type": "object"
+          }
+        }
+      },
+      "EvmBundle": {
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "account_id",
+          "network",
+          "account_address",
+          "user_op_hash",
+          "nonce",
+          "payload",
+          "signatures"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BundleSignature"
+            }
+          },
+          "user_op_hash": {
+            "type": "string"
+          }
+        }
+      },
+      "EvmChallenge": {
+        "type": "object",
+        "required": [
+          "deployment_id",
+          "network",
+          "signer_id",
+          "nonce",
+          "issued_at",
+          "expires_at",
+          "typed_data"
+        ],
+        "properties": {
+          "deployment_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "typed_data": {
+            "type": "object"
+          }
+        }
+      },
+      "EvmProposal": {
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "account_id",
+          "network",
+          "account_address",
+          "user_op_hash",
+          "nonce",
+          "expires_at",
+          "payload",
+          "proposer",
+          "signer_snapshot",
+          "signatures",
+          "created_at"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "proposer": {
+            "type": "string"
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProposalSignature"
+            }
+          },
+          "signer_snapshot": {
+            "$ref": "#/components/schemas/SignerSnapshotView"
+          },
+          "user_op_hash": {
+            "type": "string"
+          }
+        }
+      },
+      "LogoutRequest": {
+        "type": "object",
+        "required": [
+          "network"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProofInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProposalList": {
+        "type": "object",
+        "required": [
+          "proposals"
+        ],
+        "properties": {
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvmProposal"
+            }
+          }
+        }
+      },
+      "ProposalSignature": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind",
+          "value",
+          "signed_at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "signed_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "account_address",
+          "multisig_validator_address",
+          "signer_id"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "multisig_validator_address": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RegisterResponse": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "account_id",
+              "network",
+              "account_address",
+              "created_at"
+            ],
+            "properties": {
+              "account_address": {
+                "type": "string"
+              },
+              "account_id": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/RegistrationDetails"
+          }
+        ]
+      },
+      "RegistrationDetails": {
+        "type": "object",
+        "required": [
+          "multisig_validator_address",
+          "signers",
+          "threshold"
+        ],
+        "properties": {
+          "multisig_validator_address": {
+            "type": "string"
+          },
+          "signers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SignerSnapshotView": {
+        "type": "object",
+        "required": [
+          "multisig_validator_address",
+          "threshold",
+          "signers"
+        ],
+        "properties": {
+          "multisig_validator_address": {
+            "type": "string"
+          },
+          "signers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotSignerView"
+            }
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SignerView": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "signer_kind"
+        ],
+        "properties": {
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_kind": {
+            "type": "string"
+          }
+        }
+      },
+      "SnapshotSignerView": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SuccessResponse": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VerifyRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id",
+          "nonce",
+          "proof"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "VerifyResponse": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id",
+          "signer_kind",
+          "signers",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_kind": {
+            "type": "string"
+          },
+          "signers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignerView"
+            }
+          }
+        }
+      }
+    }
+  }
+}

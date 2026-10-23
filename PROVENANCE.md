@@ -1,0 +1,34 @@
+# Provenance of code copied from Guardian
+
+Code copied from [Guardian](https://github.com/OpenZeppelin/guardian) stays under
+Guardian's license, AGPL-3.0 (`LICENSE`, copied from Guardian at `c8621dc5`).
+Each row records where a file came from and how it changed, so that security
+fixes in Guardian can be checked against the copy.
+
+| File here | Guardian source | Guardian commit | Change |
+|---|---|---|---|
+| `LICENSE` | `LICENSE` | `c8621dc5` | none |
+| `.specify/scripts/bash/check-prerequisites.sh`, `common.sh`, `create-new-feature.sh`, `setup-plan.sh` | same paths | `c8621dc5` | none |
+| `.specify/scripts/bash/update-agent-context.sh` | same path | `c8621dc5` | project description, commands and working rules rewritten for the coordinator |
+| `.specify/templates/{spec,plan,tasks}-template.md` | same paths (untracked in Guardian, from a local checkout) | n/a | none |
+| `speckit/constitution.md`, `.specify/memory/constitution.md` | `speckit/constitution.md` | `c8621dc5` | rewritten for the coordinator; structure and governance kept |
+| `speckit/README.md` | `speckit/README.md` | `c8621dc5` | adapted |
+| `crates/core/src/middleware/body_limit.rs` | `crates/server/src/middleware/body_limit.rs` | `c8621dc5` | none |
+| `crates/core/src/middleware/client_ip.rs` | `crates/server/src/middleware/client_ip.rs` | `c8621dc5` | tonic `TcpConnectInfo` fallback removed (HTTP only); `extract_client_ip` made `pub` |
+| `crates/core/src/middleware/cors.rs` | `crates/server/src/middleware/cors.rs` | `c8621dc5` | allowed methods reduced to GET, POST, OPTIONS; Miden request-signing headers (`x-pubkey`, `x-signature`, `x-timestamp`, `x-auth-format`) removed, only `content-type` allowed; test adjusted |
+| `crates/network-api/src/secret/{ct,digest,wrappers}.rs` (moved from core on 2026-10-22) | `crates/server/src/secret/{ct,digest,wrappers}.rs` | `c8621dc5` | `pub(crate)` made `pub`; `is_empty` added to `SecretBytes` and `SecretString` (clippy `len_without_is_empty` on public types) |
+| `crates/network-api/src/secret/mod.rs` | `crates/server/src/secret/mod.rs` | `c8621dc5` | re-exports made `pub`; doc wording |
+| `crates/network-api/src/secret/tests.rs` | `crates/server/src/secret/tests.rs` | `c8621dc5` | DTO assertions moved to `crates/core/src/lib.rs` (they name core types) |
+| `crates/core/src/error.rs`, `crates/network-api/src/error.rs` | `crates/server/src/error.rs` (envelope and `IntoResponse` only) | `c8621dc5` | rewritten: `WireError` trait and `CommonError` (the shared codes) in `network-api`, so network crates need not depend on core; `ApiError` and `IntoResponse` in core; open `meta` map; code registry with exhaustiveness test; Miden codes and gRPC conversion dropped |
+| `crates/core/src/storage/mod.rs` (`run_migrations`) | `crates/server/src/storage/postgres.rs` (`run_migrations`, `MIGRATION_ADVISORY_LOCK_KEY`) | `c8621dc5` | own advisory lock key; takes a `CredentialUrl` and logs only scheme and host; pool builder without TLS (Guardian's TLS verification is not copied yet) |
+
+| `crates/evm/tests/contracts/src/Mocks.sol` | `.agents/skills/smoke-test-evm-proposal-support/scripts/deploy-smoke-module.sh` (inline mock contracts) | `c8621dc5` | rewritten: validator takes any signer list; `getSigners` uses `uint64` like the real validator (Guardian's mock declares `uint256`) |
+
+| `packages/evm-client/src/*` | `packages/guardian-evm-client/src/*` (MIT) | `c8621dc5` | rewritten for the coordinator contract: same method set and Node cookie handling, new request and response shapes, a signer interface instead of a wallet provider, response validation, challenge checks before signing, `message` and `meta` on errors |
+
+## Copied from the Accounts UI
+
+| File here | Source | Commit | Change |
+|---|---|---|---|
+| `crates/stellar/tests/contracts/*.wasm` (account, verifiers, policies, factory) | `openzeppelin-accounts-ui` `apps/accounts-ui/contracts/stellar-artifacts/` | `f5411598` | none; every SHA-256 matches the spec's Table 7-1 |
+| `crates/stellar/tests/vectors/guardian-stellar-test-vectors.json` | `openzeppelin-accounts-ui` `docs/specs/guardian-stellar-test-vectors.json` (private repository) | `afdb83b0` (2026-10-20) | none; replaced whole when the Accounts UI team regenerates it (their spec §0.2) |

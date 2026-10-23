@@ -1,0 +1,201 @@
+mod common;
+
+use common::*;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn status_lists_the_configured_network() {
+    let base = start().await;
+    let status: Value = reqwest::get(format!("{base}/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stellar = &status["domains"]["stellar"];
+    assert_eq!(stellar["deployment_id"], DEPLOYMENT);
+    assert_eq!(stellar["session_ttl_seconds"], 28800);
+    assert_eq!(stellar["networks"][0]["name"], NETWORK);
+    assert!(
+        !status.to_string().contains("localhost:8000"),
+        "status must not expose RPC URLs"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn login_creates_a_session_and_the_challenge_is_single_use() {
+    let base = start().await;
+    let a = key(0x44);
+    let challenge = challenge(&base, &a).await;
+    let body = verify_body(&a, &challenge, &message(&challenge));
+
+    let first = post(&base, "/stellar/auth/verify", body.clone(), None).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.body["signer_kind"], "ed25519");
+    assert_eq!(signer_ids(&first.body), vec![a.signer_id.clone()]);
+    let cookie = first.set_cookie.expect("a new session sets a cookie");
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+
+    let replay = post(&base, "/stellar/auth/verify", body, None).await;
+    assert_eq!(replay.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(replay.body["code"], "authentication_failed");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn proofs_for_another_deployment_or_with_bad_encoding_fail() {
+    let base = start().await;
+    let a = key(0x44);
+
+    let challenge = challenge(&base, &a).await;
+    let mut other = challenge.clone();
+    other["deployment_id"] = json!("other.example.org");
+    let reply = post(
+        &base,
+        "/stellar/auth/verify",
+        verify_body(&a, &challenge, &message(&other)),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.body["code"], "authentication_failed");
+
+    let mut body = verify_body(&a, &challenge, &message(&challenge));
+    body["proof"]["value"] = json!("not base64");
+    let reply = post(&base, "/stellar/auth/verify", body, None).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.body["code"], "invalid_input");
+
+    let reply = post(
+        &base,
+        "/stellar/auth/challenge",
+        json!({"network": "stellar-nowhere", "signer_id": a.signer_id}),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.body["code"], "unsupported_stellar_network");
+    assert_eq!(reply.body["meta"]["network"], "stellar-nowhere");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_second_signer_joins_and_the_old_token_stops_working() {
+    let base = start().await;
+    let (a, b) = (key(0x44), key(0x45));
+    let first = login(&base, &a, None).await;
+    let t0 = token_of(&first.set_cookie.unwrap());
+
+    let joined = login(&base, &b, Some(&t0)).await;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
+    assert_eq!(
+        signer_ids(&joined.body),
+        vec![a.signer_id.clone(), b.signer_id.clone()]
+    );
+    assert_eq!(
+        joined.body["expires_at"], first.body["expires_at"],
+        "joining keeps the expiry"
+    );
+    let t1 = token_of(&joined.set_cookie.expect("a join rotates the token"));
+    assert_ne!(t0, t1);
+
+    let again = login(&base, &a, Some(&t1)).await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert!(
+        again.set_cookie.is_none(),
+        "re-verifying a held signer keeps the token"
+    );
+
+    let stale = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK}),
+        Some(&t0),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.body["code"], "session_changed");
+    assert!(
+        stale.set_cookie.is_none(),
+        "a stale logout must not clear the newer cookie"
+    );
+
+    let removed = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK, "signer_id": b.signer_id}),
+        Some(&t1),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    assert!(removed.set_cookie.is_none());
+
+    let revoked = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK}),
+        Some(&t1),
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::OK);
+    assert!(revoked.set_cookie.unwrap().contains("Max-Age=0"));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn concurrent_joins_never_replace_the_winning_cookie() {
+    let base = start().await;
+    let (a, b, c) = (key(0x44), key(0x45), key(0x46));
+    for round in 0..10 {
+        let t0 = token_of(&login(&base, &a, None).await.set_cookie.unwrap());
+        let (cb, cc) = (challenge(&base, &b).await, challenge(&base, &c).await);
+        let (rb, rc) = tokio::join!(
+            post(
+                &base,
+                "/stellar/auth/verify",
+                verify_body(&b, &cb, &message(&cb)),
+                Some(&t0)
+            ),
+            post(
+                &base,
+                "/stellar/auth/verify",
+                verify_body(&c, &cc, &message(&cc)),
+                Some(&t0)
+            ),
+        );
+        let (winner, loser, loser_key, loser_challenge) = match (rb.status, rc.status) {
+            (StatusCode::OK, StatusCode::CONFLICT) => (rb, rc, &c, &cc),
+            (StatusCode::CONFLICT, StatusCode::OK) => (rc, rb, &b, &cb),
+            other => panic!("round {round}: expected one winner and one conflict, got {other:?}"),
+        };
+        assert_eq!(loser.body["code"], "session_changed");
+        assert!(
+            loser.set_cookie.is_none(),
+            "round {round}: the loser must not set a cookie"
+        );
+        assert_eq!(signer_ids(&winner.body).len(), 2);
+        let t1 = token_of(&winner.set_cookie.unwrap());
+
+        let retry = post(
+            &base,
+            "/stellar/auth/verify",
+            verify_body(loser_key, loser_challenge, &message(loser_challenge)),
+            Some(&t1),
+        )
+        .await;
+        assert_eq!(
+            retry.status,
+            StatusCode::OK,
+            "round {round}: {}",
+            retry.body
+        );
+        assert_eq!(
+            signer_ids(&retry.body).len(),
+            3,
+            "the conflict left the challenge usable"
+        );
+    }
+}

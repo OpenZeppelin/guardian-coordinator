@@ -1,0 +1,548 @@
+use chrono::{DateTime, Utc};
+use coordinator_network_api::{
+    AcceptedSignature, AccountTarget, Admission, CommonError, Expiry, StoredProposal,
+    StoredSignature,
+};
+use diesel::prelude::*;
+use diesel::result::{DatabaseErrorKind, Error as DieselError};
+use diesel_async::scoped_futures::ScopedFutureExt;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use serde_json::Value;
+
+use crate::auth::guard::{GuardError, SessionGuard, lock_session_share};
+use crate::storage::PgPool;
+use crate::storage::schema::{accounts, proposal_signatures, proposals};
+
+pub const REPRESENTATION_VERSION: i32 = 1;
+
+fn storage(error: impl std::fmt::Display) -> CommonError {
+    CommonError::StorageError {
+        detail: error.to_string(),
+    }
+}
+
+struct TxError(CommonError);
+
+impl From<DieselError> for TxError {
+    fn from(error: DieselError) -> Self {
+        TxError(storage(error))
+    }
+}
+
+impl From<GuardError> for TxError {
+    fn from(error: GuardError) -> Self {
+        TxError(error.into())
+    }
+}
+
+impl From<CommonError> for TxError {
+    fn from(error: CommonError) -> Self {
+        TxError(error)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProposalLimits {
+    pub max_active_per_account: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AccountRow {
+    pub address: String,
+    pub settings: Value,
+    pub created_at: DateTime<Utc>,
+    pub paused_at: Option<DateTime<Utc>>,
+    pub paused_reason: Option<String>,
+}
+
+pub type RawProposal = StoredProposal<Value, Value>;
+
+pub enum CreateOutcome {
+    Created(RawProposal),
+    Existing(RawProposal),
+}
+
+#[derive(Clone)]
+pub struct ProposalStore {
+    pool: PgPool,
+    limits: ProposalLimits,
+}
+
+#[derive(Queryable)]
+struct ProposalRecord {
+    instance_id: i64,
+    proposal_id: String,
+    account_id: String,
+    network: String,
+    network_identity: String,
+    proposer: String,
+    payload: String,
+    facts: Value,
+    snapshot: Value,
+    created_at: DateTime<Utc>,
+    created_at_ledger: Option<i64>,
+    address: String,
+}
+
+type ProposalColumns = (
+    proposals::instance_id,
+    proposals::proposal_id,
+    proposals::account_id,
+    proposals::network,
+    proposals::network_identity,
+    proposals::proposer,
+    proposals::payload,
+    proposals::facts,
+    proposals::snapshot,
+    proposals::created_at,
+    proposals::created_at_ledger,
+    accounts::address,
+);
+
+const PROPOSAL_COLUMNS: ProposalColumns = (
+    proposals::instance_id,
+    proposals::proposal_id,
+    proposals::account_id,
+    proposals::network,
+    proposals::network_identity,
+    proposals::proposer,
+    proposals::payload,
+    proposals::facts,
+    proposals::snapshot,
+    proposals::created_at,
+    proposals::created_at_ledger,
+    accounts::address,
+);
+
+type SignatureRow = (String, String, Vec<u8>, Value, DateTime<Utc>);
+
+async fn load_signatures(
+    conn: &mut AsyncPgConnection,
+    instance_id: i64,
+) -> Result<Vec<StoredSignature>, DieselError> {
+    let rows: Vec<SignatureRow> = proposal_signatures::table
+        .filter(proposal_signatures::instance_id.eq(instance_id))
+        .order(proposal_signatures::accepted_seq.asc())
+        .select((
+            proposal_signatures::signer_id,
+            proposal_signatures::signer_kind,
+            proposal_signatures::value,
+            proposal_signatures::details,
+            proposal_signatures::signed_at,
+        ))
+        .load(conn)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(signer_id, kind, value, details, signed_at)| StoredSignature {
+                signer_id,
+                kind,
+                value,
+                details,
+                signed_at_ms: signed_at.timestamp_millis(),
+            },
+        )
+        .collect())
+}
+
+async fn assemble(
+    conn: &mut AsyncPgConnection,
+    record: ProposalRecord,
+) -> Result<RawProposal, DieselError> {
+    Ok(StoredProposal {
+        signatures: load_signatures(conn, record.instance_id).await?,
+        instance_id: record.instance_id,
+        proposal_id: record.proposal_id,
+        account: AccountTarget {
+            account_id: record.account_id,
+            network: record.network,
+            address: record.address,
+        },
+        network_identity: record.network_identity,
+        proposer: record.proposer,
+        facts: record.facts,
+        snapshot: record.snapshot,
+        payload: record.payload,
+        created_at_ms: record.created_at.timestamp_millis(),
+        created_at_ledger: record.created_at_ledger,
+    })
+}
+
+async fn load_instance(
+    conn: &mut AsyncPgConnection,
+    instance_id: i64,
+) -> Result<Option<RawProposal>, DieselError> {
+    let record: Option<ProposalRecord> = proposals::table
+        .inner_join(accounts::table)
+        .filter(proposals::instance_id.eq(instance_id))
+        .select(PROPOSAL_COLUMNS)
+        .first(conn)
+        .await
+        .optional()?;
+    match record {
+        Some(record) => assemble(conn, record).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+enum AccountLock {
+    Share,
+    Update,
+}
+
+async fn lock_active_account(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    mode: AccountLock,
+) -> Result<(), TxError> {
+    let query = accounts::table
+        .filter(accounts::account_id.eq(account_id))
+        .select((accounts::paused_at, accounts::paused_reason));
+    let pause: Option<(Option<DateTime<Utc>>, Option<String>)> = match mode {
+        AccountLock::Share => query.for_share().first(conn).await.optional()?,
+        AccountLock::Update => query.for_update().first(conn).await.optional()?,
+    };
+    match pause {
+        None => Err(TxError(CommonError::AccountNotFound)),
+        Some((Some(paused_at), paused_reason)) => Err(TxError(CommonError::AccountPaused {
+            paused_at,
+            paused_reason,
+        })),
+        Some((None, _)) => Ok(()),
+    }
+}
+
+async fn lock_instance(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    instance_id: i64,
+    mode: AccountLock,
+) -> Result<(), TxError> {
+    let query = proposals::table
+        .filter(proposals::instance_id.eq(instance_id))
+        .filter(proposals::account_id.eq(account_id))
+        .select(proposals::instance_id);
+    let found: Option<i64> = match mode {
+        AccountLock::Share => query.for_share().first(conn).await.optional()?,
+        AccountLock::Update => query.for_update().first(conn).await.optional()?,
+    };
+    found
+        .map(|_| ())
+        .ok_or(TxError(CommonError::ProposalNotFound))
+}
+
+async fn insert_signature(
+    conn: &mut AsyncPgConnection,
+    instance_id: i64,
+    signature: &AcceptedSignature,
+    now: DateTime<Utc>,
+) -> Result<(), DieselError> {
+    diesel::insert_into(proposal_signatures::table)
+        .values((
+            proposal_signatures::instance_id.eq(instance_id),
+            proposal_signatures::signer_id.eq(&signature.signer_id),
+            proposal_signatures::signer_kind.eq(&signature.kind),
+            proposal_signatures::value.eq(&signature.value),
+            proposal_signatures::details.eq(&signature.details),
+            proposal_signatures::signed_at.eq(now),
+        ))
+        .execute(conn)
+        .await
+        .map(|_| ())
+}
+
+impl ProposalStore {
+    pub fn new(pool: PgPool, limits: ProposalLimits) -> Self {
+        Self { pool, limits }
+    }
+
+    async fn conn(
+        &self,
+    ) -> Result<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>, CommonError>
+    {
+        self.pool.get().await.map_err(storage)
+    }
+
+    pub async fn register(
+        &self,
+        guard: &SessionGuard,
+        account: &AccountTarget,
+        settings: Value,
+    ) -> Result<DateTime<Utc>, CommonError> {
+        let mut conn = self.conn().await?;
+        conn.transaction::<_, TxError, _>(|conn| {
+            async move {
+                let now = Utc::now();
+                let session = lock_session_share(conn, guard).await?;
+                session.still_live()?;
+                let inserted: Option<DateTime<Utc>> = diesel::insert_into(accounts::table)
+                    .values((
+                        accounts::account_id.eq(&account.account_id),
+                        accounts::family.eq(guard.family),
+                        accounts::network.eq(&account.network),
+                        accounts::address.eq(&account.address),
+                        accounts::settings.eq(&settings),
+                        accounts::registered_by.eq(&guard.signer_id),
+                        accounts::created_at.eq(now),
+                        accounts::updated_at.eq(now),
+                    ))
+                    .on_conflict(accounts::account_id)
+                    .do_nothing()
+                    .returning(accounts::created_at)
+                    .get_result(conn)
+                    .await
+                    .optional()?;
+                if let Some(created_at) = inserted {
+                    return Ok(created_at);
+                }
+                let (stored, created_at): (Value, DateTime<Utc>) = accounts::table
+                    .filter(accounts::account_id.eq(&account.account_id))
+                    .select((accounts::settings, accounts::created_at))
+                    .for_update()
+                    .first(conn)
+                    .await?;
+                if stored != settings {
+                    return Err(TxError(CommonError::AccountSettingsConflict));
+                }
+                diesel::update(
+                    accounts::table.filter(accounts::account_id.eq(&account.account_id)),
+                )
+                .set((
+                    accounts::registered_by.eq(&guard.signer_id),
+                    accounts::updated_at.eq(now),
+                ))
+                .execute(conn)
+                .await?;
+                Ok(created_at)
+            }
+            .scope_boxed()
+        })
+        .await
+        .map_err(|TxError(error)| error)
+    }
+
+    pub async fn account(&self, account_id: &str) -> Result<Option<AccountRow>, CommonError> {
+        let mut conn = self.conn().await?;
+        type Columns = (
+            String,
+            Value,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+        );
+        let row: Option<Columns> = accounts::table
+            .filter(accounts::account_id.eq(account_id))
+            .select((
+                accounts::address,
+                accounts::settings,
+                accounts::created_at,
+                accounts::paused_at,
+                accounts::paused_reason,
+            ))
+            .first(&mut conn)
+            .await
+            .optional()
+            .map_err(storage)?;
+        Ok(row.map(
+            |(address, settings, created_at, paused_at, paused_reason)| AccountRow {
+                address,
+                settings,
+                created_at,
+                paused_at,
+                paused_reason,
+            },
+        ))
+    }
+
+    pub async fn create(
+        &self,
+        guard: &SessionGuard,
+        account: &AccountTarget,
+        proposer_kind: &str,
+        admission: Admission<Value, Value>,
+    ) -> Result<CreateOutcome, CommonError> {
+        let limit = self.limits.max_active_per_account;
+        let mut conn = self.conn().await?;
+        conn.transaction::<_, TxError, _>(|conn| {
+            async move {
+                let now = Utc::now();
+                let session = lock_session_share(conn, guard).await?;
+                lock_active_account(conn, &account.account_id, AccountLock::Update).await?;
+                let existing: Option<ProposalRecord> = proposals::table
+                    .inner_join(accounts::table)
+                    .filter(proposals::account_id.eq(&account.account_id))
+                    .filter(proposals::proposal_id.eq(&admission.proposal_id))
+                    .select(PROPOSAL_COLUMNS)
+                    .first(conn)
+                    .await
+                    .optional()?;
+                if let Some(record) = existing {
+                    return Ok(CreateOutcome::Existing(assemble(conn, record).await?));
+                }
+                if let Some(limit) = limit {
+                    let active: i64 = proposals::table
+                        .filter(proposals::account_id.eq(&account.account_id))
+                        .count()
+                        .get_result(conn)
+                        .await?;
+                    if active >= limit {
+                        return Err(TxError(CommonError::PendingProposalsLimit));
+                    }
+                }
+                let (expires_at_ledger, expires_at_ms) = match admission.expiry {
+                    Expiry::Ledger(ledger) => (Some(i64::from(ledger)), None),
+                    Expiry::UnixMs(ms) => (None, Some(ms)),
+                };
+                session.still_live()?;
+                let instance_id: i64 = diesel::insert_into(proposals::table)
+                    .values((
+                        proposals::account_id.eq(&account.account_id),
+                        proposals::proposal_id.eq(&admission.proposal_id),
+                        proposals::family.eq(guard.family),
+                        proposals::network.eq(&account.network),
+                        proposals::network_identity.eq(&admission.network_identity),
+                        proposals::proposer.eq(&admission.first_signature.signer_id),
+                        proposals::proposer_kind.eq(proposer_kind),
+                        proposals::facts.eq(&admission.facts),
+                        proposals::snapshot.eq(&admission.snapshot),
+                        proposals::payload.eq(&admission.payload),
+                        proposals::representation_version.eq(REPRESENTATION_VERSION),
+                        proposals::expires_at_ledger.eq(expires_at_ledger),
+                        proposals::expires_at_ms.eq(expires_at_ms),
+                        proposals::created_at.eq(now),
+                        proposals::created_at_ledger.eq(admission.created_at_ledger),
+                    ))
+                    .returning(proposals::instance_id)
+                    .get_result(conn)
+                    .await?;
+                insert_signature(conn, instance_id, &admission.first_signature, now).await?;
+                let created = load_instance(conn, instance_id)
+                    .await?
+                    .ok_or(TxError(CommonError::ProposalNotFound))?;
+                Ok(CreateOutcome::Created(created))
+            }
+            .scope_boxed()
+        })
+        .await
+        .map_err(|TxError(error)| error)
+    }
+
+    pub async fn load(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+    ) -> Result<Option<RawProposal>, CommonError> {
+        let mut conn = self.conn().await?;
+        let record: Option<ProposalRecord> = proposals::table
+            .inner_join(accounts::table)
+            .filter(proposals::account_id.eq(account_id))
+            .filter(proposals::proposal_id.eq(proposal_id))
+            .select(PROPOSAL_COLUMNS)
+            .first(&mut conn)
+            .await
+            .optional()
+            .map_err(storage)?;
+        match record {
+            None => Ok(None),
+            Some(record) => assemble(&mut conn, record).await.map(Some).map_err(storage),
+        }
+    }
+
+    pub async fn list(&self, account_id: &str) -> Result<Vec<RawProposal>, CommonError> {
+        let mut conn = self.conn().await?;
+        let records: Vec<ProposalRecord> = proposals::table
+            .inner_join(accounts::table)
+            .filter(proposals::account_id.eq(account_id))
+            .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
+            .select(PROPOSAL_COLUMNS)
+            .load(&mut conn)
+            .await
+            .map_err(storage)?;
+        let mut out = Vec::with_capacity(records.len());
+        for record in records {
+            out.push(assemble(&mut conn, record).await.map_err(storage)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn append_signature(
+        &self,
+        guard: &SessionGuard,
+        account_id: &str,
+        instance_id: i64,
+        signature: &AcceptedSignature,
+    ) -> Result<RawProposal, CommonError> {
+        let mut conn = self.conn().await?;
+        conn.transaction::<_, TxError, _>(|conn| {
+            async move {
+                let now = Utc::now();
+                let session = lock_session_share(conn, guard).await?;
+                lock_active_account(conn, account_id, AccountLock::Share).await?;
+                lock_instance(conn, account_id, instance_id, AccountLock::Share).await?;
+                session.still_live()?;
+                insert_signature(conn, instance_id, signature, now)
+                    .await
+                    .map_err(|error| match error {
+                        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
+                            TxError(CommonError::ProposalAlreadySigned)
+                        }
+                        DieselError::DatabaseError(DatabaseErrorKind::ForeignKeyViolation, _) => {
+                            TxError(CommonError::ProposalNotFound)
+                        }
+                        other => TxError(storage(other)),
+                    })?;
+                load_instance(conn, instance_id)
+                    .await?
+                    .ok_or(TxError(CommonError::ProposalNotFound))
+            }
+            .scope_boxed()
+        })
+        .await
+        .map_err(|TxError(error)| error)
+    }
+
+    pub async fn delete_instances(&self, instance_ids: &[i64]) -> Result<(), CommonError> {
+        if instance_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn().await?;
+        diesel::delete(proposals::table.filter(proposals::instance_id.eq_any(instance_ids)))
+            .execute(&mut conn)
+            .await
+            .map(|_| ())
+            .map_err(storage)
+    }
+
+    pub async fn cancel(
+        &self,
+        guard: &SessionGuard,
+        account_id: &str,
+        instance_id: i64,
+    ) -> Result<(), CommonError> {
+        let mut conn = self.conn().await?;
+        conn.transaction::<_, TxError, _>(|conn| {
+            async move {
+                let session = lock_session_share(conn, guard).await?;
+                lock_active_account(conn, account_id, AccountLock::Share).await?;
+                lock_instance(conn, account_id, instance_id, AccountLock::Update).await?;
+                let proposer: String = proposals::table
+                    .filter(proposals::instance_id.eq(instance_id))
+                    .select(proposals::proposer)
+                    .first(conn)
+                    .await?;
+                if proposer != guard.signer_id {
+                    return Err(TxError(CommonError::AuthorizationFailed));
+                }
+                session.still_live()?;
+                diesel::delete(proposals::table.filter(proposals::instance_id.eq(instance_id)))
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            }
+            .scope_boxed()
+        })
+        .await
+        .map_err(|TxError(error)| error)
+    }
+}

@@ -1,0 +1,5 @@
+# mutation             expected result
+none                   PASS
+CheckOutsideTx         FAIL:NoStaleCommit
+CreateOnStale          FAIL:JoinedSignersKept
+ConsumeBeforeLock      FAIL:RefusedJoinKeepsChallenge

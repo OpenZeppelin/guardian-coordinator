@@ -1,0 +1,114 @@
+\set ON_ERROR_STOP on
+
+INSERT INTO accounts VALUES ('stellar:stellar-testnet:CACC', 'stellar', 'stellar-testnet', 'CACC',
+    '{}', 'external:CV:aa', now(), now(), NULL, NULL);
+
+INSERT INTO proposals (account_id, proposal_id, family, network, network_identity, proposer,
+    proposer_kind, facts, snapshot, payload, representation_version, expires_at_ledger, created_at,
+    created_at_ledger)
+VALUES ('stellar:stellar-testnet:CACC', 'p1', 'stellar', 'stellar-testnet', 'cee0', 'external:CV:aa',
+    'ed25519', '{}', '{}', '{}', 1, 5300000, now(), 5198200);
+
+DO $$
+DECLARE
+    pid BIGINT := (SELECT instance_id FROM proposals WHERE proposal_id = 'p1');
+BEGIN
+    INSERT INTO proposal_signatures (instance_id, signer_id, signer_kind, value, details, signed_at)
+    VALUES (pid, 'external:CV:aa', 'ed25519', '\x01', '{}', now());
+    INSERT INTO proposal_signatures (instance_id, signer_id, signer_kind, value, details, signed_at)
+    VALUES (pid, 'external:CV:bb', 'ed25519', '\x02', '{}', now());
+
+    BEGIN
+        INSERT INTO proposal_signatures (instance_id, signer_id, signer_kind, value, details, signed_at)
+        VALUES (pid, 'external:CV:bb', 'ed25519', '\x03', '{}', now());
+        RAISE EXCEPTION 'duplicate signer was accepted';
+    EXCEPTION WHEN unique_violation THEN
+        RAISE NOTICE 'ok: second signature from the same signer rejected (proposal_already_signed)';
+    END;
+
+    IF (SELECT array_agg(signer_id ORDER BY accepted_seq) FROM proposal_signatures
+        WHERE instance_id = pid) <> ARRAY['external:CV:aa', 'external:CV:bb'] THEN
+        RAISE EXCEPTION 'acceptance order lost';
+    END IF;
+    RAISE NOTICE 'ok: signatures from two signers both stored, in acceptance order';
+
+    DELETE FROM proposals WHERE instance_id = pid;
+    IF EXISTS (SELECT 1 FROM proposal_signatures WHERE instance_id = pid) THEN
+        RAISE EXCEPTION 'signatures survived proposal deletion';
+    END IF;
+    RAISE NOTICE 'ok: deleting a proposal deletes its signatures';
+
+    BEGIN
+        INSERT INTO proposal_signatures (instance_id, signer_id, signer_kind, value, details, signed_at)
+        VALUES (pid, 'external:CV:cc', 'ed25519', '\x04', '{}', now());
+        RAISE EXCEPTION 'signature on a deleted proposal was accepted';
+    EXCEPTION WHEN foreign_key_violation THEN
+        RAISE NOTICE 'ok: approve after deletion fails on the foreign key (proposal_not_found)';
+    END;
+END $$;
+
+DO $$
+BEGIN
+    BEGIN
+        INSERT INTO proposals (account_id, proposal_id, family, network, network_identity, proposer,
+            proposer_kind, facts, snapshot, payload, representation_version, expires_at_ledger,
+            expires_at_ms, created_at)
+        VALUES ('stellar:stellar-testnet:CACC', 'p2', 'stellar', 'stellar-testnet', 'cee0', 'x',
+            'ed25519', '{}', '{}', '{}', 1, 1, 1, now());
+        RAISE EXCEPTION 'proposal with two expiry forms was accepted';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'ok: exactly one expiry form per proposal';
+    END;
+END $$;
+
+INSERT INTO challenges VALUES (decode(repeat('ab', 32), 'hex'), 'stellar', 'stellar-testnet',
+    'external:CV:aa', '203.0.113.7', '{}', now(), now() + interval '300 seconds', NULL);
+
+DO $$
+DECLARE
+    first_count INT;
+    second_count INT;
+BEGIN
+    WITH won AS (
+        UPDATE challenges SET consumed_at = now()
+        WHERE nonce = decode(repeat('ab', 32), 'hex') AND consumed_at IS NULL AND expires_at > now()
+        RETURNING 1)
+    SELECT count(*) INTO first_count FROM won;
+    WITH won AS (
+        UPDATE challenges SET consumed_at = now()
+        WHERE nonce = decode(repeat('ab', 32), 'hex') AND consumed_at IS NULL AND expires_at > now()
+        RETURNING 1)
+    SELECT count(*) INTO second_count FROM won;
+    IF first_count <> 1 OR second_count <> 0 THEN
+        RAISE EXCEPTION 'challenge consumed % then % times', first_count, second_count;
+    END IF;
+    RAISE NOTICE 'ok: a challenge is consumed exactly once';
+END $$;
+
+INSERT INTO sessions (token_hash, family, network, issued_at, expires_at)
+VALUES (decode(repeat('01', 32), 'hex'), 'stellar', 'stellar-testnet', now(), now() + interval '8 hours');
+
+DO $$
+DECLARE
+    sid BIGINT := (SELECT session_id FROM sessions WHERE token_hash = decode(repeat('01', 32), 'hex'));
+    first_count INT;
+    second_count INT;
+BEGIN
+    WITH won AS (
+        UPDATE sessions SET token_hash = decode(repeat('02', 32), 'hex')
+        WHERE session_id = sid AND token_hash = decode(repeat('01', 32), 'hex') AND revoked_at IS NULL
+        RETURNING 1)
+    SELECT count(*) INTO first_count FROM won;
+    WITH won AS (
+        UPDATE sessions SET token_hash = decode(repeat('03', 32), 'hex')
+        WHERE session_id = sid AND token_hash = decode(repeat('01', 32), 'hex') AND revoked_at IS NULL
+        RETURNING 1)
+    SELECT count(*) INTO second_count FROM won;
+    IF first_count <> 1 OR second_count <> 0 THEN
+        RAISE EXCEPTION 'session rotation applied % then % times', first_count, second_count;
+    END IF;
+    IF EXISTS (SELECT 1 FROM sessions WHERE token_hash = decode(repeat('01', 32), 'hex')) THEN
+        RAISE EXCEPTION 'replaced token still present';
+    END IF;
+    RAISE NOTICE 'ok: a session token rotates once; the replaced token no longer matches';
+END $$;

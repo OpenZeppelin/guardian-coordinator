@@ -1,0 +1,1711 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Guardian Coordinator: stellar",
+    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, unsupported_for_network, authentication_failed, signer_not_authorized, authorization_failed, account_not_found, proposal_not_found, proposal_already_signed, invalid_proposal_signature, pending_proposals_limit, GUARDIAN_ACCOUNT_PAUSED, rpc_unavailable, rpc_validation_failed, storage_error, rate_limit_exceeded, session_changed, account_settings_conflict, session_signer_limit, unsupported_stellar_network, invalid_stellar_proposal, stellar_credentials_unsupported, stellar_payload_too_large, stellar_account_code_unsupported, stellar_rule_not_found, stellar_rule_expired, stellar_entry_expired, stellar_expiration_too_far, stellar_nonce_consumed, stellar_signer_unsupported, stellar_session_network_mismatch, stellar_session_signer_limit.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/stellar/accounts": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Register an account",
+        "operationId": "stellar_register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/auth/challenge": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Issue a login challenge",
+        "operationId": "stellar_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StellarChallenge"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/auth/logout": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "End the session, or remove one signer",
+        "operationId": "stellar_logout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/auth/verify": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Verify a login proof; creates a session or adds the signer to one",
+        "operationId": "stellar_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/proposals": {
+      "get": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "List the account's active proposals visible to the session",
+        "operationId": "stellar_list",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Create a proposal with the proposer's signature",
+        "operationId": "stellar_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StellarProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/proposals/{proposal_id}": {
+      "get": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Get a proposal",
+        "operationId": "stellar_get",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StellarProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/proposals/{proposal_id}/approve": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Add a signature",
+        "operationId": "stellar_approve",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StellarProposal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/proposals/{proposal_id}/cancel": {
+      "post": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Delete the coordinator's copy of a proposal",
+        "operationId": "stellar_cancel",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stellar/proposals/{proposal_id}/executable": {
+      "get": {
+        "tags": [
+          "stellar"
+        ],
+        "summary": "Get every collected signature for submission",
+        "operationId": "stellar_executable",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StellarBundle"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session, or the acting signer is not in the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer is not authorized for this account or proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or proposal not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The network's RPC service is unavailable or returned an invalid answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApproveRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id",
+          "signature"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "BundleSignature": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind",
+          "signer_xdr",
+          "auth_payload_value"
+        ],
+        "properties": {
+          "auth_payload_value": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_xdr": {
+            "type": "string"
+          }
+        }
+      },
+      "CancelRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChallengeRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRequest": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "signer_id",
+          "context_rule_id",
+          "nonce",
+          "signature_expiration_ledger",
+          "auth_digest",
+          "auth_entry_xdr",
+          "payload",
+          "signature"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "auth_digest": {
+            "type": "string"
+          },
+          "auth_entry_xdr": {
+            "type": "string"
+          },
+          "context_rule_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signature_expiration_ledger": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "meta"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "meta": {
+            "type": "object"
+          }
+        }
+      },
+      "LogoutRequest": {
+        "type": "object",
+        "required": [
+          "network"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProofInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProposalList": {
+        "type": "object",
+        "required": [
+          "proposals"
+        ],
+        "properties": {
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StellarProposal"
+            }
+          }
+        }
+      },
+      "ProposalSignature": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind",
+          "value",
+          "signed_at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "signed_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "account_address",
+          "signer_id"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RegisterResponse": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "account_id",
+              "network",
+              "account_address",
+              "created_at"
+            ],
+            "properties": {
+              "account_address": {
+                "type": "string"
+              },
+              "account_id": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/RegistrationDetails"
+          }
+        ]
+      },
+      "RegistrationDetails": {
+        "type": "object",
+        "required": [
+          "account_wasm_hash",
+          "signer_rule_ids",
+          "rule_set"
+        ],
+        "properties": {
+          "account_wasm_hash": {
+            "type": "string"
+          },
+          "rule_set": {
+            "type": "string"
+          },
+          "signer_rule_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "RuleSnapshot": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "name",
+          "context_type",
+          "read_at_ledger",
+          "signers"
+        ],
+        "properties": {
+          "context_type": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "read_at_ledger": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rule_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "signers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotSigner"
+            }
+          },
+          "valid_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SignerView": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "signer_kind"
+        ],
+        "properties": {
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_kind": {
+            "type": "string"
+          }
+        }
+      },
+      "SnapshotSigner": {
+        "type": "object",
+        "required": [
+          "signer_id",
+          "kind",
+          "signer_xdr"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_xdr": {
+            "type": "string"
+          }
+        }
+      },
+      "StellarBundle": {
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "account_id",
+          "network",
+          "network_passphrase",
+          "account_address",
+          "context_rule_id",
+          "nonce",
+          "signature_expiration_ledger",
+          "auth_digest",
+          "auth_entry_xdr",
+          "payload",
+          "signatures"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "auth_digest": {
+            "type": "string"
+          },
+          "auth_entry_xdr": {
+            "type": "string"
+          },
+          "context_rule_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "network": {
+            "type": "string"
+          },
+          "network_passphrase": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "signature_expiration_ledger": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BundleSignature"
+            }
+          }
+        }
+      },
+      "StellarChallenge": {
+        "type": "object",
+        "required": [
+          "deployment_id",
+          "network",
+          "network_passphrase",
+          "network_id",
+          "signer_id",
+          "nonce",
+          "issued_at",
+          "expires_at"
+        ],
+        "properties": {
+          "deployment_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          },
+          "network_passphrase": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "StellarProposal": {
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "account_id",
+          "network",
+          "account_address",
+          "context_rule_id",
+          "nonce",
+          "signature_expiration_ledger",
+          "auth_digest",
+          "auth_entry_xdr",
+          "payload",
+          "proposer",
+          "account_wasm_hash",
+          "rule_snapshot",
+          "signatures",
+          "created_at"
+        ],
+        "properties": {
+          "account_address": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "account_wasm_hash": {
+            "type": "string"
+          },
+          "auth_digest": {
+            "type": "string"
+          },
+          "auth_entry_xdr": {
+            "type": "string"
+          },
+          "checked_at_ledger": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "context_rule_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "proposer": {
+            "type": "string"
+          },
+          "rule_snapshot": {
+            "$ref": "#/components/schemas/RuleSnapshot"
+          },
+          "signature_expiration_ledger": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProposalSignature"
+            }
+          }
+        }
+      },
+      "SuccessResponse": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VerifyRequest": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id",
+          "nonce",
+          "proof"
+        ],
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ProofInput"
+          },
+          "signer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "VerifyResponse": {
+        "type": "object",
+        "required": [
+          "network",
+          "signer_id",
+          "signer_kind",
+          "signers",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "network": {
+            "type": "string"
+          },
+          "signer_id": {
+            "type": "string"
+          },
+          "signer_kind": {
+            "type": "string"
+          },
+          "signers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignerView"
+            }
+          }
+        }
+      }
+    }
+  }
+}

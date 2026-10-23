@@ -1,0 +1,119 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+
+import { COORDINATOR_EVM_ERROR_CODES, CoordinatorClientError, CoordinatorEvmClient, CoordinatorHttpError, normalizeErrorCode } from './index.js';
+import type { EvmSigner } from './types.js';
+
+const WALLET = '0x7564105e977516c53be337314c7e53838967bdac';
+const NONCE = '07'.repeat(32);
+
+function challengeBody(overrides: { deployment?: string; chainId?: number; wallet?: string } = {}) {
+  const deployment = overrides.deployment ?? 'coordinator.local';
+  return {
+    deployment_id: 'coordinator.local',
+    network: '31337',
+    signer_id: WALLET,
+    nonce: NONCE,
+    issued_at: 100,
+    expires_at: 400,
+    typed_data: {
+      domain: { name: 'Guardian Coordinator EVM Session', version: '1', chainId: overrides.chainId ?? 31337 },
+      primaryType: 'GuardianEvmSession',
+      types: {},
+      message: { wallet: overrides.wallet ?? WALLET, deployment, nonce: `0x${NONCE}`, issuedAt: 100, expiresAt: 400 },
+    },
+  };
+}
+
+function respond(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+function signer(): EvmSigner & { calls: number } {
+  return {
+    address: WALLET,
+    calls: 0,
+    async signTypedData() {
+      this.calls += 1;
+      return `0x${'11'.repeat(65)}`;
+    },
+  };
+}
+
+describe('login', () => {
+  it.each([
+    ['a different expected deployment', { expected: 'other.example.org', body: challengeBody() }],
+    ['typed data naming another deployment', { expected: 'coordinator.local', body: challengeBody({ deployment: 'evil.example' }) }],
+    ['typed data for another chain', { expected: 'coordinator.local', body: challengeBody({ chainId: 1 }) }],
+    ['typed data for another wallet', { expected: 'coordinator.local', body: challengeBody({ wallet: `0x${'22'.repeat(20)}` }) }],
+  ])('refuses %s without calling the signer', async (_, { expected, body }) => {
+    const fetch = vi.fn(async () => respond(200, body));
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: expected, fetch });
+    const wallet = signer();
+    await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'challenge_mismatch' });
+    expect(wallet.calls).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('errors', () => {
+  it('exposes code, message and meta, normalizing the pause code', async () => {
+    const fetch = vi.fn(async () =>
+      respond(409, { code: 'GUARDIAN_ACCOUNT_PAUSED', message: 'The account is paused.', meta: { retryable: false, paused_at: 'x' } }),
+    );
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const error = (await client.listProposals('evm:1:0x').catch((e: unknown) => e)) as CoordinatorHttpError;
+    expect(error).toBeInstanceOf(CoordinatorHttpError);
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('account_paused');
+    expect(error.rawCode).toBe('GUARDIAN_ACCOUNT_PAUSED');
+    expect(error.message).toBe('The account is paused.');
+    expect(error.meta).toEqual({ retryable: false, paused_at: 'x' });
+  });
+
+  it('refuses invalid arguments before sending anything', async () => {
+    const fetch = vi.fn();
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    await expect(
+      client.createProposal({
+        accountId: 'evm:1:0x',
+        signerId: WALLET,
+        userOpHash: `0x${'ab'.repeat(32)}`,
+        nonce: '1'.repeat(80),
+        ttlSeconds: 60,
+        payload: '{}',
+        signature: `0x${'11'.repeat(65)}`,
+      }),
+    ).rejects.toBeInstanceOf(CoordinatorClientError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('lists exactly the codes the server registers', () => {
+    const doc = JSON.parse(readFileSync(new URL('../../../docs/openapi/openapi-evm.json', import.meta.url), 'utf8')) as {
+      info: { description: string };
+    };
+    const registry = doc.info.description.split('Error code registry: ')[1].replace(/\.$/, '').split(', ');
+    const normalized = registry.map((code) => normalizeErrorCode(code) ?? `unknown:${code}`);
+    expect([...normalized].sort()).toEqual([...COORDINATOR_EVM_ERROR_CODES].sort());
+  });
+});
+
+describe('cookies', () => {
+  it('keeps the latest session cookie and drops it when the server clears it', async () => {
+    const seen: (string | undefined)[] = [];
+    const replies = [
+      respond(200, { success: true }, { 'set-cookie': 'guardian_evm_session_31337=abc; HttpOnly; Path=/' }),
+      respond(200, { success: true }, { 'set-cookie': 'guardian_evm_session_31337=; Max-Age=0; Path=/' }),
+      respond(200, { success: true }),
+    ];
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      seen.push((init?.headers as Record<string, string>).cookie);
+      return replies.shift()!;
+    });
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    await client.logout(31337);
+    await client.logout(31337);
+    await client.logout(31337);
+    expect(seen).toEqual([undefined, 'guardian_evm_session_31337=abc', undefined]);
+  });
+});

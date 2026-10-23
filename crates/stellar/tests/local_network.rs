@@ -1,0 +1,154 @@
+use std::time::Duration;
+
+use coordinator_network_api::WireError;
+use coordinator_network_api::secret::CredentialUrl;
+use coordinator_stellar::chain::{
+    ContextType, RULE_NOT_FOUND_MARKER, instance_executable, parse_context_rule,
+};
+use coordinator_stellar::ids::{ContractAddress, SignerId, VerifierInstance};
+use coordinator_stellar::ledger;
+use coordinator_stellar::rpc::{RpcConfig, Simulation, SorobanRpc};
+use stellar_xdr::ScVal;
+
+const ACCOUNT_WASM: &str = "1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a";
+const ED25519_VERIFIER_WASM: &str =
+    "60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477";
+const SIGNER_A: &str = "d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48";
+const SIGNER_B: &str = "6355691c178a8ff91007a7478afb955ef7352c63e7b25703984cf78b26e21a56";
+const SIGNER_D: &str = "e28a8970753332bd72fef413e6b0b2ef1b4aadda7aa2c141f233712a6876b351";
+const SIGNER_E: &str = "d4eec1869fb1b8a4e817516ad5a931557cb56805c3eb16e8f3a803d647df7869";
+
+fn env(name: &str) -> String {
+    std::env::var(name)
+        .unwrap_or_else(|_| panic!("{name} must be set; run scripts/test-stellar-local.sh"))
+}
+
+fn rpc_with(passphrase: &str, urls: &[&str]) -> SorobanRpc {
+    SorobanRpc::new(RpcConfig {
+        network: "stellar-local".into(),
+        passphrase: passphrase.into(),
+        urls: urls
+            .iter()
+            .map(|u| CredentialUrl::new(u.to_string()))
+            .collect(),
+        timeout: Duration::from_secs(5),
+    })
+    .unwrap()
+}
+
+fn rpc() -> SorobanRpc {
+    let url = env("STELLAR_LOCAL_RPC_URL");
+    rpc_with(&env("STELLAR_LOCAL_PASSPHRASE"), &[url.as_str()])
+}
+
+fn contract(name: &str) -> ContractAddress {
+    ContractAddress::parse(&env(name)).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn reads_instances_and_nonce_absence_in_one_call() {
+    let account = contract("STELLAR_LOCAL_ACCOUNT");
+    let verifier = contract("STELLAR_LOCAL_ED25519_VERIFIER");
+    let keys = [
+        ledger::contract_instance(&account),
+        ledger::contract_instance(&verifier),
+        ledger::entry_nonce(account.to_sc_address(), 1_234_567_890_123),
+    ];
+    let entries = rpc().ledger_entries(&keys).await.unwrap();
+    assert!(entries.latest_ledger > 0);
+    let wasm = |key| match instance_executable(entries.get(key).unwrap()).unwrap() {
+        VerifierInstance::Wasm(hash) => hex::encode(hash),
+        VerifierInstance::NotWasm => "not wasm".into(),
+    };
+    assert_eq!(wasm(&keys[0]), ACCOUNT_WASM);
+    assert_eq!(wasm(&keys[1]), ED25519_VERIFIER_WASM);
+    assert!(
+        entries.get(&keys[2]).is_none(),
+        "unused nonce must be absent"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn reads_rule_count_and_rule_zero() {
+    let rpc = rpc();
+    let account = contract("STELLAR_LOCAL_ACCOUNT");
+    let verifier = contract("STELLAR_LOCAL_ED25519_VERIFIER");
+
+    match rpc
+        .simulate_view(&account, "get_context_rules_count", vec![])
+        .await
+        .unwrap()
+    {
+        Simulation::Returned { value, .. } => assert_eq!(value, ScVal::U32(1)),
+        other => panic!("count simulation failed: {other:?}"),
+    }
+
+    let Simulation::Returned {
+        value,
+        latest_ledger,
+    } = rpc
+        .simulate_view(&account, "get_context_rule", vec![ScVal::U32(0)])
+        .await
+        .unwrap()
+    else {
+        panic!("rule 0 simulation failed");
+    };
+    assert!(latest_ledger > 0);
+    let rule = parse_context_rule(&value).unwrap();
+    assert_eq!(rule.id, 0);
+    assert_eq!(rule.name, "multisig");
+    assert_eq!(rule.context_type, ContextType::Default);
+    assert_eq!(rule.policy_count, 0);
+    assert_eq!(rule.valid_until, None);
+    let ids: Vec<String> = rule.signers.iter().map(|s| s.id.to_string()).collect();
+    let expected: Vec<String> = [SIGNER_A, SIGNER_B, SIGNER_D, SIGNER_E]
+        .iter()
+        .map(|key| {
+            SignerId::External {
+                verifier,
+                key_data: hex::decode(key).unwrap(),
+            }
+            .to_string()
+        })
+        .collect();
+    assert_eq!(ids, expected);
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn missing_rule_reports_contract_error_3000() {
+    let account = contract("STELLAR_LOCAL_ACCOUNT");
+    match rpc()
+        .simulate_view(&account, "get_context_rule", vec![ScVal::U32(7)])
+        .await
+        .unwrap()
+    {
+        Simulation::Failed { error, .. } => {
+            assert!(
+                error.contains(RULE_NOT_FOUND_MARKER),
+                "unexpected error text: {error}"
+            )
+        }
+        other => panic!("missing rule must fail, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn passphrase_mismatch_and_dead_urls_are_rpc_unavailable() {
+    let url = env("STELLAR_LOCAL_RPC_URL");
+    let wrong = rpc_with("Test SDF Network ; September 2015", &[url.as_str()]);
+    let error = wrong.latest_ledger().await.unwrap_err();
+    assert_eq!(error.code(), "rpc_unavailable");
+
+    let dead_then_live = rpc_with(
+        &env("STELLAR_LOCAL_PASSPHRASE"),
+        &["http://127.0.0.1:9/rpc", url.as_str()],
+    );
+    assert!(
+        dead_then_live.latest_ledger().await.unwrap() > 0,
+        "fallback to the second URL"
+    );
+}

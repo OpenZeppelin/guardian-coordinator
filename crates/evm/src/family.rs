@@ -1,0 +1,693 @@
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use coordinator_network_api::{
+    AcceptedSignature, AccountTarget, Actor, Admission, Challenge, CommonError, Expiry, Liveness,
+    Member, Network, Observation, Proposals, Registration, SnapshotView, Stored,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+use crate::abi;
+use crate::config::{ChainConfig, EvmConfig};
+use crate::crypto::{SessionMessage, keccak, recover, word_address, word_u64};
+use crate::error::EvmError;
+use crate::rpc::{BlockTag, EvmRpc};
+use crate::u256::{U256, nonce_key, parse_decimal};
+
+pub const ACCOUNT_ID_PREFIX: &str = "evm:";
+pub const MAX_TTL_SECONDS: u64 = 608_400;
+pub const MAX_PAYLOAD_BYTES: usize = 262_144;
+pub const MAX_SIGNERS: usize = 64;
+pub const SIGNER_KIND: &str = "ecdsa";
+
+pub fn parse_address(raw: &str) -> Option<[u8; 20]> {
+    let hex_part = raw.strip_prefix("0x")?;
+    let canonical = hex_part.len() == 40
+        && hex_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    canonical
+        .then(|| hex::decode(hex_part).ok()?.try_into().ok())
+        .flatten()
+}
+
+fn format_address(address: &[u8; 20]) -> String {
+    format!("0x{}", hex::encode(address))
+}
+
+fn parse_hash(raw: &str) -> Option<[u8; 32]> {
+    let hex_part = raw.strip_prefix("0x")?;
+    let canonical = hex_part.len() == 64
+        && hex_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    canonical
+        .then(|| hex::decode(hex_part).ok()?.try_into().ok())
+        .flatten()
+}
+
+fn parse_signature(raw: &str) -> Option<[u8; 65]> {
+    let hex_part = raw.strip_prefix("0x")?;
+    (hex_part.len() == 130 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex::decode(hex_part).ok()?.try_into().ok())
+        .flatten()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+pub struct EvmChain {
+    pub config: ChainConfig,
+    pub rpc: EvmRpc,
+}
+
+pub struct EvmFamily {
+    chains: BTreeMap<String, EvmChain>,
+}
+
+impl EvmFamily {
+    pub fn new(config: EvmConfig) -> Result<Self, String> {
+        let mut chains = BTreeMap::new();
+        for (name, chain) in config.chains {
+            let rpc = EvmRpc::new(chain.chain_id, chain.rpc_urls.clone(), chain.timeout)?;
+            chains.insert(name, EvmChain { config: chain, rpc });
+        }
+        Ok(Self { chains })
+    }
+
+    fn chain(&self, name: &str) -> Result<&EvmChain, EvmError> {
+        self.chains
+            .get(name)
+            .ok_or_else(|| EvmError::UnsupportedChain {
+                chain_id: name.to_owned(),
+            })
+    }
+
+    pub fn status_block(&self, deployment_id: &str, session_ttl_seconds: u64) -> Value {
+        json!({
+            "deployment_id": deployment_id,
+            "session_ttl_seconds": session_ttl_seconds,
+            "networks": self
+                .chains
+                .iter()
+                .map(|(name, c)| json!({"name": name, "chain_id": c.config.chain_id}))
+                .collect::<Vec<_>>()
+        })
+    }
+
+    fn target(&self, chain: &str, address: &[u8; 20]) -> AccountTarget {
+        AccountTarget {
+            account_id: format!("{ACCOUNT_ID_PREFIX}{chain}:{}", format_address(address)),
+            network: chain.to_owned(),
+            address: format_address(address),
+        }
+    }
+
+    async fn read_snapshot(
+        &self,
+        chain: &EvmChain,
+        validator: &[u8; 20],
+        account: &[u8; 20],
+    ) -> Result<SignerSnapshot, EvmError> {
+        let installed = abi::decode_bool(
+            &chain
+                .rpc
+                .call(account, &abi::is_validator_installed(validator))
+                .await?,
+        )
+        .ok_or_else(EvmError::rpc_validation_failed)?;
+        if !installed {
+            return Err(EvmError::ValidatorNotInstalled);
+        }
+        let count = abi::decode_u64(
+            &chain
+                .rpc
+                .call(validator, &abi::get_signer_count(account))
+                .await?,
+        )
+        .ok_or_else(EvmError::rpc_validation_failed)?;
+        if count == 0 || count as usize > MAX_SIGNERS {
+            return Err(EvmError::rpc_validation_failed());
+        }
+        let raw = chain
+            .rpc
+            .call(validator, &abi::get_signers(account, 0, count))
+            .await?;
+        let signers = abi::decode_bytes_array(&raw)
+            .ok_or_else(EvmError::rpc_validation_failed)?
+            .into_iter()
+            .map(|bytes| {
+                <[u8; 20]>::try_from(bytes.as_slice())
+                    .map(|a| format_address(&a))
+                    .map_err(|_| EvmError::rpc_validation_failed())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let threshold =
+            abi::decode_u64(&chain.rpc.call(validator, &abi::threshold(account)).await?)
+                .ok_or_else(EvmError::rpc_validation_failed)?;
+        if signers.len() as u64 != count || threshold == 0 || threshold > count {
+            return Err(EvmError::rpc_validation_failed());
+        }
+        Ok(SignerSnapshot { signers, threshold })
+    }
+
+    async fn consumed(
+        &self,
+        chain: &EvmChain,
+        account: &[u8; 20],
+        nonce: &U256,
+        block: BlockTag,
+    ) -> Result<bool, EvmError> {
+        let current = abi::decode_word(
+            &chain
+                .rpc
+                .call_at(
+                    &chain.config.entrypoint,
+                    &abi::get_nonce(account, nonce_key(nonce)),
+                    block,
+                )
+                .await?,
+        )
+        .ok_or_else(EvmError::rpc_validation_failed)?;
+        Ok(current > *nonce)
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProofInput {
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = EvmChallenge)]
+pub struct ChallengeView {
+    pub deployment_id: String,
+    pub network: String,
+    pub signer_id: String,
+    pub nonce: String,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    #[schema(value_type = Object)]
+    pub typed_data: Value,
+}
+
+fn session_message(challenge: &Challenge, wallet: [u8; 20]) -> Result<SessionMessage, EvmError> {
+    Ok(SessionMessage {
+        chain_id: challenge
+            .network
+            .parse()
+            .map_err(|_| EvmError::invalid_input("chain id"))?,
+        wallet,
+        deployment: challenge.deployment_id.clone(),
+        nonce: challenge.nonce,
+        issued_at: challenge.issued_at as u64,
+        expires_at: challenge.expires_at as u64,
+    })
+}
+
+fn decode_ecdsa(proof: &ProofInput, kind: &str) -> Result<[u8; 65], EvmError> {
+    if proof.kind != kind {
+        return Err(EvmError::invalid_input("proof kind"));
+    }
+    parse_signature(&proof.value)
+        .ok_or_else(|| EvmError::invalid_input("signature is not 65 bytes of hex"))
+}
+
+impl Network for EvmFamily {
+    const FAMILY: &'static str = "evm";
+    const ERROR_CODES: &'static [&'static str] = crate::EVM_ERROR_CODES;
+
+    type Error = EvmError;
+    type Signer = [u8; 20];
+    type ChallengeView = ChallengeView;
+    type LoginProof = ProofInput;
+    type DecodedProof = [u8; 65];
+
+    fn check_network(&self, network: &str) -> Result<(), EvmError> {
+        self.chain(network).map(|_| ())
+    }
+
+    fn parse_login_signer(&self, raw: &str) -> Result<[u8; 20], EvmError> {
+        parse_address(raw)
+            .ok_or_else(|| EvmError::invalid_input("signer id is not a lowercase address"))
+    }
+
+    fn signer_id(&self, signer: &[u8; 20]) -> String {
+        format_address(signer)
+    }
+
+    fn challenge_view(&self, challenge: &Challenge) -> Result<ChallengeView, EvmError> {
+        let wallet = self.parse_login_signer(&challenge.signer_id)?;
+        Ok(ChallengeView {
+            deployment_id: challenge.deployment_id.clone(),
+            network: challenge.network.clone(),
+            signer_id: challenge.signer_id.clone(),
+            nonce: hex::encode(challenge.nonce),
+            issued_at: challenge.issued_at,
+            expires_at: challenge.expires_at,
+            typed_data: session_message(challenge, wallet)?.typed_data(),
+        })
+    }
+
+    fn decode_login_proof(
+        &self,
+        _signer: &[u8; 20],
+        proof: ProofInput,
+    ) -> Result<[u8; 65], EvmError> {
+        decode_ecdsa(&proof, "eip712")
+    }
+
+    fn verify_login_proof(
+        &self,
+        challenge: &Challenge,
+        signer: &[u8; 20],
+        proof: &[u8; 65],
+    ) -> Result<(), EvmError> {
+        let digest = session_message(challenge, *signer)?.digest();
+        match recover(&digest, proof) {
+            Some(address) if &address == signer => Ok(()),
+            _ => Err(EvmError::Common(CommonError::AuthenticationFailed)),
+        }
+    }
+
+    async fn check_login_signer(
+        &self,
+        _network: &str,
+        _signer: &[u8; 20],
+        _proof: &[u8; 65],
+    ) -> Result<&'static str, EvmError> {
+        Ok(SIGNER_KIND)
+    }
+
+    fn session_signer_limit(&self, limit: usize) -> EvmError {
+        EvmError::Common(CommonError::SessionSignerLimit { limit })
+    }
+
+    fn networks(&self) -> Vec<String> {
+        self.chains.keys().cloned().collect()
+    }
+
+    async fn probe(&self, network: &str) -> Result<(), EvmError> {
+        self.chain(network)?.rpc.block_number().await.map(|_| ())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountSettings {
+    pub validator: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterRequest {
+    pub network: String,
+    pub account_address: String,
+    pub multisig_validator_address: String,
+    pub signer_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub account_id: String,
+    pub signer_id: String,
+    pub user_op_hash: String,
+    pub nonce: String,
+    pub ttl_seconds: u64,
+    pub payload: String,
+    pub signature: ProofInput,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Facts {
+    pub validator: String,
+    pub user_op_hash: String,
+    pub nonce: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignerSnapshot {
+    pub signers: Vec<String>,
+    pub threshold: u64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RegistrationDetails {
+    pub multisig_validator_address: String,
+    pub signers: Vec<String>,
+    pub threshold: u64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProposalSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub value: String,
+    pub signed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SnapshotSignerView {
+    pub signer_id: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SignerSnapshotView {
+    pub multisig_validator_address: String,
+    pub threshold: u64,
+    pub signers: Vec<SnapshotSignerView>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = EvmProposal)]
+pub struct ProposalView {
+    pub proposal_id: String,
+    pub account_id: String,
+    pub network: String,
+    pub account_address: String,
+    pub user_op_hash: String,
+    pub nonce: String,
+    pub expires_at: i64,
+    pub payload: String,
+    pub proposer: String,
+    pub signer_snapshot: SignerSnapshotView,
+    pub signatures: Vec<ProposalSignature>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BundleSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = EvmBundle)]
+pub struct Bundle {
+    pub proposal_id: String,
+    pub account_id: String,
+    pub network: String,
+    pub account_address: String,
+    pub user_op_hash: String,
+    pub nonce: String,
+    pub payload: String,
+    pub signatures: Vec<BundleSignature>,
+}
+
+impl SnapshotView for SignerSnapshot {
+    fn members(&self) -> Vec<Member> {
+        self.signers
+            .iter()
+            .map(|signer_id| Member {
+                signer_id: signer_id.clone(),
+                kind: SIGNER_KIND.into(),
+            })
+            .collect()
+    }
+}
+
+fn approval(
+    actor: &Actor,
+    user_op_hash: &[u8; 32],
+    signature: &ProofInput,
+) -> Result<AcceptedSignature, EvmError> {
+    let bytes = decode_ecdsa(signature, SIGNER_KIND)?;
+    match recover(user_op_hash, &bytes) {
+        Some(address) if format_address(&address) == actor.signer_id => Ok(AcceptedSignature {
+            signer_id: actor.signer_id.clone(),
+            kind: SIGNER_KIND.into(),
+            value: bytes.to_vec(),
+            details: json!({}),
+        }),
+        _ => Err(EvmError::Common(CommonError::InvalidProposalSignature)),
+    }
+}
+
+impl Proposals for EvmFamily {
+    type AccountSettings = AccountSettings;
+    type RegisterRequest = RegisterRequest;
+    type RegistrationDetails = RegistrationDetails;
+    type ProposalView = ProposalView;
+    type Bundle = Bundle;
+    type CreateRequest = CreateRequest;
+    type SignatureInput = ProofInput;
+    type Facts = Facts;
+    type Snapshot = SignerSnapshot;
+
+    fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, EvmError> {
+        let rest = raw
+            .strip_prefix(ACCOUNT_ID_PREFIX)
+            .ok_or(EvmError::Common(CommonError::UnsupportedForNetwork))?;
+        let (chain, address) = rest
+            .split_once(':')
+            .ok_or_else(|| EvmError::invalid_input("account id"))?;
+        let address =
+            parse_address(address).ok_or_else(|| EvmError::invalid_input("account address"))?;
+        self.chain(chain)?;
+        Ok(self.target(chain, &address))
+    }
+
+    fn parse_acting_signer(&self, raw: &str) -> Result<String, EvmError> {
+        self.parse_login_signer(raw).map(|a| format_address(&a))
+    }
+
+    fn parse_proposal_id(&self, raw: &str) -> Result<String, EvmError> {
+        parse_hash(raw)
+            .map(|_| raw.to_owned())
+            .ok_or_else(|| EvmError::invalid_input("proposal id"))
+    }
+
+    fn register_target(
+        &self,
+        request: &RegisterRequest,
+    ) -> Result<(AccountTarget, String), EvmError> {
+        let address = parse_address(&request.account_address)
+            .ok_or_else(|| EvmError::invalid_input("account address"))?;
+        parse_address(&request.multisig_validator_address)
+            .ok_or_else(|| EvmError::invalid_input("validator address"))?;
+        self.chain(&request.network)?;
+        Ok((
+            self.target(&request.network, &address),
+            request.signer_id.clone(),
+        ))
+    }
+
+    async fn register(
+        &self,
+        account: &AccountTarget,
+        actor: &Actor,
+        request: RegisterRequest,
+    ) -> Result<Registration<AccountSettings, RegistrationDetails>, EvmError> {
+        let chain = self.chain(&account.network)?;
+        let address =
+            parse_address(&account.address).ok_or_else(EvmError::rpc_validation_failed)?;
+        let validator = parse_address(&request.multisig_validator_address)
+            .ok_or_else(|| EvmError::invalid_input("validator address"))?;
+        let snapshot = self.read_snapshot(chain, &validator, &address).await?;
+        if !snapshot.signers.contains(&actor.signer_id) {
+            return Err(EvmError::Common(CommonError::SignerNotAuthorized));
+        }
+        Ok(Registration {
+            settings: AccountSettings {
+                validator: format_address(&validator),
+            },
+            details: RegistrationDetails {
+                multisig_validator_address: format_address(&validator),
+                signers: snapshot.signers,
+                threshold: snapshot.threshold,
+            },
+        })
+    }
+
+    fn create_target(&self, request: &CreateRequest) -> Result<(AccountTarget, String), EvmError> {
+        Ok((
+            self.parse_account_id(&request.account_id)?,
+            request.signer_id.clone(),
+        ))
+    }
+
+    async fn admit(
+        &self,
+        account: &AccountTarget,
+        settings: &AccountSettings,
+        actor: &Actor,
+        request: CreateRequest,
+    ) -> Result<Admission<Facts, SignerSnapshot>, EvmError> {
+        let chain = self.chain(&account.network)?;
+        let address =
+            parse_address(&account.address).ok_or_else(EvmError::rpc_validation_failed)?;
+        let validator =
+            parse_address(&settings.validator).ok_or_else(EvmError::rpc_validation_failed)?;
+        let hash = parse_hash(&request.user_op_hash)
+            .ok_or_else(|| EvmError::invalid_input("user_op_hash"))?;
+        let nonce = parse_decimal(&request.nonce)
+            .ok_or_else(|| EvmError::invalid_input("nonce is not a canonical uint256 decimal"))?;
+        if request.ttl_seconds == 0 || request.ttl_seconds > MAX_TTL_SECONDS {
+            return Err(EvmError::InvalidProposal {
+                reason: "ttl_seconds",
+            });
+        }
+        if request.payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(EvmError::InvalidProposal {
+                reason: "payload_too_large",
+            });
+        }
+        let snapshot = self.read_snapshot(chain, &validator, &address).await?;
+        if !snapshot.signers.contains(&actor.signer_id) {
+            return Err(EvmError::Common(CommonError::SignerNotAuthorized));
+        }
+        if self
+            .consumed(chain, &address, &nonce, BlockTag::Latest)
+            .await?
+        {
+            return Err(EvmError::InvalidProposal {
+                reason: "nonce_consumed",
+            });
+        }
+        let first_signature = approval(actor, &hash, &request.signature)?;
+        let mut preimage = word_u64(chain.config.chain_id).to_vec();
+        preimage.extend(word_address(&address));
+        preimage.extend(word_address(&validator));
+        preimage.extend(hash);
+        preimage.extend(nonce);
+        let expires_at_ms = now_ms() + (request.ttl_seconds as i64) * 1000;
+        Ok(Admission {
+            proposal_id: format!("0x{}", hex::encode(keccak(&preimage))),
+            network_identity: chain.config.chain_id.to_string(),
+            facts: Facts {
+                validator: settings.validator.clone(),
+                user_op_hash: request.user_op_hash,
+                nonce: request.nonce,
+                expires_at_ms,
+            },
+            snapshot,
+            payload: request.payload,
+            expiry: Expiry::UnixMs(expires_at_ms),
+            created_at_ledger: None,
+            first_signature,
+            observed_ledger: None,
+        })
+    }
+
+    async fn verify_approval(
+        &self,
+        proposal: &Stored<Self>,
+        actor: &Actor,
+        signature: ProofInput,
+    ) -> Result<AcceptedSignature, EvmError> {
+        let hash =
+            parse_hash(&proposal.facts.user_op_hash).ok_or_else(|| CommonError::StorageError {
+                detail: "stored user operation hash is invalid".into(),
+            })?;
+        approval(actor, &hash, &signature)
+    }
+
+    async fn observe(
+        &self,
+        network: &str,
+        proposals: &[&Stored<Self>],
+    ) -> Result<Observation, EvmError> {
+        let chain = self.chain(network)?;
+        let now = now_ms();
+        let mut states = Vec::with_capacity(proposals.len());
+        for proposal in proposals {
+            let state = if proposal.network_identity != chain.config.chain_id.to_string() {
+                Liveness::Absent
+            } else if now >= proposal.facts.expires_at_ms {
+                Liveness::Expired
+            } else {
+                let address = parse_address(&proposal.account.address)
+                    .ok_or_else(EvmError::rpc_validation_failed)?;
+                let nonce = parse_decimal(&proposal.facts.nonce)
+                    .ok_or_else(EvmError::rpc_validation_failed)?;
+                if self
+                    .consumed(chain, &address, &nonce, BlockTag::Finalized)
+                    .await?
+                {
+                    Liveness::Consumed
+                } else {
+                    Liveness::Active
+                }
+            };
+            states.push(state);
+        }
+        Ok(Observation {
+            observed_ledger: None,
+            states,
+        })
+    }
+
+    fn proposal_view(
+        &self,
+        proposal: &Stored<Self>,
+        _observed_ledger: Option<i64>,
+    ) -> ProposalView {
+        ProposalView {
+            proposal_id: proposal.proposal_id.clone(),
+            account_id: proposal.account.account_id.clone(),
+            network: proposal.account.network.clone(),
+            account_address: proposal.account.address.clone(),
+            user_op_hash: proposal.facts.user_op_hash.clone(),
+            nonce: proposal.facts.nonce.clone(),
+            expires_at: proposal.facts.expires_at_ms,
+            payload: proposal.payload.clone(),
+            proposer: proposal.proposer.clone(),
+            signer_snapshot: SignerSnapshotView {
+                multisig_validator_address: proposal.facts.validator.clone(),
+                threshold: proposal.snapshot.threshold,
+                signers: proposal
+                    .snapshot
+                    .signers
+                    .iter()
+                    .map(|signer_id| SnapshotSignerView {
+                        signer_id: signer_id.clone(),
+                        kind: SIGNER_KIND.into(),
+                    })
+                    .collect(),
+            },
+            signatures: proposal
+                .signatures
+                .iter()
+                .map(|s| ProposalSignature {
+                    signer_id: s.signer_id.clone(),
+                    kind: s.kind.clone(),
+                    value: format!("0x{}", hex::encode(&s.value)),
+                    signed_at: s.signed_at_ms,
+                })
+                .collect(),
+            created_at: proposal.created_at_ms,
+        }
+    }
+
+    fn bundle(&self, proposal: &Stored<Self>) -> Bundle {
+        Bundle {
+            proposal_id: proposal.proposal_id.clone(),
+            account_id: proposal.account.account_id.clone(),
+            network: proposal.account.network.clone(),
+            account_address: proposal.account.address.clone(),
+            user_op_hash: proposal.facts.user_op_hash.clone(),
+            nonce: proposal.facts.nonce.clone(),
+            payload: proposal.payload.clone(),
+            signatures: proposal
+                .signatures
+                .iter()
+                .map(|s| BundleSignature {
+                    signer_id: s.signer_id.clone(),
+                    kind: s.kind.clone(),
+                    value: format!("0x{}", hex::encode(&s.value)),
+                })
+                .collect(),
+        }
+    }
+}

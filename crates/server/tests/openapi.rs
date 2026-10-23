@@ -1,0 +1,49 @@
+use coordinator_server::openapi_documents;
+use serde_json::Value;
+
+#[test]
+fn committed_openapi_documents_are_current() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi");
+    for (name, json) in openapi_documents() {
+        let committed = std::fs::read_to_string(format!("{dir}/{name}")).unwrap_or_default();
+        assert!(
+            committed == json,
+            "{name} is stale; run cargo run -p coordinator-server --bin gen-openapi"
+        );
+    }
+}
+
+#[test]
+fn every_operation_documents_its_error_statuses_and_typed_bodies() {
+    for (name, json) in openapi_documents() {
+        let doc: Value = serde_json::from_str(&json).unwrap();
+        let mut operations = 0;
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                operations += 1;
+                let responses = operation["responses"].as_object().unwrap();
+                for status in ["200", "400", "405", "500"] {
+                    assert!(
+                        responses.contains_key(status),
+                        "{name} {method} {path} lacks {status}"
+                    );
+                }
+                let ok = &responses["200"]["content"]["application/json"]["schema"];
+                assert!(
+                    ok.get("$ref").is_some(),
+                    "{name} {method} {path}: untyped 200 body"
+                );
+            }
+        }
+        assert_eq!(operations, 10, "{name}");
+        let schemas = doc["components"]["schemas"].as_object().unwrap();
+        for required in [
+            "ErrorBody",
+            "ProposalList",
+            "RegisterResponse",
+            "VerifyResponse",
+        ] {
+            assert!(schemas.contains_key(required), "{name} lacks {required}");
+        }
+    }
+}

@@ -1,0 +1,172 @@
+use std::future::Future;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use utoipa::ToSchema;
+
+use crate::network::Network;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor {
+    pub signer_id: String,
+    pub signer_kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Member {
+    pub signer_id: String,
+    pub kind: String,
+}
+
+pub trait SnapshotView {
+    fn members(&self) -> Vec<Member>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    Ledger(u32),
+    UnixMs(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountTarget {
+    pub account_id: String,
+    pub network: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Registration<S, D> {
+    pub settings: S,
+    pub details: D,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub value: Vec<u8>,
+    pub details: serde_json::Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct Admission<F, S> {
+    pub proposal_id: String,
+    pub network_identity: String,
+    pub facts: F,
+    pub snapshot: S,
+    pub payload: String,
+    pub expiry: Expiry,
+    pub created_at_ledger: Option<i64>,
+    pub first_signature: AcceptedSignature,
+    pub observed_ledger: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub value: Vec<u8>,
+    pub details: serde_json::Value,
+    pub signed_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredProposal<F, S> {
+    pub instance_id: i64,
+    pub proposal_id: String,
+    pub account: AccountTarget,
+    pub network_identity: String,
+    pub proposer: String,
+    pub facts: F,
+    pub snapshot: S,
+    pub payload: String,
+    pub created_at_ms: i64,
+    pub created_at_ledger: Option<i64>,
+    pub signatures: Vec<StoredSignature>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    Active,
+    Expired,
+    Consumed,
+    Absent,
+}
+
+#[derive(Debug, Clone)]
+pub struct Observation {
+    pub observed_ledger: Option<i64>,
+    pub states: Vec<Liveness>,
+}
+
+pub type Stored<N> = StoredProposal<<N as Proposals>::Facts, <N as Proposals>::Snapshot>;
+
+pub trait Proposals: Network {
+    type AccountSettings: Serialize + DeserializeOwned + Send + Sync;
+    type RegisterRequest: DeserializeOwned + ToSchema + Send;
+    type RegistrationDetails: Serialize + ToSchema + Send;
+    type CreateRequest: DeserializeOwned + ToSchema + Send;
+    type SignatureInput: DeserializeOwned + ToSchema + Send;
+    type ProposalView: Serialize + ToSchema + Send;
+    type Bundle: Serialize + ToSchema + Send;
+    type Facts: Serialize + DeserializeOwned + Clone + Send + Sync;
+    type Snapshot: SnapshotView + Serialize + DeserializeOwned + Clone + Send + Sync;
+
+    fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, Self::Error>;
+
+    fn parse_acting_signer(&self, raw: &str) -> Result<String, Self::Error>;
+
+    fn parse_proposal_id(&self, raw: &str) -> Result<String, Self::Error>;
+
+    fn register_target(
+        &self,
+        request: &Self::RegisterRequest,
+    ) -> Result<(AccountTarget, String), Self::Error>;
+
+    fn register(
+        &self,
+        account: &AccountTarget,
+        actor: &Actor,
+        request: Self::RegisterRequest,
+    ) -> impl Future<
+        Output = Result<
+            Registration<Self::AccountSettings, Self::RegistrationDetails>,
+            Self::Error,
+        >,
+    > + Send;
+
+    fn create_target(
+        &self,
+        request: &Self::CreateRequest,
+    ) -> Result<(AccountTarget, String), Self::Error>;
+
+    fn admit(
+        &self,
+        account: &AccountTarget,
+        settings: &Self::AccountSettings,
+        actor: &Actor,
+        request: Self::CreateRequest,
+    ) -> impl Future<Output = Result<Admission<Self::Facts, Self::Snapshot>, Self::Error>> + Send;
+
+    fn verify_approval(
+        &self,
+        proposal: &Stored<Self>,
+        actor: &Actor,
+        signature: Self::SignatureInput,
+    ) -> impl Future<Output = Result<AcceptedSignature, Self::Error>> + Send;
+
+    fn observe(
+        &self,
+        network: &str,
+        proposals: &[&Stored<Self>],
+    ) -> impl Future<Output = Result<Observation, Self::Error>> + Send;
+
+    fn proposal_view(
+        &self,
+        proposal: &Stored<Self>,
+        observed_ledger: Option<i64>,
+    ) -> Self::ProposalView;
+
+    fn bundle(&self, proposal: &Stored<Self>) -> Self::Bundle;
+}

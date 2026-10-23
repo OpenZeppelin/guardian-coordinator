@@ -1,0 +1,657 @@
+use std::collections::BTreeSet;
+
+use coordinator_network_api::{
+    AcceptedSignature, AccountTarget, Actor, Admission, CommonError, Expiry, Member, Observation,
+    Proposals, Registration, SnapshotView, Stored,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use stellar_xdr::ScVal;
+use utoipa::ToSchema;
+
+use crate::chain::{
+    ContextRule, ContextType, RULE_NOT_FOUND_MARKER, instance_executable, parse_context_rule,
+};
+use crate::encoding::{decode_canonical_base64, decode_lower_hex_32, encode_base64};
+use crate::error::{AccountCodeReason, InvalidProposalReason, StellarError};
+use crate::expiry::{check_create_window, check_rule_valid, liveness};
+use crate::family::{ProofInput, StellarFamily, StellarNetwork};
+use crate::ids::{AccountId, ContractAddress, NetworkName, SignerId, VerifierInstance, classify};
+use crate::ledger;
+use crate::proposal::proposal_id;
+use crate::rpc::{MAX_KEYS_PER_CALL, Simulation};
+use crate::signature::verify_approval;
+
+pub const MAX_PAYLOAD_BYTES: usize = 262_144;
+pub const MAX_AUTH_ENTRY_BYTES: usize = 65_536;
+pub const MAX_PROBED_RULE_IDS: u32 = 32;
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterRequest {
+    pub network: String,
+    pub account_address: String,
+    pub signer_id: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub account_id: String,
+    pub signer_id: String,
+    pub context_rule_id: u32,
+    pub nonce: String,
+    pub signature_expiration_ledger: u32,
+    pub auth_digest: String,
+    pub auth_entry_xdr: String,
+    pub payload: String,
+    pub signature: ProofInput,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AccountSettings {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Facts {
+    pub context_rule_id: u32,
+    pub nonce: String,
+    pub signature_expiration_ledger: u32,
+    pub auth_digest: String,
+    pub auth_entry_xdr: String,
+    pub account_wasm_hash: String,
+    pub network_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SnapshotSigner {
+    pub signer_id: String,
+    pub kind: String,
+    pub signer_xdr: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RuleSnapshot {
+    pub rule_id: u32,
+    pub name: String,
+    #[schema(value_type = Object)]
+    pub context_type: Value,
+    pub valid_until: Option<u32>,
+    pub read_at_ledger: u32,
+    pub signers: Vec<SnapshotSigner>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RegistrationDetails {
+    pub account_wasm_hash: String,
+    pub signer_rule_ids: Vec<u32>,
+    pub rule_set: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProposalSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub value: String,
+    pub signed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = StellarProposal)]
+pub struct ProposalView {
+    pub proposal_id: String,
+    pub account_id: String,
+    pub network: String,
+    pub account_address: String,
+    pub context_rule_id: u32,
+    pub nonce: String,
+    pub signature_expiration_ledger: u32,
+    pub auth_digest: String,
+    pub auth_entry_xdr: String,
+    pub payload: String,
+    pub proposer: String,
+    pub account_wasm_hash: String,
+    pub rule_snapshot: RuleSnapshot,
+    pub signatures: Vec<ProposalSignature>,
+    pub created_at: i64,
+    pub checked_at_ledger: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BundleSignature {
+    pub signer_id: String,
+    pub kind: String,
+    pub signer_xdr: String,
+    pub auth_payload_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = StellarBundle)]
+pub struct Bundle {
+    pub proposal_id: String,
+    pub account_id: String,
+    pub network: String,
+    pub network_passphrase: String,
+    pub account_address: String,
+    pub context_rule_id: u32,
+    pub nonce: String,
+    pub signature_expiration_ledger: u32,
+    pub auth_digest: String,
+    pub auth_entry_xdr: String,
+    pub payload: String,
+    pub signatures: Vec<BundleSignature>,
+}
+
+impl SnapshotView for RuleSnapshot {
+    fn members(&self) -> Vec<Member> {
+        self.signers
+            .iter()
+            .map(|s| Member {
+                signer_id: s.signer_id.clone(),
+                kind: s.kind.clone(),
+            })
+            .collect()
+    }
+}
+
+fn context_type_json(context: &ContextType) -> Value {
+    match context {
+        ContextType::Default => json!({"kind": "default"}),
+        ContextType::CallContract(contract) => {
+            json!({"kind": "call_contract", "contract": contract})
+        }
+        ContextType::CreateContract(hash) => {
+            json!({"kind": "create_contract", "wasm_hash": hex::encode(hash)})
+        }
+    }
+}
+
+fn parse_entry_nonce(raw: &str) -> Option<i64> {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let canonical = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && raw != "-0";
+    canonical.then(|| raw.parse().ok()).flatten()
+}
+
+fn wasm_instance(
+    entries: &crate::rpc::LedgerEntries,
+    key: &stellar_xdr::LedgerKey,
+) -> Result<[u8; 32], StellarError> {
+    match entries.get(key).map(instance_executable).transpose()? {
+        None => Err(StellarError::AccountCodeUnsupported {
+            reason: AccountCodeReason::NotDeployed,
+        }),
+        Some(VerifierInstance::NotWasm) => Err(StellarError::AccountCodeUnsupported {
+            reason: AccountCodeReason::NotWasm,
+        }),
+        Some(VerifierInstance::Wasm(hash)) => Ok(hash),
+    }
+}
+
+async fn read_rule(
+    network: &StellarNetwork,
+    account: &ContractAddress,
+    rule_id: u32,
+) -> Result<Option<(ContextRule, u32)>, StellarError> {
+    match network
+        .rpc
+        .simulate_view(account, "get_context_rule", vec![ScVal::U32(rule_id)])
+        .await?
+    {
+        Simulation::Returned {
+            value,
+            latest_ledger,
+        } => {
+            let rule = parse_context_rule(&value)?;
+            if rule.id != rule_id {
+                return Err(StellarError::rpc_validation_failed());
+            }
+            Ok(Some((rule, latest_ledger)))
+        }
+        Simulation::Failed { error, .. } if error.contains(RULE_NOT_FOUND_MARKER) => Ok(None),
+        Simulation::Failed { .. } => Err(StellarError::rpc_validation_failed()),
+    }
+}
+
+async fn classify_rule(
+    network: &StellarNetwork,
+    rule: &ContextRule,
+) -> Result<Vec<SnapshotSigner>, StellarError> {
+    let verifiers: BTreeSet<ContractAddress> = rule
+        .signers
+        .iter()
+        .filter_map(|s| match &s.id {
+            SignerId::External { verifier, .. } => Some(*verifier),
+            SignerId::Delegated(_) => None,
+        })
+        .collect();
+    let keys: Vec<_> = verifiers.iter().map(ledger::contract_instance).collect();
+    let mut instances = std::collections::BTreeMap::new();
+    for chunk in keys.chunks(MAX_KEYS_PER_CALL) {
+        let entries = network.rpc.ledger_entries(chunk).await?;
+        for key in chunk {
+            if let Some(data) = entries.get(key) {
+                instances.insert(ledger::to_base64(key), instance_executable(data)?);
+            }
+        }
+    }
+    Ok(rule
+        .signers
+        .iter()
+        .map(|signer| {
+            let instance = match &signer.id {
+                SignerId::External { verifier, .. } => instances
+                    .get(&ledger::to_base64(&ledger::contract_instance(verifier)))
+                    .copied(),
+                SignerId::Delegated(_) => None,
+            };
+            SnapshotSigner {
+                signer_id: signer.id.to_string(),
+                kind: classify(&signer.id, instance, &network.config.allowlists)
+                    .as_str()
+                    .to_owned(),
+                signer_xdr: encode_base64(&signer.xdr),
+            }
+        })
+        .collect())
+}
+
+impl StellarFamily {
+    fn target(&self, raw: &str) -> Result<(AccountTarget, AccountId), StellarError> {
+        let id = AccountId::parse(raw, |name| self.network(name).is_ok())?;
+        Ok((
+            AccountTarget {
+                account_id: id.to_string(),
+                network: id.network.as_str().to_owned(),
+                address: id.address.to_strkey(),
+            },
+            id,
+        ))
+    }
+}
+
+impl Proposals for StellarFamily {
+    type AccountSettings = AccountSettings;
+    type RegisterRequest = RegisterRequest;
+    type RegistrationDetails = RegistrationDetails;
+    type ProposalView = ProposalView;
+    type Bundle = Bundle;
+    type CreateRequest = CreateRequest;
+    type SignatureInput = ProofInput;
+    type Facts = Facts;
+    type Snapshot = RuleSnapshot;
+
+    fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, StellarError> {
+        self.target(raw).map(|(target, _)| target)
+    }
+
+    fn parse_acting_signer(&self, raw: &str) -> Result<String, StellarError> {
+        SignerId::parse(raw).map(|signer| signer.to_string())
+    }
+
+    fn parse_proposal_id(&self, raw: &str) -> Result<String, StellarError> {
+        decode_lower_hex_32(raw)
+            .map(|_| raw.to_owned())
+            .ok_or_else(|| StellarError::invalid_input("proposal id is not 64 lowercase hex"))
+    }
+
+    fn register_target(
+        &self,
+        request: &RegisterRequest,
+    ) -> Result<(AccountTarget, String), StellarError> {
+        let network = NetworkName::parse(&request.network)
+            .ok_or_else(|| StellarError::invalid_input("network name is invalid"))?;
+        let address = ContractAddress::parse(&request.account_address).ok_or_else(|| {
+            StellarError::invalid_input("account address is not a canonical contract strkey")
+        })?;
+        self.network(network.as_str())?;
+        let id = AccountId::derive(network, address);
+        Ok((
+            AccountTarget {
+                account_id: id.to_string(),
+                network: id.network.as_str().to_owned(),
+                address: id.address.to_strkey(),
+            },
+            request.signer_id.clone(),
+        ))
+    }
+
+    async fn register(
+        &self,
+        account: &AccountTarget,
+        actor: &Actor,
+        _request: RegisterRequest,
+    ) -> Result<Registration<AccountSettings, RegistrationDetails>, StellarError> {
+        let network = self.network(&account.network)?;
+        let address = ContractAddress::parse(&account.address)
+            .ok_or_else(StellarError::rpc_validation_failed)?;
+        let signer = SignerId::parse(&actor.signer_id)?;
+        let account_key = ledger::contract_instance(&address);
+        let mut keys = vec![account_key.clone()];
+        let verifier_key = match &signer {
+            SignerId::External { verifier, .. } => Some(ledger::contract_instance(verifier)),
+            SignerId::Delegated(_) => None,
+        };
+        keys.extend(verifier_key.clone());
+        let entries = network.rpc.ledger_entries(&keys).await?;
+        let wasm_hash = wasm_instance(&entries, &account_key)?;
+        let verifier_instance = match &verifier_key {
+            Some(key) => entries.get(key).map(instance_executable).transpose()?,
+            None => None,
+        };
+        let actor_kind = classify(&signer, verifier_instance, &network.config.allowlists);
+
+        let (count, latest_ledger) = match network
+            .rpc
+            .simulate_view(&address, "get_context_rules_count", vec![])
+            .await?
+        {
+            Simulation::Returned {
+                value: ScVal::U32(count),
+                latest_ledger,
+            } => (count, latest_ledger),
+            _ => return Err(StellarError::rpc_validation_failed()),
+        };
+        let mut found = Vec::new();
+        let mut probe = 0;
+        while (found.len() as u32) < count && probe < MAX_PROBED_RULE_IDS {
+            if let Some((rule, _)) = read_rule(network, &address, probe).await? {
+                found.push(rule);
+            }
+            probe += 1;
+        }
+        let rule_set = if found.len() as u32 == count {
+            "complete"
+        } else {
+            "truncated"
+        };
+        let signer_rule_ids: Vec<u32> = found
+            .iter()
+            .filter(|rule| rule.valid_until.is_none_or(|until| until > latest_ledger))
+            .filter(|rule| rule.signers.iter().any(|s| s.id == signer))
+            .map(|rule| rule.id)
+            .collect();
+        if signer_rule_ids.is_empty() || actor_kind.as_str() != actor.signer_kind {
+            return Err(StellarError::Common(CommonError::SignerNotAuthorized));
+        }
+        Ok(Registration {
+            settings: AccountSettings {},
+            details: RegistrationDetails {
+                account_wasm_hash: hex::encode(wasm_hash),
+                signer_rule_ids,
+                rule_set: rule_set.to_owned(),
+            },
+        })
+    }
+
+    fn create_target(
+        &self,
+        request: &CreateRequest,
+    ) -> Result<(AccountTarget, String), StellarError> {
+        self.target(&request.account_id)
+            .map(|(target, _)| (target, request.signer_id.clone()))
+    }
+
+    async fn admit(
+        &self,
+        account: &AccountTarget,
+        _settings: &AccountSettings,
+        actor: &Actor,
+        request: CreateRequest,
+    ) -> Result<Admission<Facts, RuleSnapshot>, StellarError> {
+        let network = self.network(&account.network)?;
+        let address = ContractAddress::parse(&account.address)
+            .ok_or_else(StellarError::rpc_validation_failed)?;
+        let nonce = parse_entry_nonce(&request.nonce)
+            .ok_or_else(|| StellarError::invalid_input("nonce is not a canonical int64"))?;
+        let digest = decode_lower_hex_32(&request.auth_digest).ok_or_else(|| {
+            StellarError::invalid_input("auth_digest is not 32 bytes of lowercase hex")
+        })?;
+        let entry = decode_canonical_base64(&request.auth_entry_xdr)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| StellarError::invalid_input("auth_entry_xdr is not canonical base64"))?;
+        decode_canonical_base64(&request.signature.value).ok_or_else(|| {
+            StellarError::invalid_input("signature value is not canonical base64")
+        })?;
+        if request.payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(StellarError::PayloadTooLarge {
+                limit_bytes: MAX_PAYLOAD_BYTES,
+            });
+        }
+        if entry.len() > MAX_AUTH_ENTRY_BYTES {
+            return Err(StellarError::InvalidProposal {
+                reason: InvalidProposalReason::EntryTooLarge,
+            });
+        }
+
+        let instance_key = ledger::contract_instance(&address);
+        let nonce_key = ledger::entry_nonce(address.to_sc_address(), nonce);
+        let entries = network
+            .rpc
+            .ledger_entries(&[instance_key.clone(), nonce_key.clone()])
+            .await?;
+        let latest = entries.latest_ledger;
+        let wasm_hash = wasm_instance(&entries, &instance_key)?;
+        if entries.get(&nonce_key).is_some() {
+            return Err(StellarError::NonceConsumed {
+                address: account.address.clone(),
+                nonce,
+            });
+        }
+        check_create_window(
+            latest,
+            request.signature_expiration_ledger,
+            network.config.max_proposal_lifetime_ledgers,
+        )?;
+
+        let (rule, read_at) = read_rule(network, &address, request.context_rule_id)
+            .await?
+            .ok_or(StellarError::RuleNotFound {
+                context_rule_id: request.context_rule_id,
+            })?;
+        check_rule_valid(rule.id, rule.valid_until, latest)?;
+        if !rule
+            .signers
+            .iter()
+            .any(|s| s.id.to_string() == actor.signer_id)
+        {
+            return Err(StellarError::Common(CommonError::SignerNotAuthorized));
+        }
+        let signers = classify_rule(network, &rule).await?;
+        let snapshot_kind = signers
+            .iter()
+            .find(|s| s.signer_id == actor.signer_id)
+            .map(|s| s.kind.clone())
+            .unwrap_or_default();
+        if snapshot_kind != actor.signer_kind {
+            return Err(StellarError::Common(CommonError::SignerNotAuthorized));
+        }
+        let first_signature = approval(
+            &actor.signer_id,
+            &snapshot_kind,
+            &digest,
+            &request.signature,
+        )?;
+
+        Ok(Admission {
+            proposal_id: hex::encode(proposal_id(
+                &NetworkName::parse(&account.network).expect("configured networks are valid"),
+                &address,
+                &digest,
+            )),
+            network_identity: hex::encode(network.config.network_id),
+            facts: Facts {
+                context_rule_id: request.context_rule_id,
+                nonce: nonce.to_string(),
+                signature_expiration_ledger: request.signature_expiration_ledger,
+                auth_digest: request.auth_digest,
+                auth_entry_xdr: request.auth_entry_xdr,
+                account_wasm_hash: hex::encode(wasm_hash),
+                network_id: hex::encode(network.config.network_id),
+            },
+            snapshot: RuleSnapshot {
+                rule_id: rule.id,
+                name: rule.name.clone(),
+                context_type: context_type_json(&rule.context_type),
+                valid_until: rule.valid_until,
+                read_at_ledger: read_at,
+                signers,
+            },
+            payload: request.payload,
+            expiry: Expiry::Ledger(request.signature_expiration_ledger),
+            created_at_ledger: Some(i64::from(latest)),
+            first_signature,
+            observed_ledger: Some(i64::from(latest)),
+        })
+    }
+
+    async fn verify_approval(
+        &self,
+        proposal: &Stored<Self>,
+        actor: &Actor,
+        signature: ProofInput,
+    ) -> Result<AcceptedSignature, StellarError> {
+        let digest = decode_lower_hex_32(&proposal.facts.auth_digest).ok_or_else(|| {
+            CommonError::StorageError {
+                detail: "stored auth digest is invalid".into(),
+            }
+        })?;
+        approval(&actor.signer_id, &actor.signer_kind, &digest, &signature)
+    }
+
+    async fn observe(
+        &self,
+        network: &str,
+        proposals: &[&Stored<Self>],
+    ) -> Result<Observation, StellarError> {
+        let network = self.network(network)?;
+        let configured_id = hex::encode(network.config.network_id);
+        let mut keys = Vec::with_capacity(proposals.len());
+        for proposal in proposals {
+            let address = ContractAddress::parse(&proposal.account.address)
+                .ok_or_else(StellarError::rpc_validation_failed)?;
+            let nonce: i64 = proposal
+                .facts
+                .nonce
+                .parse()
+                .map_err(|_| StellarError::rpc_validation_failed())?;
+            keys.push(ledger::entry_nonce(address.to_sc_address(), nonce));
+        }
+        let mut consumed = vec![false; keys.len()];
+        let mut latest: Option<u32> = None;
+        for (index, chunk) in keys.chunks(MAX_KEYS_PER_CALL).enumerate() {
+            let entries = network.rpc.ledger_entries(chunk).await?;
+            latest = Some(latest.map_or(entries.latest_ledger, |l| l.min(entries.latest_ledger)));
+            for (offset, key) in chunk.iter().enumerate() {
+                consumed[index * MAX_KEYS_PER_CALL + offset] = entries.get(key).is_some();
+            }
+        }
+        let latest = latest.ok_or_else(StellarError::rpc_validation_failed)?;
+        let states = proposals
+            .iter()
+            .zip(consumed)
+            .map(|(proposal, consumed)| {
+                liveness(
+                    latest,
+                    proposal.facts.signature_expiration_ledger,
+                    proposal.created_at_ledger,
+                    proposal.network_identity == configured_id,
+                    consumed,
+                )
+            })
+            .collect();
+        Ok(Observation {
+            observed_ledger: Some(i64::from(latest)),
+            states,
+        })
+    }
+
+    fn proposal_view(&self, proposal: &Stored<Self>, observed_ledger: Option<i64>) -> ProposalView {
+        ProposalView {
+            proposal_id: proposal.proposal_id.clone(),
+            account_id: proposal.account.account_id.clone(),
+            network: proposal.account.network.clone(),
+            account_address: proposal.account.address.clone(),
+            context_rule_id: proposal.facts.context_rule_id,
+            nonce: proposal.facts.nonce.clone(),
+            signature_expiration_ledger: proposal.facts.signature_expiration_ledger,
+            auth_digest: proposal.facts.auth_digest.clone(),
+            auth_entry_xdr: proposal.facts.auth_entry_xdr.clone(),
+            payload: proposal.payload.clone(),
+            proposer: proposal.proposer.clone(),
+            account_wasm_hash: proposal.facts.account_wasm_hash.clone(),
+            rule_snapshot: proposal.snapshot.clone(),
+            signatures: proposal
+                .signatures
+                .iter()
+                .map(|s| ProposalSignature {
+                    signer_id: s.signer_id.clone(),
+                    kind: s.kind.clone(),
+                    value: encode_base64(&s.value),
+                    signed_at: s.signed_at_ms,
+                })
+                .collect(),
+            created_at: proposal.created_at_ms,
+            checked_at_ledger: observed_ledger,
+        }
+    }
+
+    fn bundle(&self, proposal: &Stored<Self>) -> Bundle {
+        Bundle {
+            proposal_id: proposal.proposal_id.clone(),
+            account_id: proposal.account.account_id.clone(),
+            network: proposal.account.network.clone(),
+            network_passphrase: self
+                .network(&proposal.account.network)
+                .map(|n| n.config.passphrase.clone())
+                .unwrap_or_default(),
+            account_address: proposal.account.address.clone(),
+            context_rule_id: proposal.facts.context_rule_id,
+            nonce: proposal.facts.nonce.clone(),
+            signature_expiration_ledger: proposal.facts.signature_expiration_ledger,
+            auth_digest: proposal.facts.auth_digest.clone(),
+            auth_entry_xdr: proposal.facts.auth_entry_xdr.clone(),
+            payload: proposal.payload.clone(),
+            signatures: proposal
+                .signatures
+                .iter()
+                .map(|s| BundleSignature {
+                    signer_id: s.signer_id.clone(),
+                    kind: s.kind.clone(),
+                    signer_xdr: proposal
+                        .snapshot
+                        .signers
+                        .iter()
+                        .find(|m| m.signer_id == s.signer_id)
+                        .map(|m| m.signer_xdr.clone())
+                        .unwrap_or_default(),
+                    auth_payload_value: encode_base64(&s.value),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn approval(
+    signer_id: &str,
+    snapshot_kind: &str,
+    digest: &[u8; 32],
+    signature: &ProofInput,
+) -> Result<AcceptedSignature, StellarError> {
+    let signer = SignerId::parse(signer_id)?;
+    let SignerId::External { key_data, .. } = &signer else {
+        return Err(StellarError::invalid_input(
+            "delegated approvals are not implemented in Gate 0",
+        ));
+    };
+    let kind = crate::ids::SignerKind::parse_supported(snapshot_kind)
+        .ok_or(StellarError::Common(CommonError::SignerNotAuthorized))?;
+    let verified = verify_approval(kind, key_data, digest, &signature.kind, &signature.value)?;
+    Ok(AcceptedSignature {
+        signer_id: signer_id.to_owned(),
+        kind: kind.as_str().to_owned(),
+        value: verified.value,
+        details: json!({}),
+    })
+}

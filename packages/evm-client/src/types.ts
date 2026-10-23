@@ -1,0 +1,103 @@
+import type { Address, Hex } from './validate.js';
+
+export interface EvmTypedData {
+  domain: { name: string; version: string; chainId: number };
+  primaryType: 'GuardianEvmSession';
+  types: Record<string, { name: string; type: string }[]>;
+  message: {
+    wallet: Address;
+    deployment: string;
+    nonce: Hex;
+    issuedAt: number;
+    expiresAt: number;
+  };
+}
+
+export interface EvmSigner {
+  readonly address: Address;
+  signTypedData(typedData: EvmTypedData): Promise<Hex>;
+}
+
+export interface EvmSessionChallenge {
+  deploymentId: string;
+  network: string;
+  signerId: Address;
+  nonce: string;
+  issuedAt: number;
+  expiresAt: number;
+  typedData: EvmTypedData;
+}
+
+export interface EvmSession {
+  network: string;
+  signerId: Address;
+  signerKind: string;
+  signers: { signerId: Address; signerKind: string }[];
+  expiresAt: number;
+}
+
+export interface EvmAccountRegistration {
+  accountId: string;
+  network: string;
+  accountAddress: Address;
+  multisigValidatorAddress: Address;
+  signers: Address[];
+  threshold: number;
+  createdAt: number;
+}
+
+export interface EvmProposalSignature {
+  signerId: Address;
+  kind: string;
+  value: Hex;
+  signedAt: number;
+}
+
+export interface EvmSignerSnapshot {
+  multisigValidatorAddress: Address;
+  threshold: number;
+  signers: { signerId: Address; kind: string }[];
+}
+
+export interface EvmProposal {
+  proposalId: Hex;
+  accountId: string;
+  network: string;
+  accountAddress: Address;
+  userOpHash: Hex;
+  nonce: string;
+  expiresAt: number;
+  payload: string;
+  proposer: Address;
+  signerSnapshot: EvmSignerSnapshot;
+  signatures: EvmProposalSignature[];
+  createdAt: number;
+}
+
+export interface ExecutableEvmProposal {
+  proposalId: Hex;
+  accountId: string;
+  network: string;
+  accountAddress: Address;
+  userOpHash: Hex;
+  nonce: string;
+  payload: string;
+  signatures: { signerId: Address; kind: string; value: Hex }[];
+}
+
+export interface CreateEvmProposalRequest {
+  accountId: string;
+  signerId: string;
+  userOpHash: string;
+  nonce: string | bigint;
+  ttlSeconds: number;
+  payload: string;
+  signature: string;
+}
+
+export interface RegisterEvmAccountRequest {
+  chainId: number;
+  accountAddress: string;
+  multisigValidatorAddress: string;
+  signerId: string;
+}

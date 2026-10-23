@@ -1,0 +1,232 @@
+#![allow(dead_code)]
+
+pub mod evm;
+pub mod stellar;
+
+use std::net::SocketAddr;
+
+use coordinator_core::HttpConfig;
+use coordinator_core::auth::SessionConfig;
+use coordinator_core::health::HealthConfig;
+use coordinator_core::middleware::{BodyLimitConfig, CorsConfig};
+use coordinator_core::proposals::store::ProposalLimits;
+use coordinator_core::secret::CredentialUrl;
+use coordinator_evm::config::EvmConfig;
+use coordinator_server::{AppConfig, build_app};
+use coordinator_stellar::auth::SessionChallenge;
+use coordinator_stellar::config::StellarConfig;
+use coordinator_stellar::encoding::encode_base64;
+use ed25519_dalek::{Signer, SigningKey};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+pub const NETWORK: &str = "stellar-local";
+pub const COOKIE: &str = "guardian_stellar_session_stellar-local";
+pub const DEPLOYMENT: &str = "coordinator.local";
+
+pub fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set; run scripts/test-e2e.sh"))
+}
+
+pub async fn start() -> String {
+    let stellar = StellarConfig::from_json(
+        &json!({"networks": [{
+            "name": NETWORK,
+            "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
+            "rpc_urls": [env("STELLAR_LOCAL_RPC_URL")],
+            "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
+            "webauthn_verifier_wasm_hashes": ["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]
+        }]})
+        .to_string(),
+    )
+    .unwrap()
+    .with_rpc_timeout(std::time::Duration::from_secs(1));
+    let mut evm = EvmConfig::from_json(
+        &json!({"chains": [{
+            "chain_id": 31337,
+            "rpc_urls": [env("EVM_LOCAL_RPC_URL")],
+            "entrypoint": env("EVM_LOCAL_ENTRYPOINT")
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    for chain in evm.chains.values_mut() {
+        chain.timeout = std::time::Duration::from_secs(1);
+    }
+    let app = build_app(AppConfig {
+        database_url: CredentialUrl::new(env("COORDINATOR_TEST_DATABASE_URL")),
+        pool_size: 8,
+        session: SessionConfig::new(DEPLOYMENT.into(), false).unwrap(),
+        http: HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(Vec::new()),
+        },
+        stellar,
+        evm,
+        health: HealthConfig::new(
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(1500),
+        )
+        .unwrap(),
+        limits: ProposalLimits::default(),
+    })
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+pub struct Key {
+    pub signing: SigningKey,
+    pub signer_id: String,
+}
+
+pub fn key(seed: u8) -> Key {
+    let signing = SigningKey::from_bytes(&[seed; 32]);
+    let signer_id = format!(
+        "external:{}:{}",
+        env("STELLAR_LOCAL_ED25519_VERIFIER"),
+        hex::encode(signing.verifying_key().as_bytes())
+    );
+    Key { signing, signer_id }
+}
+
+pub struct Reply {
+    pub status: StatusCode,
+    pub body: Value,
+    pub set_cookie: Option<String>,
+}
+
+pub async fn post(base: &str, path: &str, body: Value, cookie: Option<&str>) -> Reply {
+    let mut request = reqwest::Client::new()
+        .post(format!("{base}{path}"))
+        .json(&body);
+    if let Some(token) = cookie {
+        request = request.header("cookie", format!("{COOKIE}={token}"));
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .map(|v| v.to_str().unwrap().to_owned());
+    Reply {
+        status,
+        body: response.json().await.unwrap_or(Value::Null),
+        set_cookie,
+    }
+}
+
+pub fn token_of(set_cookie: &str) -> String {
+    set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+pub fn message(challenge: &Value) -> Vec<u8> {
+    let bytes32 = |field: &str| -> [u8; 32] {
+        hex::decode(challenge[field].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    SessionChallenge {
+        deployment_id: challenge["deployment_id"].as_str().unwrap().into(),
+        network: challenge["network"].as_str().unwrap().into(),
+        network_id: bytes32("network_id"),
+        signer_id: challenge["signer_id"].as_str().unwrap().into(),
+        nonce: bytes32("nonce"),
+        issued_at: challenge["issued_at"].as_u64().unwrap(),
+        expires_at: challenge["expires_at"].as_u64().unwrap(),
+    }
+    .message()
+}
+
+pub async fn challenge(base: &str, key: &Key) -> Value {
+    let reply = post(
+        base,
+        "/stellar/auth/challenge",
+        json!({"network": NETWORK, "signer_id": key.signer_id}),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body
+}
+
+pub fn verify_body(key: &Key, challenge: &Value, signed: &[u8]) -> Value {
+    json!({
+        "network": NETWORK,
+        "signer_id": key.signer_id,
+        "nonce": challenge["nonce"],
+        "proof": {"kind": "ed25519", "value": encode_base64(&key.signing.sign(signed).to_bytes())},
+    })
+}
+
+pub async fn login(base: &str, key: &Key, cookie: Option<&str>) -> Reply {
+    let challenge = challenge(base, key).await;
+    post(
+        base,
+        "/stellar/auth/verify",
+        verify_body(key, &challenge, &message(&challenge)),
+        cookie,
+    )
+    .await
+}
+
+pub fn signer_ids(body: &Value) -> Vec<String> {
+    body["signers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["signer_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+pub async fn get(base: &str, path: &str, cookie: &str) -> Reply {
+    let response = reqwest::Client::new()
+        .get(format!("{base}{path}"))
+        .header("cookie", format!("{COOKIE}={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    Reply {
+        status,
+        set_cookie: None,
+        body: response.json().await.unwrap_or(Value::Null),
+    }
+}
+
+pub async fn session(base: &str, key: &Key) -> String {
+    let reply = login(base, key, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    token_of(&reply.set_cookie.unwrap())
+}
+
+pub async fn latest_ledger() -> u32 {
+    let reply: Value = reqwest::Client::new()
+        .post(env("STELLAR_LOCAL_RPC_URL"))
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "getLatestLedger"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    reply["result"]["sequence"].as_u64().unwrap() as u32
+}
