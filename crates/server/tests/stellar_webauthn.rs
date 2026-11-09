@@ -19,35 +19,6 @@ fn passkey_account_id() -> String {
     format!("stellar:{NETWORK}:{}", passkey_account())
 }
 
-async fn challenge_for(base: &str, signer_id: &str) -> Reply {
-    post(
-        base,
-        "/stellar/auth/challenge",
-        json!({"network": NETWORK, "signer_id": signer_id}),
-        None,
-    )
-    .await
-}
-
-async fn open_challenge(base: &str, signer_id: &str) -> Value {
-    let reply = challenge_for(base, signer_id).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    reply.body
-}
-
-fn proof_body(signer_id: &str, challenge: &Value, kind: &str, value: String) -> Value {
-    json!({
-        "network": NETWORK,
-        "signer_id": signer_id,
-        "nonce": challenge["nonce"],
-        "proof": {"kind": kind, "value": value},
-    })
-}
-
-async fn verify(base: &str, body: Value, cookie: Option<&str>) -> Reply {
-    post(base, "/stellar/auth/verify", body, cookie).await
-}
-
 async fn passkey_login(base: &str, passkey: &Passkey, cookie: Option<&str>) -> Reply {
     let challenge = open_challenge(base, &passkey.signer_id).await;
     let assertion = passkey.assert(&session_webauthn_challenge(&message(&challenge)));
@@ -57,11 +28,6 @@ async fn passkey_login(base: &str, passkey: &Passkey, cookie: Option<&str>) -> R
         cookie,
     )
     .await
-}
-
-fn assert_code(reply: &Reply, status: StatusCode, code: &str) {
-    assert_eq!(reply.status, status, "{}", reply.body);
-    assert_eq!(reply.body["code"], code, "{}", reply.body);
 }
 
 #[tokio::test]
@@ -482,7 +448,7 @@ async fn passkey_and_ed25519_collect_and_execute() {
     assert_eq!(bundle.body["signatures"].as_array().unwrap().len(), 2);
 
     let full = prepared.signed(&bundle.body);
-    let resources = prepared.resources(&full).await;
+    let resources = prepared.resources(std::slice::from_ref(&full)).await;
 
     let mut a_only = bundle.body.clone();
     a_only["signatures"] = json!(
@@ -494,7 +460,9 @@ async fn passkey_and_ed25519_collect_and_execute() {
             .cloned()
             .collect::<Vec<_>>()
     );
-    let refused = prepared.submit(prepared.signed(&a_only), &resources).await;
+    let refused = prepared
+        .submit(vec![prepared.signed(&a_only)], &resources)
+        .await;
     assert_eq!(
         refused,
         Applied::Failed(Some(InvokeHostFunctionResult::Trapped)),
@@ -506,7 +474,10 @@ async fn passkey_and_ed25519_collect_and_execute() {
         "the proposal stays active after a failed submission"
     );
 
-    assert_eq!(prepared.submit(full, &resources).await, Applied::Success);
+    assert_eq!(
+        prepared.submit(vec![full], &resources).await,
+        Applied::Success
+    );
     let after = get(
         &m.base,
         &format!(

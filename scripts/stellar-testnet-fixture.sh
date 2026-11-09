@@ -24,8 +24,28 @@ passkey_account="$(stellar contract deploy --wasm "${contracts}/account.wasm" \
   --signers "[{\"External\":[\"${ed25519_verifier}\",\"${signer_a}\"]},{\"External\":[\"${webauthn_verifier}\",\"${passkey_key_data}\"]}]" \
   --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":2}}]}}" | tail -1)"
 
-stellar contract invoke --id "${native}" --source coordinator-testnet-source --network coordinator-testnet -- \
-  transfer --from "${source_account}" --to "${passkey_account}" --amount 100000000 >/dev/null
+for wallet in coordinator-testnet-wallet coordinator-testnet-wallet-multikey; do
+  stellar keys generate "${wallet}" --network coordinator-testnet --fund --overwrite
+done
+stellar tx new set-options --source coordinator-testnet-wallet-multikey --med-threshold 2 \
+  --network coordinator-testnet >/dev/null
+wallet="$(stellar keys address coordinator-testnet-wallet)"
+multikey_wallet="$(stellar keys address coordinator-testnet-wallet-multikey)"
+
+deploy_account() {
+  stellar contract deploy --wasm "${contracts}/account.wasm" \
+    --source coordinator-testnet-source --network coordinator-testnet -- "$@" | tail -1
+}
+a_signer="{\"External\":[\"${ed25519_verifier}\",\"${signer_a}\"]}"
+delegated_account="$(deploy_account --signers "[${a_signer},{\"Delegated\":\"${wallet}\"}]" --policies '{}')"
+wallet_only_account="$(deploy_account --signers "[{\"Delegated\":\"${wallet}\"}]" \
+  --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":1}}]}}")"
+as14_account="$(deploy_account --signers "[${a_signer},{\"Delegated\":\"${passkey_account}\"}]" --policies '{}')"
+
+for funded in "${passkey_account}" "${delegated_account}" "${wallet_only_account}"; do
+  stellar contract invoke --id "${native}" --source coordinator-testnet-source --network coordinator-testnet -- \
+    transfer --from "${source_account}" --to "${funded}" --amount 100000000 >/dev/null
+done
 
 mkdir -p "$(dirname "${out}")"
 cat > "${out}" <<ENV
@@ -37,5 +57,10 @@ STELLAR_LOCAL_PASSKEY_ACCOUNT=${passkey_account}
 STELLAR_LOCAL_THRESHOLD_POLICY=${threshold_policy}
 STELLAR_LOCAL_PASSKEY_KEY_DATA=${passkey_key_data}
 STELLAR_LOCAL_NATIVE_ASSET=${native}
+STELLAR_LOCAL_WALLET_ADDRESS=${wallet}
+STELLAR_LOCAL_MULTIKEY_WALLET_ADDRESS=${multikey_wallet}
+STELLAR_LOCAL_DELEGATED_ACCOUNT=${delegated_account}
+STELLAR_LOCAL_WALLET_ONLY_ACCOUNT=${wallet_only_account}
+STELLAR_LOCAL_AS14_ACCOUNT=${as14_account}
 ENV
-echo "passkey account ${passkey_account} deployed on testnet"
+echo "testnet fixture deployed: passkey ${passkey_account}, delegated ${delegated_account}, wallet-only ${wallet_only_account}"

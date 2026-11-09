@@ -1,3 +1,4 @@
+use coordinator_stellar::delegated::DelegatedEntry;
 use coordinator_stellar::encoding::{decode_canonical_base64, decode_xdr, encode_base64};
 use coordinator_stellar::ids::{ContractAddress, network_id};
 use coordinator_stellar::ledger;
@@ -10,8 +11,9 @@ use stellar_xdr::{
     InvokeHostFunctionOp, InvokeHostFunctionResult, LedgerEntryData, Limits, Memo, MuxedAccount,
     Operation, OperationBody, OperationResult, OperationResultTr, Preconditions, PublicKey,
     ScAddress, ScBytes, ScMap, ScMapEntry, ScSymbol, ScVal, ScVec, SequenceNumber, Signature,
-    SignatureHint, SorobanAuthorizationEntry, SorobanCredentials, SorobanTransactionData,
-    Transaction, TransactionEnvelope, TransactionExt, TransactionResult, TransactionResultResult,
+    SignatureHint, SorobanAddressCredentials, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, SorobanTransactionData, Transaction,
+    TransactionEnvelope, TransactionExt, TransactionResult, TransactionResultResult,
     TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction,
     TransactionV1Envelope, Uint256, VecM, WriteXdr,
 };
@@ -111,12 +113,18 @@ pub struct SourceAccount {
 
 impl SourceAccount {
     pub fn from_env() -> Self {
-        let secret =
-            stellar_strkey::ed25519::PrivateKey::from_string(&env("STELLAR_LOCAL_SOURCE_SECRET"))
-                .unwrap();
+        Self::from_secret_env("STELLAR_LOCAL_SOURCE_SECRET")
+    }
+
+    pub fn from_secret_env(name: &str) -> Self {
+        let secret = stellar_strkey::ed25519::PrivateKey::from_string(&env(name)).unwrap();
         Self {
             signing: SigningKey::from_bytes(&secret.0),
         }
+    }
+
+    pub fn public_key(&self) -> [u8; 32] {
+        self.public()
     }
 
     fn public(&self) -> [u8; 32] {
@@ -299,7 +307,7 @@ impl Prepared {
 
     pub async fn resources(
         &self,
-        entry: &SorobanAuthorizationEntry,
+        entries: &[SorobanAuthorizationEntry],
     ) -> (SorobanTransactionData, u32) {
         let source = SourceAccount::from_env();
         let sequence = source.sequence().await + 1;
@@ -307,7 +315,7 @@ impl Prepared {
             &source,
             sequence,
             &self.function,
-            vec![entry.clone()],
+            entries.to_vec(),
             INCLUSION_FEE,
             None,
         );
@@ -322,7 +330,7 @@ impl Prepared {
 
     pub async fn submit(
         &self,
-        entry: SorobanAuthorizationEntry,
+        entries: Vec<SorobanAuthorizationEntry>,
         resources: &(SorobanTransactionData, u32),
     ) -> Applied {
         let source = SourceAccount::from_env();
@@ -331,59 +339,158 @@ impl Prepared {
             &source,
             sequence,
             &self.function,
-            vec![entry],
+            entries,
             INCLUSION_FEE + resources.1 * 2,
             Some(resources.0.clone()),
         );
-        let network = network_id(&env("STELLAR_LOCAL_PASSPHRASE"));
-        let hash: [u8; 32] = Sha256::digest(
-            TransactionSignaturePayload {
-                network_id: Hash(network),
-                tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(tx.clone()),
+        send(&source, tx).await
+    }
+}
+
+async fn send(source: &SourceAccount, tx: Transaction) -> Applied {
+    let network = network_id(&env("STELLAR_LOCAL_PASSPHRASE"));
+    let hash: [u8; 32] = Sha256::digest(
+        TransactionSignaturePayload {
+            network_id: Hash(network),
+            tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(tx.clone()),
+        }
+        .to_xdr(Limits::none())
+        .unwrap(),
+    )
+    .into();
+    let public = source.public();
+    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx,
+        signatures: vec![DecoratedSignature {
+            hint: SignatureHint(public[28..].try_into().unwrap()),
+            signature: Signature(
+                source
+                    .signing
+                    .sign(&hash)
+                    .to_bytes()
+                    .to_vec()
+                    .try_into()
+                    .unwrap(),
+            ),
+        }]
+        .try_into()
+        .unwrap(),
+    });
+    let sent = rpc(
+        "sendTransaction",
+        json!({"transaction": encode_base64(&envelope.to_xdr(Limits::none()).unwrap())}),
+    )
+    .await;
+    if sent["status"] == "ERROR" {
+        return Applied::Rejected("ERROR".into());
+    }
+    let hash = sent["hash"].as_str().unwrap().to_owned();
+    for _ in 0..60 {
+        let status = rpc("getTransaction", json!({"hash": hash})).await;
+        match status["status"].as_str().unwrap() {
+            "NOT_FOUND" => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+            "SUCCESS" => return Applied::Success,
+            "FAILED" => {
+                let result: TransactionResult = b64_xdr(&status["resultXdr"]);
+                return Applied::Failed(host_function_result(&result));
             }
-            .to_xdr(Limits::none())
-            .unwrap(),
-        )
-        .into();
-        let public = source.public();
-        let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
-            tx,
-            signatures: vec![DecoratedSignature {
-                hint: SignatureHint(public[28..].try_into().unwrap()),
-                signature: Signature(
-                    source
-                        .signing
-                        .sign(&hash)
-                        .to_bytes()
-                        .to_vec()
-                        .try_into()
-                        .unwrap(),
-                ),
-            }]
+            other => return Applied::Rejected(other.to_owned()),
+        }
+    }
+    panic!("transaction {hash} not applied within 60 seconds");
+}
+
+pub async fn classic_op(secret_env: &str, body: OperationBody) -> Applied {
+    let source = SourceAccount::from_secret_env(secret_env);
+    let tx = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(source.public())),
+        fee: INCLUSION_FEE,
+        seq_num: SequenceNumber(source.sequence().await + 1),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![Operation {
+            source_account: None,
+            body,
+        }]
+        .try_into()
+        .unwrap(),
+        ext: TransactionExt::V0,
+    };
+    send(&source, tx).await
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Version {
+    V1,
+    V2,
+}
+
+pub fn delegated_entry(
+    wallet: &super::wallet::Wallet,
+    account: &ContractAddress,
+    digest: &[u8; 32],
+    nonce: i64,
+    expiration: u32,
+    version: Version,
+    network: [u8; 32],
+) -> SorobanAuthorizationEntry {
+    let symbol = |name: &str| ScVal::Symbol(ScSymbol(name.try_into().unwrap()));
+    let bytes = |value: &[u8]| ScVal::Bytes(ScBytes(value.to_vec().try_into().unwrap()));
+    let signature_value = |signature: &[u8]| {
+        ScVal::Vec(Some(ScVec(
+            vec![ScVal::Map(Some(ScMap(
+                vec![
+                    ScMapEntry {
+                        key: symbol("public_key"),
+                        val: bytes(&wallet.public_key()),
+                    },
+                    ScMapEntry {
+                        key: symbol("signature"),
+                        val: bytes(signature),
+                    },
+                ]
+                .try_into()
+                .unwrap(),
+            )))]
             .try_into()
             .unwrap(),
-        });
-        let sent = rpc(
-            "sendTransaction",
-            json!({"transaction": encode_base64(&envelope.to_xdr(Limits::none()).unwrap())}),
-        )
-        .await;
-        if sent["status"] == "ERROR" {
-            return Applied::Rejected("ERROR".into());
+        )))
+    };
+    let credentials = SorobanAddressCredentials {
+        address: ledger::classic_account_address(wallet.public_key()),
+        nonce,
+        signature_expiration_ledger: expiration,
+        signature: signature_value(&[0; 64]),
+    };
+    let mut entry = SorobanAuthorizationEntry {
+        credentials: match version {
+            Version::V1 => SorobanCredentials::Address(credentials),
+            Version::V2 => SorobanCredentials::AddressV2(credentials),
+        },
+        root_invocation: SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: account.to_sc_address(),
+                function_name: ScSymbol("__check_auth".try_into().unwrap()),
+                args: vec![bytes(digest)].try_into().unwrap(),
+            }),
+            sub_invocations: VecM::default(),
+        },
+    };
+    let decoded = DelegatedEntry::decode(
+        &entry.to_xdr(Limits::none()).unwrap(),
+        coordinator_stellar::delegated::DEFAULT_MAX_ENTRY_BYTES,
+    )
+    .unwrap();
+    let signature = wallet.sign(&decoded.signed_hash(network));
+    match &mut entry.credentials {
+        SorobanCredentials::Address(credentials) | SorobanCredentials::AddressV2(credentials) => {
+            credentials.signature = signature_value(&signature);
         }
-        let hash = sent["hash"].as_str().unwrap().to_owned();
-        for _ in 0..60 {
-            let status = rpc("getTransaction", json!({"hash": hash})).await;
-            match status["status"].as_str().unwrap() {
-                "NOT_FOUND" => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
-                "SUCCESS" => return Applied::Success,
-                "FAILED" => {
-                    let result: TransactionResult = b64_xdr(&status["resultXdr"]);
-                    return Applied::Failed(host_function_result(&result));
-                }
-                other => return Applied::Rejected(other.to_owned()),
-            }
-        }
-        panic!("transaction {hash} not applied within 60 seconds");
+        _ => unreachable!("delegated entries use address credentials"),
     }
+    entry
+}
+
+pub fn entry_base64(entry: &SorobanAuthorizationEntry) -> String {
+    encode_base64(&entry.to_xdr(Limits::none()).unwrap())
 }

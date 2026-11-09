@@ -11,6 +11,13 @@ pub const MAX_RULE_NAME_BYTES: usize = 20;
 pub const MAX_KEY_DATA_BYTES: usize = 256;
 pub const RULE_NOT_FOUND_MARKER: &str = "Error(Contract, #3000)";
 
+pub fn classic_account(data: &LedgerEntryData) -> Result<[u8; 4], StellarError> {
+    match data {
+        LedgerEntryData::Account(account) => Ok(account.thresholds.0),
+        _ => Err(StellarError::rpc_validation_failed()),
+    }
+}
+
 pub fn instance_executable(data: &LedgerEntryData) -> Result<VerifierInstance, StellarError> {
     let LedgerEntryData::ContractData(ContractDataEntry {
         val: ScVal::ContractInstance(instance),
@@ -146,4 +153,39 @@ pub fn parse_context_rule(value: &ScVal) -> Result<ContextRule, StellarError> {
         signers,
         valid_until,
     })
+}
+
+#[cfg(test)]
+mod classic_account_tests {
+    use stellar_xdr::{
+        AccountEntry, AccountEntryExt, AccountId, PublicKey, SequenceNumber, String32, Thresholds,
+        Uint256,
+    };
+
+    use super::*;
+
+    #[test]
+    fn classic_account_reads_thresholds_and_refuses_other_entries() {
+        let account = LedgerEntryData::Account(AccountEntry {
+            account_id: AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([7; 32]))),
+            balance: 10,
+            seq_num: SequenceNumber(1),
+            num_sub_entries: 0,
+            inflation_dest: None,
+            flags: 0,
+            home_domain: String32::default(),
+            thresholds: Thresholds([1, 0, 2, 0]),
+            signers: Default::default(),
+            ext: AccountEntryExt::V0,
+        });
+        assert_eq!(classic_account(&account), Ok([1, 0, 2, 0]));
+        let instance_like = LedgerEntryData::Ttl(stellar_xdr::TtlEntry {
+            key_hash: Hash([0; 32]),
+            live_until_ledger_seq: 1,
+        });
+        assert_eq!(
+            classic_account(&instance_like),
+            Err(StellarError::rpc_validation_failed())
+        );
+    }
 }

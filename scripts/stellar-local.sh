@@ -58,6 +58,31 @@ stellar contract invoke --id "${native}" --source coordinator-deployer --network
 stellar keys generate coordinator-source --network coordinator-local --fund --overwrite
 source_secret="$(stellar keys secret coordinator-source)"
 
+for wallet in coordinator-wallet coordinator-wallet-multikey coordinator-wallet-mutable; do
+  stellar keys generate "${wallet}" --network coordinator-local --fund --overwrite
+done
+stellar tx new set-options --source coordinator-wallet-multikey --med-threshold 2 \
+  --network coordinator-local >/dev/null
+wallet="$(stellar keys address coordinator-wallet)"
+multikey_wallet="$(stellar keys address coordinator-wallet-multikey)"
+mutable_wallet="$(stellar keys address coordinator-wallet-mutable)"
+a_signer="{\"External\":[\"${verifier}\",\"${signer_a}\"]}"
+delegated_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[${a_signer},{\"Delegated\":\"${wallet}\"}]" --policies '{}')"
+mutable_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[${a_signer},{\"Delegated\":\"${mutable_wallet}\"}]" --policies '{}')"
+pause_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[${a_signer},{\"Delegated\":\"${wallet}\"}]" --policies '{}')"
+wallet_only_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[{\"Delegated\":\"${wallet}\"}]" \
+  --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":1}}]}}")"
+as14_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[${a_signer},{\"Delegated\":\"${passkey_account}\"}]" --policies '{}')"
+for funded in "${delegated_account}" "${wallet_only_account}" "${mutable_account}"; do
+  stellar contract invoke --id "${native}" --source coordinator-deployer --network coordinator-local -- \
+    transfer --from "${deployer}" --to "${funded}" --amount 1000000000 >/dev/null
+done
+
 mkdir -p "$(dirname "${out}")"
 cat > "${out}" <<ENV
 STELLAR_LOCAL_RPC_URL=${rpc_url}
@@ -70,5 +95,16 @@ STELLAR_LOCAL_THRESHOLD_POLICY=${threshold_policy}
 STELLAR_LOCAL_PASSKEY_KEY_DATA=${passkey_key_data}
 STELLAR_LOCAL_NATIVE_ASSET=${native}
 STELLAR_LOCAL_SOURCE_SECRET=${source_secret}
+STELLAR_LOCAL_WALLET_ADDRESS=${wallet}
+STELLAR_LOCAL_WALLET_SECRET=$(stellar keys secret coordinator-wallet)
+STELLAR_LOCAL_MULTIKEY_WALLET_ADDRESS=${multikey_wallet}
+STELLAR_LOCAL_MULTIKEY_WALLET_SECRET=$(stellar keys secret coordinator-wallet-multikey)
+STELLAR_LOCAL_MUTABLE_WALLET_ADDRESS=${mutable_wallet}
+STELLAR_LOCAL_MUTABLE_WALLET_SECRET=$(stellar keys secret coordinator-wallet-mutable)
+STELLAR_LOCAL_DELEGATED_ACCOUNT=${delegated_account}
+STELLAR_LOCAL_MUTABLE_ACCOUNT=${mutable_account}
+STELLAR_LOCAL_PAUSE_ACCOUNT=${pause_account}
+STELLAR_LOCAL_WALLET_ONLY_ACCOUNT=${wallet_only_account}
+STELLAR_LOCAL_AS14_ACCOUNT=${as14_account}
 ENV
 grep -v SECRET "${out}"

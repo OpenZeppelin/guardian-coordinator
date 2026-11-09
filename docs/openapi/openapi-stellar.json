@@ -1114,6 +1114,9 @@
           "auth_payload_value": {
             "type": "string"
           },
+          "delegated_auth_entry_xdr": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },
@@ -1244,7 +1247,7 @@
       },
       "ProofInput": {
         "type": "object",
-        "description": "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`.",
+        "description": "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature), `delegated` (login: standard base64 of the 64-byte SEP-53 signature by the classic account's key; signature: standard base64 of the XDR SorobanAuthorizationEntry of the classic account, at most delegated_entry_max_bytes, default 2048) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. Delegated login proofs: a value that is not 64 bytes is `invalid_input`, and a failed SEP-53 check is `authentication_failed`. Delegated errors: a missing classic account or one whose master key alone cannot approve is `stellar_signer_unsupported` (`classic_account_not_found`, `classic_account_multikey`); an over-limit, undecodable or wrongly shaped entry is `invalid_stellar_proposal` (`delegated_entry_invalid`); source-account or with-delegates credentials are `stellar_credentials_unsupported`; a used delegated nonce is `stellar_nonce_consumed`; an entry expiration outside the proposal's bounds is `invalid_stellar_proposal` (`delegated_expiration_out_of_range`). WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`.",
         "required": [
           "kind",
           "value"

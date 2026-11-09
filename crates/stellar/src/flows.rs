@@ -12,18 +12,19 @@ use utoipa::ToSchema;
 use crate::chain::{
     ContextRule, ContextType, RULE_NOT_FOUND_MARKER, instance_executable, parse_context_rule,
 };
+use crate::delegated::{ChainState, DelegatedEntry, DelegatedSigner, chain_check};
 use crate::encoding::{decode_canonical_base64, decode_lower_hex_32, encode_base64};
 use crate::error::{AccountCodeReason, InvalidProposalReason, StellarError};
 use crate::expiry::{check_create_window, check_rule_valid, liveness};
 use crate::family::{ProofInput, StellarFamily, StellarNetwork};
 use crate::ids::{
-    AccountId, ContractAddress, NetworkName, SignerId, VerifierAllowlists, VerifierInstance,
-    classify,
+    AccountId, ContractAddress, DelegatedAddress, NetworkName, SignerId, VerifierAllowlists,
+    VerifierInstance, classify,
 };
 use crate::ledger;
 use crate::proposal::proposal_id;
 use crate::rpc::{MAX_KEYS_PER_CALL, Simulation};
-use crate::signature::verify_approval;
+use crate::signature::{ApprovalContext, bundle_values, verify_approval};
 
 pub const MAX_PAYLOAD_BYTES: usize = 262_144;
 pub const MAX_AUTH_ENTRY_BYTES: usize = 65_536;
@@ -162,6 +163,9 @@ pub struct BundleSignature {
     pub kind: String,
     pub signer_xdr: String,
     pub auth_payload_value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub delegated_auth_entry_xdr: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -525,12 +529,15 @@ impl Proposals for StellarFamily {
             return Err(StellarError::Common(CommonError::SignerNotAuthorized));
         }
         let first_signature = approval(
+            network,
+            &address,
             &actor.signer_id,
             &snapshot_kind,
             &digest,
+            request.signature_expiration_ledger,
             &request.signature,
-            network.config.webauthn_sig_data_max_bytes,
-        )?;
+        )
+        .await?;
 
         Ok(Admission {
             proposal_id: hex::encode(proposal_id(
@@ -568,17 +575,22 @@ impl Proposals for StellarFamily {
                 detail: "stored auth digest is invalid".into(),
             }
         })?;
-        let max_webauthn_bytes = self
-            .network(&proposal.account.network)?
-            .config
-            .webauthn_sig_data_max_bytes;
+        let network = self.network(&proposal.account.network)?;
+        let address = ContractAddress::parse(&proposal.account.address).ok_or_else(|| {
+            CommonError::StorageError {
+                detail: "stored account address is invalid".into(),
+            }
+        })?;
         approval(
+            network,
+            &address,
             &actor.signer_id,
             &actor.signer_kind,
             &digest,
+            proposal.facts.signature_expiration_ledger,
             &signature,
-            max_webauthn_bytes,
         )
+        .await
     }
 
     async fn observe(
@@ -677,7 +689,17 @@ impl Proposals for StellarFamily {
             signatures: proposal
                 .signatures
                 .iter()
-                .map(|s| BundleSignature {
+                .map(|s| {
+                    (
+                        s,
+                        bundle_values(
+                            crate::ids::SignerKind::parse_supported(&s.kind)
+                                .unwrap_or(crate::ids::SignerKind::Unsupported),
+                            &s.value,
+                        ),
+                    )
+                })
+                .map(|(s, values)| BundleSignature {
                     signer_id: s.signer_id.clone(),
                     kind: s.kind.clone(),
                     signer_xdr: proposal
@@ -687,40 +709,79 @@ impl Proposals for StellarFamily {
                         .find(|m| m.signer_id == s.signer_id)
                         .map(|m| m.signer_xdr.clone())
                         .unwrap_or_default(),
-                    auth_payload_value: encode_base64(&s.value),
+                    auth_payload_value: values.0,
+                    delegated_auth_entry_xdr: values.1,
                 })
                 .collect(),
         }
     }
 }
 
-fn approval(
+async fn approval(
+    network: &StellarNetwork,
+    account: &ContractAddress,
     signer_id: &str,
     snapshot_kind: &str,
     digest: &[u8; 32],
+    proposal_expiration: u32,
     signature: &ProofInput,
-    max_webauthn_bytes: usize,
 ) -> Result<AcceptedSignature, StellarError> {
     let signer = SignerId::parse(signer_id)?;
-    let SignerId::External { key_data, .. } = &signer else {
-        return Err(StellarError::invalid_input(
-            "delegated approvals are not implemented in Gate 0",
-        ));
-    };
     let kind = crate::ids::SignerKind::parse_supported(snapshot_kind)
         .ok_or(StellarError::Common(CommonError::SignerNotAuthorized))?;
     let verified = verify_approval(
-        kind,
-        key_data,
-        digest,
+        &ApprovalContext {
+            signer: &signer,
+            snapshot_kind: kind,
+            account,
+            network_id: network.config.network_id,
+            auth_digest: digest,
+            max_webauthn_bytes: network.config.webauthn_sig_data_max_bytes,
+            max_delegated_bytes: network.config.delegated_entry_max_bytes,
+        },
         &signature.kind,
         &signature.value,
-        max_webauthn_bytes,
     )?;
+    if let (Some(entry), SignerId::Delegated(DelegatedAddress::Account(key))) =
+        (&verified.delegated, &signer)
+    {
+        delegated_chain_check(network, signer_id, *key, entry, proposal_expiration).await?;
+    }
     Ok(AcceptedSignature {
         signer_id: signer_id.to_owned(),
         kind: kind.as_str().to_owned(),
         value: verified.value,
         details: json!({}),
     })
+}
+
+async fn delegated_chain_check(
+    network: &StellarNetwork,
+    signer_id: &str,
+    key: [u8; 32],
+    entry: &DelegatedEntry,
+    proposal_expiration: u32,
+) -> Result<(), StellarError> {
+    let account_key = ledger::classic_account(key);
+    let nonce_key = ledger::entry_nonce(ledger::classic_account_address(key), entry.nonce());
+    let entries = network
+        .rpc
+        .ledger_entries(&[account_key.clone(), nonce_key.clone()])
+        .await?;
+    let state = ChainState::from_reads(
+        entries.get(&account_key),
+        entries.get(&nonce_key),
+        entries.latest_ledger,
+    )?;
+    let g_address = stellar_strkey::ed25519::PublicKey(key).to_string();
+    chain_check(
+        &DelegatedSigner {
+            signer_id,
+            g_address: &g_address,
+        },
+        entry,
+        &state,
+        proposal_expiration,
+        network.config.max_proposal_lifetime_ledgers,
+    )
 }

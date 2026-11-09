@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Draft |
 | **Audience** | Guardian team, Accounts UI team (first client), operators |
-| **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8); WebAuthn (passkey) signers are built (section 10.9); CI runs every suite. Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
+| **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8); WebAuthn (passkey) signers are built (section 10.9); delegated (G-address) signers are built (section 10.10); CI runs every suite. Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
 | **Review sought** | Acceptance of Decision 1b on the Gate 0 evidence; the ownership and visibility decision for 1c (Q5, Q12); the proposed spec amendments, including the new `not_found` code (Q1, Q3, Q13); the second-reviewer assignment (sections 2, 10 and 12) |
 | **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 report in its `GATE0.md`, copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
 
@@ -1050,8 +1050,8 @@ error mapping (section 10.6):
   per proposal when observing lifecycle.
 - Error codes are listed per OpenAPI document, not per HTTP status.
 
-**Not built:** delegated signers and SEP-53 login (WebAuthn signers were added
-on 2026-11-09, section 10.9; CI was added the same day); the operator surface;
+**Not built:** the operator surface (WebAuthn signers, CI and delegated
+signers with SEP-53 login were added on 2026-11-09, sections 10.9 and 10.10);
 the Stellar TypeScript client; LIM-17 rate limits; the LIFE-6 sweep; pagination;
 the pending-proposal limit; NET-6 rechecks and NET-14; `degraded` health;
 Postgres TLS; metrics; deployment; testnet runs.
@@ -1208,8 +1208,58 @@ chain with the pinned verifiers; the AS-14 case is produced by running the
 coordinator with an allowlist that lacks the WebAuthn hash. Client data is
 parsed as SIG-4 requires, including deeply nested members other than `type` and
 `challenge`, which are skipped. A manual testnet workflow
-(`.github/workflows/testnet-webauthn.yml`) runs the SC-006 scenarios; it has not
+(`.github/workflows/testnet-stellar.yml`, renamed in section 10.10) runs the SC-006 scenarios; it has not
 run yet and needs the `STELLAR_TESTNET_SOURCE_SECRET` repository secret.
+
+### 10.10 Delegated (G-address) signers (2026-11-09)
+
+Feature 002 (`speckit/features/002-stellar-delegated-signers/`) adds classic
+Stellar accounts as signers **[RAN]**:
+- SEP-53 login, with the classic account read after the proof and before the
+  session limit;
+- registration by a delegated signer;
+- delegated authorization entries as the proposer's first signature and as
+  approvals, with every check of SIG-5 to SIG-7;
+- `delegated_auth_entry_xdr` in the bundle.
+
+All entry checks are in one pure module, `crates/stellar/src/delegated.rs`. The
+async flows only read the chain, and core and storage do not change.
+
+Evidence:
+
+- Vectors: all 58 delegated-related cases run, including the app's golden
+  preimage. 373 of the 422 cases now run; the 49 not run are client work (44),
+  generator evidence (4) and the NET-14 archival read the coordinator does not
+  make (1).
+- Worked examples: both of §7.10's V1 and V2 worked examples are reproduced byte
+  for byte, by the pure module and by the test harness's entry builder.
+- On the local network:
+  - an Ed25519 key and a wallet co-sign a transfer on an account with no
+    policies (AS-8); submitting without the wallet's entry traps on chain, and
+    submitting with both entries executes;
+  - reusing the consumed delegated nonce is refused with the wallet's `G…`
+    address;
+  - a wallet-only account executes with a V2 entry (AS-9);
+  - the genuine AS-14 case runs, with a `Delegated(C…)` signer shown as
+    `unsupported`.
+- Refusal classes, each shown to write nothing:
+  - a bad SEP-53 proof;
+  - the multi-key account;
+  - an RPC failure at sign-in (the challenge stays usable);
+  - a full session joined by a missing account (the account error is reported,
+    not the limit);
+  - entry structure, signature, expiration and nonce failures;
+  - a wallet account changed or merged after sign-in;
+  - the pause gate, which comes after the entry checks.
+
+Recorded deviation: at create, the delegated classic account and nonce are read
+in a separate call after the signature check, rather than batched into the
+verifier-instance call that Table 6-2 and CHAIN-11 suggest (a SHOULD). This
+keeps PROP-19's error order exact at the cost of one call.
+
+The testnet workflow (`.github/workflows/testnet-stellar.yml`, renamed from
+`testnet-webauthn.yml`) now also runs the delegated scenarios, with
+friendbot-funded wallets created per run. It has not run yet.
 
 ## 11. Future convergence with Guardian (non-goal)
 
@@ -1349,6 +1399,7 @@ existing requirements:
 | Prototype published | header points at the private repository |
 | WebAuthn signers built (feature 001) | section 10.9; `decode_login_proof` receives the network; not-built list updated |
 | CI added | `.github/workflows/ci.yml` runs every suite; not-built list updated |
+| Delegated signers built (feature 002) | section 10.10 with the CHAIN-11 SHOULD deviation; testnet workflow renamed; not-built list updated |
 
 ### Revision 4 changes
 

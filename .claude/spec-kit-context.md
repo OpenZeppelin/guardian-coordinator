@@ -3,7 +3,7 @@
 Auto-generated from the active feature plan.
 
 **Updated**: 2026-11-09  
-**Active Feature**: Stellar Webauthn Signers (`001-stellar-webauthn-signers`)
+**Active Feature**: Stellar Delegated Signers (`002-stellar-delegated-signers`)
 
 ## Active Technologies
 
@@ -16,7 +16,7 @@ Auto-generated from the active feature plan.
 ```text
 crates/{core,network-api,stellar,evm,server}
 packages/
-speckit/features/001-stellar-webauthn-signers
+speckit/features/002-stellar-delegated-signers
 ```
 
 ## Validation Commands
@@ -35,4 +35,4 @@ speckit/features/001-stellar-webauthn-signers
 - Constitution v1.0.0: product boundary, network isolation, explicit lifecycles, explicit auth and stable errors, evidence-driven delivery.
 - Feature workspaces live under `speckit/features/`.
 - Branch creation is manual; scripts only record the suggested feature branch.
-- Active plan summary: The Stellar family will accept passkey (WebAuthn) signers for sign-in, session
+- Active plan summary: The Stellar family will accept classic-account (`G…`) signers:

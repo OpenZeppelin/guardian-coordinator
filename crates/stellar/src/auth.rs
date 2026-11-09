@@ -3,7 +3,9 @@ use sha2::{Digest, Sha256};
 
 use crate::encoding::decode_canonical_base64;
 use crate::error::{SignerUnsupportedReason, StellarError};
-use crate::ids::{SignerId, SignerKind, VerifierAllowlists, VerifierInstance, classify};
+use crate::ids::{
+    DelegatedAddress, SignerId, SignerKind, VerifierAllowlists, VerifierInstance, classify,
+};
 use crate::webauthn::WebauthnValue;
 
 pub const SESSION_MESSAGE_TAG: &str = "Guardian Stellar Session v1";
@@ -74,6 +76,7 @@ pub fn verify_ed25519_strict(key: &[u8; 32], message: &[u8], signature: &[u8; 64
 pub enum DecodedProof {
     Ed25519([u8; 64]),
     Webauthn(WebauthnValue),
+    Delegated([u8; 64]),
 }
 
 impl std::fmt::Debug for DecodedProof {
@@ -81,6 +84,7 @@ impl std::fmt::Debug for DecodedProof {
         match self {
             DecodedProof::Ed25519(_) => f.write_str("Ed25519(..)"),
             DecodedProof::Webauthn(value) => f.debug_tuple("Webauthn").field(value).finish(),
+            DecodedProof::Delegated(_) => f.write_str("Delegated(..)"),
         }
     }
 }
@@ -90,6 +94,7 @@ impl DecodedProof {
         match self {
             DecodedProof::Ed25519(_) => SignerKind::Ed25519,
             DecodedProof::Webauthn(_) => SignerKind::Webauthn,
+            DecodedProof::Delegated(_) => SignerKind::Delegated,
         }
     }
 }
@@ -118,9 +123,10 @@ pub fn decode_proof(
         SignerKind::Webauthn => WebauthnValue::decode(&bytes, max_webauthn_bytes)
             .map(DecodedProof::Webauthn)
             .map_err(|_| StellarError::invalid_input("WebAuthn proof has an invalid structure")),
-        SignerKind::Delegated => Err(StellarError::invalid_input(
-            "delegated proofs are not implemented yet",
-        )),
+        SignerKind::Delegated => bytes
+            .try_into()
+            .map(DecodedProof::Delegated)
+            .map_err(|_| StellarError::invalid_input("delegated proof is not 64 bytes")),
         SignerKind::Unsupported => Err(StellarError::invalid_input("unknown proof kind")),
     }
 }
@@ -145,9 +151,21 @@ pub fn verify_proof(
         (SignerId::External { key_data, .. }, DecodedProof::Webauthn(value)) => value
             .verify(&session_webauthn_challenge(&challenge.message()), key_data)
             .map_err(|_| StellarError::authentication_failed()),
-        (SignerId::Delegated(_), DecodedProof::Ed25519(_) | DecodedProof::Webauthn(_)) => {
-            Err(StellarError::authentication_failed())
+        (
+            SignerId::Delegated(DelegatedAddress::Account(key)),
+            DecodedProof::Delegated(signature),
+        ) => {
+            if verify_ed25519_strict(key, &sep53_hash(&challenge.message()), signature) {
+                Ok(())
+            } else {
+                Err(StellarError::authentication_failed())
+            }
         }
+        (SignerId::External { .. }, DecodedProof::Delegated(_))
+        | (
+            SignerId::Delegated(_),
+            DecodedProof::Ed25519(_) | DecodedProof::Webauthn(_) | DecodedProof::Delegated(_),
+        ) => Err(StellarError::authentication_failed()),
     }
 }
 
@@ -189,6 +207,7 @@ mod tests {
         for printed in [
             format!("{:?}", DecodedProof::Webauthn(value)),
             format!("{:?}", DecodedProof::Ed25519([0xef; 64])),
+            format!("{:?}", DecodedProof::Delegated([0xef; 64])),
         ] {
             for leaked in [
                 "secret-challenge",

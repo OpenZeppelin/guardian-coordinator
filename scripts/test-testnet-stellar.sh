@@ -10,6 +10,9 @@ set -a
 source "${root}/target/stellar-testnet.env"
 set +a
 export STELLAR_LOCAL_SOURCE_SECRET="${STELLAR_TESTNET_SOURCE_SECRET}"
+STELLAR_LOCAL_WALLET_SECRET="$(stellar keys secret coordinator-testnet-wallet)"
+STELLAR_LOCAL_MULTIKEY_WALLET_SECRET="$(stellar keys secret coordinator-testnet-wallet-multikey)"
+export STELLAR_LOCAL_WALLET_SECRET STELLAR_LOCAL_MULTIKEY_WALLET_SECRET
 
 docker run -d --rm --name "${name}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${port}:5432" postgres:16 >/dev/null
 trap 'docker stop "${name}" >/dev/null' EXIT
@@ -26,3 +29,10 @@ cargo test -p coordinator-server --test stellar_webauthn -- --ignored --exact --
   passkey_signs_in_and_lists \
   passkey_approves_and_bundle_carries_the_assertion \
   passkey_and_ed25519_collect_and_execute
+cargo test -p coordinator-server --test stellar_delegated -- --ignored --exact --test-threads=1 \
+  wallet_signs_in_registers_and_lists \
+  multikey_wallet_is_refused \
+  delegated_approval_and_bundle \
+  delegated_approval_refusals \
+  delegated_proposals_execute_on_chain \
+  delegated_contract_signer_is_unsupported

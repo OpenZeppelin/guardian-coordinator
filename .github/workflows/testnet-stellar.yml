@@ -1,11 +1,11 @@
 ---
-name: Testnet WebAuthn
+name: Testnet Stellar
 
 on:
   workflow_dispatch:
 
 concurrency:
-  group: testnet-webauthn
+  group: testnet-stellar
   cancel-in-progress: false
 
 permissions:
@@ -19,8 +19,8 @@ env:
   STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
 
 jobs:
-  testnet-webauthn:
-    name: Passkey scenarios on Stellar testnet (SC-006)
+  testnet-stellar:
+    name: Passkey and delegated scenarios on Stellar testnet (SC-006)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: github.repository_owner == 'OpenZeppelin'
@@ -58,7 +58,7 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/stellar.tgz" -C "${RUNNER_TEMP}/bin" stellar
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
 
-      - name: Run the passkey scenarios against testnet
+      - name: Run the passkey and delegated scenarios against testnet
         env:
           STELLAR_TESTNET_SOURCE_SECRET: ${{ secrets.STELLAR_TESTNET_SOURCE_SECRET }}
-        run: ./scripts/test-testnet-webauthn.sh
+        run: ./scripts/test-testnet-stellar.sh

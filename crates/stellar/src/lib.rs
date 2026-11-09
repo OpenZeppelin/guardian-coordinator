@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod chain;
 pub mod config;
+pub mod delegated;
 pub mod encoding;
 pub mod error;
 pub mod expiry;

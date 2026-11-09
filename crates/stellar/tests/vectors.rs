@@ -9,22 +9,24 @@ use coordinator_stellar::auth::{
     SessionChallenge, check_verifier, decode_proof, sep53_hash, session_webauthn_challenge,
     verify_proof,
 };
-use coordinator_stellar::chain::instance_executable;
-use coordinator_stellar::encoding::{
-    decode_canonical_base64, decode_lower_hex, decode_xdr, encode_base64,
+use coordinator_stellar::chain::{classic_account, instance_executable};
+use coordinator_stellar::delegated::{
+    ChainState, DEFAULT_MAX_ENTRY_BYTES, DelegatedEntry, DelegatedSigner, chain_check,
+    classic_account_check,
 };
+use coordinator_stellar::encoding::{decode_canonical_base64, decode_lower_hex, decode_xdr};
 use coordinator_stellar::expiry::{check_create_window, check_rule_valid, is_expired, liveness};
 use coordinator_stellar::flows::{
     CreateRequest, account_code, rule_from_simulation, rule_snapshot, snapshot_signers,
 };
 use coordinator_stellar::ids::{
-    AccountId, ContractAddress, NetworkName, SignerId, SignerKind, VerifierAllowlists,
-    VerifierInstance, account_key, classify, network_id,
+    AccountId, ContractAddress, DelegatedAddress, NetworkName, SignerId, SignerKind,
+    VerifierAllowlists, VerifierInstance, account_key, classify, network_id,
 };
 use coordinator_stellar::ledger;
 use coordinator_stellar::proposal::{proposal_id, proposal_id_preimage};
 use coordinator_stellar::rpc::{Simulation, passphrase_matches};
-use coordinator_stellar::signature::verify_approval;
+use coordinator_stellar::signature::{ApprovalContext, bundle_values, verify_approval};
 use coordinator_stellar::webauthn::DEFAULT_MAX_SIG_DATA_BYTES;
 use coordinator_stellar::{STELLAR_ERROR_CODES, StellarError};
 use serde_json::{Value, json};
@@ -146,6 +148,7 @@ const RUN_HERE: &[(&str, Option<&str>)] = &[
     ("signin", Some("verify")),
     ("signin", Some("acting_signer")),
     ("signin", Some("membership")),
+    ("classic_accounts", None),
     ("signatures", None),
     ("expiry", None),
     ("proposal_ids", None),
@@ -168,17 +171,6 @@ const RUN_ELSEWHERE: &[(&str, &str, &str)] = &[
     ),
 ];
 const NOT_RUN: &[(&str, &str)] = &[
-    ("signin/delegated-", "delegated signers are not built"),
-    ("signatures/delegated-", "delegated signers are not built"),
-    ("classic_accounts/", "delegated signers are not built"),
-    (
-        "signin/session-join-delegated-signer",
-        "the delegated proof is not built; the join itself runs in crates/core/tests/postgres_session_vectors.rs",
-    ),
-    (
-        "signin/session-join-at-limit-account-missing",
-        "the delegated account check is not built",
-    ),
     (
         "signin/client-",
         "checks a client makes on a challenge; the Stellar TS client is not built",
@@ -202,10 +194,6 @@ const NOT_RUN: &[(&str, &str)] = &[
     (
         "live/host-order-crosscheck",
         "evidence from the vector generator for AuthPayload ordering",
-    ),
-    (
-        "live/nonce-consumed-classic-account",
-        "delegated signers are not built",
     ),
     (
         "live/local-nonce-consumed-",
@@ -468,12 +456,19 @@ fn login_proofs() {
                 return Err(StellarError::authentication_failed());
             }
             verify_proof(&stored, &signer, &proof)?;
-            check_verifier(
-                &signer,
-                proof.kind(),
-                verifier_instance(&input["chain"]["verifier_instance"]),
-                &allowlists,
-            )
+            match &signer {
+                SignerId::External { .. } => check_verifier(
+                    &signer,
+                    proof.kind(),
+                    verifier_instance(&input["chain"]["verifier_instance"]),
+                    &allowlists,
+                ),
+                SignerId::Delegated(_) => classic_account_check(
+                    stub_thresholds(&input["chain"]["account"]),
+                    s(&request["signer_id"]),
+                )
+                .map(|()| SignerKind::Delegated),
+            }
         });
         match case["expected"]["error"]["code"].as_str() {
             Some(SESSION_STAGE_ERROR) => {
@@ -490,49 +485,211 @@ fn login_proofs() {
         checked += 1;
     }
     assert_eq!(checked, runnable("signin", Some("verify")).count());
-    assert_eq!(checked, 36);
+    assert_eq!(checked, 49);
+}
+
+fn approval_context<'a>(
+    signer: &'a SignerId,
+    snapshot_kind: &str,
+    account: &'a ContractAddress,
+    proposal: &Value,
+    digest: &'a [u8; 32],
+) -> ApprovalContext<'a> {
+    ApprovalContext {
+        signer,
+        snapshot_kind: SignerKind::parse_supported(snapshot_kind).unwrap(),
+        account,
+        network_id: network_id(s(&proposal["network_passphrase"])),
+        auth_digest: digest,
+        max_webauthn_bytes: DEFAULT_MAX_SIG_DATA_BYTES,
+        max_delegated_bytes: DEFAULT_MAX_ENTRY_BYTES,
+    }
+}
+
+fn delegated_chain(
+    signer: &SignerId,
+    entry: &DelegatedEntry,
+    chain: &Value,
+    proposal_expiration: u32,
+) -> Result<(), StellarError> {
+    let SignerId::Delegated(DelegatedAddress::Account(key)) = signer else {
+        panic!("not a delegated account signer");
+    };
+    chain_check(
+        &DelegatedSigner {
+            signer_id: &signer.to_string(),
+            g_address: &stellar_strkey::ed25519::PublicKey(*key).to_string(),
+        },
+        entry,
+        &ChainState::from_reads(
+            stub_account(&chain["account"]).as_ref(),
+            chain["delegated_nonce_entry_exists"]
+                .as_bool()
+                .unwrap()
+                .then(stub_nonce_entry)
+                .as_ref(),
+            u32_of(&chain["latest_ledger"]),
+        )
+        .unwrap(),
+        proposal_expiration,
+        u32_of(&chain["max_proposal_lifetime_ledgers"]),
+    )
 }
 
 #[test]
 fn approvals() {
+    assert!(
+        group_cases("signatures")
+            .all(|c| c["check"].is_null() || c["check"] == "delegated_preimage"),
+        "a signatures case has a check no test reads"
+    );
     let mut checked = 0;
-    for case in runnable("signatures", None) {
+    for case in runnable("signatures", None).filter(|c| c["check"].is_null()) {
         let input = &case["input"];
+        let proposal = &input["proposal"];
         let acting = SignerId::parse(s(&input["acting_signer"]["signer_id"])).unwrap();
-        let SignerId::External { key_data, .. } = &acting else {
-            panic!("{}: not an external signer", case["id"]);
-        };
-        let digest: [u8; 32] = hex::decode(s(&input["proposal"]["auth_digest"]))
+        let account = ContractAddress::parse(s(&proposal["account_address"])).unwrap();
+        let digest: [u8; 32] = hex::decode(s(&proposal["auth_digest"]))
             .unwrap()
             .try_into()
             .unwrap();
-        let result = verify_approval(
-            SignerKind::parse_supported(s(&input["acting_signer"]["kind"])).unwrap(),
-            key_data,
+        let context = approval_context(
+            &acting,
+            s(&input["acting_signer"]["kind"]),
+            &account,
+            proposal,
             &digest,
+        );
+        let result = verify_approval(
+            &context,
             s(&input["request"]["signature"]["kind"]),
             s(&input["request"]["signature"]["value"]),
-            DEFAULT_MAX_SIG_DATA_BYTES,
-        );
+        )
+        .and_then(|verified| match &verified.delegated {
+            Some(entry) => delegated_chain(
+                &acting,
+                entry,
+                &input["chain"],
+                u32_of(&proposal["signature_expiration_ledger"]),
+            )
+            .map(|()| verified),
+            None => Ok(verified),
+        });
         if case["expected"].get("error").is_some() {
             assert_error(case, result);
         } else {
-            let value = result.unwrap().auth_payload_value;
+            let verified = result.unwrap_or_else(|e| panic!("{}: {}", case["id"], error_json(&e)));
             let expected = &case["expected"];
+            let (auth_payload_value, delegated_entry) =
+                bundle_values(verified.kind, &verified.value);
             match expected["auth_payload_value_hex"].as_str() {
-                Some(hex_value) => assert_eq!(hex::encode(&value), hex_value, "{}", case["id"]),
+                Some(hex_value) => assert_eq!(
+                    hex::encode(decode_canonical_base64(&auth_payload_value).unwrap()),
+                    hex_value,
+                    "{}",
+                    case["id"]
+                ),
                 None => assert_eq!(
-                    encode_base64(&value),
+                    auth_payload_value,
                     s(&expected["auth_payload_value_xdr"]),
                     "{}",
                     case["id"]
                 ),
             }
+            assert_eq!(
+                delegated_entry,
+                (verified.kind == SignerKind::Delegated)
+                    .then(|| s(&input["request"]["signature"]["value"]).to_owned()),
+                "{}",
+                case["id"]
+            );
+            if let Some(entry) = &verified.delegated {
+                assert_eq!(
+                    hex::encode(entry.signed_hash(context.network_id)),
+                    s(&input["value_components"]["signed_hash"]),
+                    "{}",
+                    case["id"]
+                );
+            }
         }
         checked += 1;
     }
-    assert_eq!(checked, 51);
-    assert_eq!(checked, runnable("signatures", None).count());
+    assert_eq!(checked, 86);
+    assert_eq!(
+        checked,
+        runnable("signatures", None)
+            .filter(|c| c["check"].is_null())
+            .count()
+    );
+}
+
+#[test]
+fn delegated_preimage_golden_vector() {
+    use stellar_xdr::{
+        InvokeContractArgs, Limits, ScMap, ScMapEntry, ScSymbol, ScVec, SorobanAddressCredentials,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials, WriteXdr,
+    };
+    let case = group_cases("signatures")
+        .find(|c| c["check"] == "delegated_preimage")
+        .unwrap();
+    let input = &case["input"];
+    let key = account_key(s(&input["signer"])).unwrap();
+    let account = ContractAddress::parse(s(&input["account_address"])).unwrap();
+    let digest = hex::decode(s(&input["auth_digest"])).unwrap();
+    let symbol = |name: &str| ScVal::Symbol(ScSymbol(name.try_into().unwrap()));
+    let bytes = |value: &[u8]| ScVal::Bytes(value.to_vec().try_into().unwrap());
+    let unsigned = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: coordinator_stellar::ledger::classic_account_address(key),
+            nonce: s(&input["nonce"]).parse().unwrap(),
+            signature_expiration_ledger: u32_of(&input["signature_expiration_ledger"]),
+            signature: ScVal::Vec(Some(ScVec(
+                vec![ScVal::Map(Some(ScMap(
+                    vec![
+                        ScMapEntry {
+                            key: symbol("public_key"),
+                            val: bytes(&key),
+                        },
+                        ScMapEntry {
+                            key: symbol("signature"),
+                            val: bytes(&[0; 64]),
+                        },
+                    ]
+                    .try_into()
+                    .unwrap(),
+                )))]
+                .try_into()
+                .unwrap(),
+            ))),
+        }),
+        root_invocation: SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: account.to_sc_address(),
+                function_name: ScSymbol("__check_auth".try_into().unwrap()),
+                args: vec![bytes(&digest)].try_into().unwrap(),
+            }),
+            sub_invocations: Default::default(),
+        },
+    };
+    let encoded = unsigned.to_xdr(Limits::none()).unwrap();
+    let entry = DelegatedEntry::decode(&encoded, DEFAULT_MAX_ENTRY_BYTES).unwrap();
+    let network = network_id(s(&input["network_passphrase"]));
+    assert_eq!(
+        hex::encode(entry.signed_hash(network)),
+        s(&case["expected"]["signed_hash"])
+    );
+    assert_eq!(
+        hex::encode(Sha256::digest(
+            hex::decode(s(&case["expected"]["preimage"])).unwrap()
+        )),
+        s(&case["expected"]["signed_hash"])
+    );
+    use ed25519_dalek::Signer;
+    let signature = ed25519_dalek::SigningKey::from_bytes(&[0x11; 32])
+        .sign(&entry.signed_hash(network))
+        .to_bytes();
+    assert_eq!(hex::encode(signature), s(&case["expected"]["signature"]));
 }
 
 #[test]
@@ -1015,6 +1172,30 @@ fn live_rules(case: &Value) {
     );
 }
 
+fn live_classic_nonce(case: &Value) {
+    let input = &case["input"];
+    let key = account_key(s(&input["address"])).unwrap();
+    let nonce: i64 = s(&input["nonce"]).parse().unwrap();
+    assert_eq!(
+        ledger::to_base64(&ledger::entry_nonce(
+            coordinator_stellar::ledger::classic_account_address(key),
+            nonce
+        )),
+        s(&input["nonce_ledger_key_xdr"]),
+        "{}",
+        case["id"]
+    );
+    let reads = &input["get_ledger_entries"];
+    let nonce_entry = xdr::<LedgerEntryData>(&reads["entry_xdr"]);
+    let state =
+        ChainState::from_reads(None, Some(&nonce_entry), u32_of(&reads["latest_ledger"])).unwrap();
+    assert_eq!(
+        state.nonce_exists, case["expected"]["consumed"],
+        "{}",
+        case["id"]
+    );
+}
+
 fn live_nonce(case: &Value) {
     let input = &case["input"];
     let address = ContractAddress::parse(s(&input["address"])).unwrap();
@@ -1091,11 +1272,12 @@ fn live_recorded_state() {
             "live/nonce-consumed-smart-account" | "live/expired-entry-nonce-evicted" => {
                 live_nonce(case)
             }
+            "live/nonce-consumed-classic-account" => live_classic_nonce(case),
             other => panic!("{other}: no test reads this live case; run it or add it to NOT_RUN"),
         }
         checked += 1;
     }
-    assert_eq!(checked, 22);
+    assert_eq!(checked, 23);
 }
 
 fn vector(id: &str) -> &'static Value {
@@ -1127,13 +1309,21 @@ fn onchain_crosscheck() {
                     .unwrap();
                 let signer_id = s(&input["acting_signer"]["signer_id"]);
                 let signature = &input["request"]["signature"];
+                let acting = SignerId::parse(signer_id).unwrap();
+                let account = ContractAddress::parse(
+                    "CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526",
+                )
+                .unwrap();
                 let accepted = verify_approval(
-                    SignerKind::parse_supported(s(&input["acting_signer"]["kind"])).unwrap(),
-                    &external_key_data(signer_id),
-                    &digest,
+                    &approval_context(
+                        &acting,
+                        s(&input["acting_signer"]["kind"]),
+                        &account,
+                        &input["proposal"],
+                        &digest,
+                    ),
                     s(&signature["kind"]),
                     s(&signature["value"]),
-                    DEFAULT_MAX_SIG_DATA_BYTES,
                 )
                 .is_ok();
                 (digest.to_vec(), signer_id, s(&signature["value"]), accepted)
@@ -1181,4 +1371,71 @@ fn onchain_crosscheck() {
     assert_eq!(results.len(), 58);
     assert_eq!(case["expected"]["sig10_violations"], 0);
     assert_eq!(case["expected"]["auth10_violations"], 0);
+}
+
+fn stub_account(account: &Value) -> Option<LedgerEntryData> {
+    use stellar_xdr::{
+        AccountEntry, AccountEntryExt, AccountId, PublicKey, SequenceNumber, String32, Thresholds,
+        Uint256,
+    };
+    stub_thresholds(account).map(|thresholds| {
+        LedgerEntryData::Account(AccountEntry {
+            account_id: AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0; 32]))),
+            balance: 0,
+            seq_num: SequenceNumber(0),
+            num_sub_entries: 0,
+            inflation_dest: None,
+            flags: 0,
+            home_domain: String32::default(),
+            thresholds: Thresholds(thresholds),
+            signers: Default::default(),
+            ext: AccountEntryExt::V0,
+        })
+    })
+}
+
+fn stub_nonce_entry() -> LedgerEntryData {
+    LedgerEntryData::Ttl(stellar_xdr::TtlEntry {
+        key_hash: stellar_xdr::Hash([0; 32]),
+        live_until_ledger_seq: 0,
+    })
+}
+
+fn stub_thresholds(account: &Value) -> Option<[u8; 4]> {
+    account["exists"].as_bool().unwrap().then(|| {
+        hex::decode(s(&account["thresholds"]))
+            .unwrap()
+            .try_into()
+            .unwrap()
+    })
+}
+
+#[test]
+fn classic_accounts() {
+    let mut checked = 0;
+    for case in runnable("classic_accounts", None) {
+        let input = &case["input"];
+        let signer_id = format!("delegated:{}", s(&input["address"]));
+        let thresholds = (!input["account_entry_xdr"].is_null()).then(|| {
+            classic_account(&xdr::<LedgerEntryData>(&input["account_entry_xdr"])).unwrap()
+        });
+        if let Some(thresholds) = thresholds {
+            assert_eq!(
+                hex::encode(thresholds),
+                s(&input["thresholds"]),
+                "{}",
+                case["id"]
+            );
+        }
+        let result = classic_account_check(thresholds, &signer_id);
+        match case["expected"].get("error") {
+            Some(_) => assert_error(case, result),
+            None => {
+                assert_eq!(case["expected"]["ok"], true, "{}", case["id"]);
+                result.unwrap_or_else(|e| panic!("{}: {}", case["id"], error_json(&e)));
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 8);
 }

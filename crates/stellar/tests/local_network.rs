@@ -241,3 +241,98 @@ async fn deployed_verifier_refuses_sign_in_proofs() {
         }
     }
 }
+
+async fn rule_zero(
+    rpc: &SorobanRpc,
+    account: &ContractAddress,
+) -> coordinator_stellar::chain::ContextRule {
+    let Simulation::Returned { value, .. } = rpc
+        .simulate_view(account, "get_context_rule", vec![ScVal::U32(0)])
+        .await
+        .unwrap()
+    else {
+        panic!("rule 0 simulation failed");
+    };
+    parse_context_rule(&value).unwrap()
+}
+
+fn delegated(name: &str) -> String {
+    format!("delegated:{}", env(name))
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn delegated_fixture_reads_back() {
+    let rpc = rpc();
+    let a = SignerId::External {
+        verifier: contract("STELLAR_LOCAL_ED25519_VERIFIER"),
+        key_data: hex::decode(SIGNER_A).unwrap(),
+    }
+    .to_string();
+    let cases = [
+        (
+            "STELLAR_LOCAL_DELEGATED_ACCOUNT",
+            vec![a.clone(), delegated("STELLAR_LOCAL_WALLET_ADDRESS")],
+            0,
+        ),
+        (
+            "STELLAR_LOCAL_PAUSE_ACCOUNT",
+            vec![a.clone(), delegated("STELLAR_LOCAL_WALLET_ADDRESS")],
+            0,
+        ),
+        (
+            "STELLAR_LOCAL_MUTABLE_ACCOUNT",
+            vec![a.clone(), delegated("STELLAR_LOCAL_MUTABLE_WALLET_ADDRESS")],
+            0,
+        ),
+        (
+            "STELLAR_LOCAL_WALLET_ONLY_ACCOUNT",
+            vec![delegated("STELLAR_LOCAL_WALLET_ADDRESS")],
+            1,
+        ),
+        (
+            "STELLAR_LOCAL_AS14_ACCOUNT",
+            vec![a.clone(), delegated("STELLAR_LOCAL_PASSKEY_ACCOUNT")],
+            0,
+        ),
+    ];
+    for (name, signers, policies) in cases {
+        let rule = rule_zero(&rpc, &contract(name)).await;
+        let ids: Vec<String> = rule.signers.iter().map(|s| s.id.to_string()).collect();
+        assert_eq!(ids, signers, "{name}");
+        assert_eq!(rule.policy_count, policies, "{name}");
+    }
+    match rpc
+        .simulate_view(
+            &contract("STELLAR_LOCAL_THRESHOLD_POLICY"),
+            "get_threshold",
+            vec![
+                ScVal::U32(0),
+                ScVal::Address(contract("STELLAR_LOCAL_WALLET_ONLY_ACCOUNT").to_sc_address()),
+            ],
+        )
+        .await
+        .unwrap()
+    {
+        Simulation::Returned { value, .. } => assert_eq!(value, ScVal::U32(1)),
+        other => panic!("get_threshold simulation failed: {other:?}"),
+    }
+
+    let thresholds = |name: &str| {
+        let key = stellar_strkey::ed25519::PublicKey::from_string(&env(name))
+            .unwrap()
+            .0;
+        ledger::classic_account(key)
+    };
+    let keys = [
+        thresholds("STELLAR_LOCAL_WALLET_ADDRESS"),
+        thresholds("STELLAR_LOCAL_MULTIKEY_WALLET_ADDRESS"),
+    ];
+    let entries = rpc.ledger_entries(&keys).await.unwrap();
+    let read = |key| match entries.get(key) {
+        Some(stellar_xdr::LedgerEntryData::Account(account)) => account.thresholds.0,
+        other => panic!("not an account entry: {other:?}"),
+    };
+    assert_eq!(read(&keys[0]), [1, 0, 0, 0]);
+    assert_eq!(read(&keys[1]), [1, 0, 2, 0]);
+}

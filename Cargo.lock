@@ -285,6 +285,8 @@ dependencies = [
  "coordinator-core",
  "coordinator-evm",
  "coordinator-stellar",
+ "diesel",
+ "diesel-async",
  "ed25519-dalek",
  "hex",
  "k256",

@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::{DecodedProof, SessionChallenge, check_verifier, decode_proof, verify_proof};
-use crate::chain::instance_executable;
+use crate::chain::{classic_account, instance_executable};
 use crate::config::{NetworkConfig, StellarConfig};
-use crate::error::StellarError;
-use crate::ids::{SignerId, SignerKind};
+use crate::delegated::classic_account_check;
+use crate::error::{SignerUnsupportedReason, StellarError};
+use crate::ids::{DelegatedAddress, SignerId, SignerKind};
 use crate::ledger;
 use crate::rpc::SorobanRpc;
 
@@ -24,7 +25,7 @@ pub struct StellarFamily {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(
-    description = "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`."
+    description = "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature), `delegated` (login: standard base64 of the 64-byte SEP-53 signature by the classic account's key; signature: standard base64 of the XDR SorobanAuthorizationEntry of the classic account, at most delegated_entry_max_bytes, default 2048) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. Delegated login proofs: a value that is not 64 bytes is `invalid_input`, and a failed SEP-53 check is `authentication_failed`. Delegated errors: a missing classic account or one whose master key alone cannot approve is `stellar_signer_unsupported` (`classic_account_not_found`, `classic_account_multikey`); an over-limit, undecodable or wrongly shaped entry is `invalid_stellar_proposal` (`delegated_entry_invalid`); source-account or with-delegates credentials are `stellar_credentials_unsupported`; a used delegated nonce is `stellar_nonce_consumed`; an entry expiration outside the proposal's bounds is `invalid_stellar_proposal` (`delegated_expiration_out_of_range`). WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`."
 )]
 pub struct ProofInput {
     pub kind: String,
@@ -159,10 +160,24 @@ impl Network for StellarFamily {
     ) -> Result<&'static str, StellarError> {
         let network = self.network(network)?;
         let proof_kind = proof.kind();
-        let SignerId::External { verifier, .. } = signer else {
-            return Err(StellarError::invalid_input(
-                "delegated login is not implemented in Gate 0",
-            ));
+        let verifier = match signer {
+            SignerId::External { verifier, .. } => verifier,
+            SignerId::Delegated(DelegatedAddress::Account(account_key)) => {
+                let key = ledger::classic_account(*account_key);
+                let entries = network
+                    .rpc
+                    .ledger_entries(std::slice::from_ref(&key))
+                    .await?;
+                let thresholds = entries.get(&key).map(classic_account).transpose()?;
+                return classic_account_check(thresholds, &signer.to_string())
+                    .map(|()| SignerKind::Delegated.as_str());
+            }
+            SignerId::Delegated(DelegatedAddress::Other(_)) => {
+                return Err(StellarError::SignerUnsupported {
+                    signer_id: signer.to_string(),
+                    reason: SignerUnsupportedReason::DelegatedAddressUnsupported,
+                });
+            }
         };
         let key = ledger::contract_instance(verifier);
         let entries = network

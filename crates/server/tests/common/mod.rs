@@ -4,6 +4,7 @@ pub mod evm;
 pub mod passkey;
 pub mod stellar;
 pub mod stellar_submit;
+pub mod wallet;
 
 use std::net::SocketAddr;
 
@@ -39,18 +40,40 @@ fn rpc_timeout() -> std::time::Duration {
     )
 }
 
+pub struct StartOptions<'a> {
+    pub stellar_rpc_url: String,
+    pub webauthn_allowlist: &'a [&'a str],
+}
+
+impl Default for StartOptions<'_> {
+    fn default() -> Self {
+        Self {
+            stellar_rpc_url: env("STELLAR_LOCAL_RPC_URL"),
+            webauthn_allowlist: &[WEBAUTHN_VERIFIER_WASM],
+        }
+    }
+}
+
 pub async fn start() -> String {
-    start_with_webauthn_allowlist(&[WEBAUTHN_VERIFIER_WASM]).await
+    start_with(StartOptions::default()).await
 }
 
 pub async fn start_with_webauthn_allowlist(webauthn: &[&str]) -> String {
+    start_with(StartOptions {
+        webauthn_allowlist: webauthn,
+        ..StartOptions::default()
+    })
+    .await
+}
+
+pub async fn start_with(options: StartOptions<'_>) -> String {
     let stellar = StellarConfig::from_json(
         &json!({"networks": [{
             "name": NETWORK,
             "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
-            "rpc_urls": [env("STELLAR_LOCAL_RPC_URL")],
+            "rpc_urls": [options.stellar_rpc_url],
             "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
-            "webauthn_verifier_wasm_hashes": webauthn
+            "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
         }]})
         .to_string(),
     )
@@ -247,4 +270,38 @@ pub async fn latest_ledger() -> u32 {
         .await
         .unwrap();
     reply["result"]["sequence"].as_u64().unwrap() as u32
+}
+
+pub async fn challenge_for(base: &str, signer_id: &str) -> Reply {
+    post(
+        base,
+        "/stellar/auth/challenge",
+        json!({"network": NETWORK, "signer_id": signer_id}),
+        None,
+    )
+    .await
+}
+
+pub async fn open_challenge(base: &str, signer_id: &str) -> Value {
+    let reply = challenge_for(base, signer_id).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body
+}
+
+pub fn proof_body(signer_id: &str, challenge: &Value, kind: &str, value: String) -> Value {
+    json!({
+        "network": NETWORK,
+        "signer_id": signer_id,
+        "nonce": challenge["nonce"],
+        "proof": {"kind": kind, "value": value},
+    })
+}
+
+pub async fn verify(base: &str, body: Value, cookie: Option<&str>) -> Reply {
+    post(base, "/stellar/auth/verify", body, cookie).await
+}
+
+pub fn assert_code(reply: &Reply, status: StatusCode, code: &str) {
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert_eq!(reply.body["code"], code, "{}", reply.body);
 }

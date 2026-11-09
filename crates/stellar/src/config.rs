@@ -4,6 +4,7 @@ use std::time::Duration;
 use coordinator_network_api::secret::CredentialUrl;
 use serde::Deserialize;
 
+use crate::delegated::DEFAULT_MAX_ENTRY_BYTES;
 use crate::encoding::decode_lower_hex_32;
 use crate::ids::{NetworkName, VerifierAllowlists, network_id};
 use crate::rpc::{DEFAULT_TIMEOUT, RpcConfig};
@@ -21,6 +22,7 @@ struct RawNetwork {
     webauthn_verifier_wasm_hashes: Vec<String>,
     max_proposal_lifetime_ledgers: Option<u32>,
     webauthn_sig_data_max_bytes: Option<usize>,
+    delegated_entry_max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +40,7 @@ pub struct NetworkConfig {
     pub allowlists: VerifierAllowlists,
     pub max_proposal_lifetime_ledgers: u32,
     pub webauthn_sig_data_max_bytes: usize,
+    pub delegated_entry_max_bytes: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +97,14 @@ impl StellarConfig {
             let webauthn_sig_data_max_bytes = network
                 .webauthn_sig_data_max_bytes
                 .unwrap_or(DEFAULT_MAX_SIG_DATA_BYTES);
+            let delegated_entry_max_bytes = network
+                .delegated_entry_max_bytes
+                .unwrap_or(DEFAULT_MAX_ENTRY_BYTES);
+            if delegated_entry_max_bytes == 0 {
+                return Err(format!(
+                    "network {name}: delegated_entry_max_bytes must be positive"
+                ));
+            }
             if webauthn_sig_data_max_bytes == 0 {
                 return Err(format!(
                     "network {name}: webauthn_sig_data_max_bytes must be positive"
@@ -117,6 +128,7 @@ impl StellarConfig {
                     .max_proposal_lifetime_ledgers
                     .unwrap_or(DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS),
                 webauthn_sig_data_max_bytes,
+                delegated_entry_max_bytes,
                 name: name.clone(),
             };
             if networks.insert(name.as_str().to_owned(), config).is_some() {
@@ -162,5 +174,15 @@ mod tests {
             2048
         );
         assert!(config(r#","webauthn_sig_data_max_bytes":0"#).is_err());
+    }
+
+    #[test]
+    fn delegated_entry_limit_defaults_and_overrides() {
+        let limit = |extra: &str| {
+            config(extra).unwrap().networks["stellar-local"].delegated_entry_max_bytes
+        };
+        assert_eq!(limit(""), DEFAULT_MAX_ENTRY_BYTES);
+        assert_eq!(limit(r#","delegated_entry_max_bytes":1024"#), 1024);
+        assert!(config(r#","delegated_entry_max_bytes":0"#).is_err());
     }
 }

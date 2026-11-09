@@ -65,12 +65,13 @@ We built a prototype in its own repository to test the idea before asking for a
 decision. In about two days of AI-assisted work:
 
 - **Stellar flows run** on a local Stellar network running the real
-  account contracts, for Ed25519 signers: login, registering an account,
+  account contracts, for Ed25519, passkey and wallet signers: login, registering an account,
   creating and approving proposals, getting the signatures for submission,
   cancel and expiry. Every Accounts UI test vector case for a built feature
-  runs in the tests (315 of 422, with passkey signers added); the other 107
-  cover delegated signers, which are not built yet, and checks the client
-  makes. Each is listed with its reason.
+  runs in the tests (373 of 422, with passkey and wallet signers added); the
+  other 49 are checks the client makes, evidence recorded by the vector
+  generator, and one archival-settings read the coordinator does not make.
+  Each is listed with its reason.
 - **EVM flows run** through the same core, with a TypeScript client tested
   against a local EVM chain using mock contracts. Adding EVM needed two small,
   general changes to the shared interface and no chain-specific code in the
