@@ -5,6 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 contracts="${root}/crates/stellar/tests/contracts"
 out="${root}/target/stellar-local.env"
 name="coordinator-stellar-local"
+image="stellar/quickstart@sha256:dcb99032d2292c8408d551518edbd23448b5c7d8a8999211157ac4d3d6a1f56f"
 rpc_url="http://localhost:8000/rpc"
 passphrase="Standalone Network ; February 2017"
 signer_a="d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48"
@@ -14,7 +15,7 @@ signer_e="d4eec1869fb1b8a4e817516ad5a931557cb56805c3eb16e8f3a803d647df7869"
 
 if ! docker ps --format '{{.Names}}' | grep -qx "${name}"; then
   docker rm -f "${name}" >/dev/null 2>&1 || true
-  docker run -d --name "${name}" -p 127.0.0.1:8000:8000 stellar/quickstart:latest --local --protocol-version 29 >/dev/null
+  docker run -d --name "${name}" -p 127.0.0.1:8000:8000 "${image}" --local --protocol-version 29 >/dev/null
 fi
 
 for _ in $(seq 1 120); do

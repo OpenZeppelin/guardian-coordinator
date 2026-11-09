@@ -28,6 +28,10 @@ models/session-auth/check.sh   # TLA+ model of session join, rotation and revoca
 scripts/test-evm-client.sh     # EVM TypeScript client against the server on Anvil
 ```
 
+CI (`.github/workflows/ci.yml`) runs all of these on every pull request and
+push to `main`, with the Stellar CLI, Foundry, the quickstart image and
+tla2tools pinned to the versions used locally.
+
 Running the server needs `GUARDIAN_DATABASE_URL` and `GUARDIAN_DEPLOYMENT_ID`;
 `GUARDIAN_STELLAR_CONFIG` and `GUARDIAN_EVM_CONFIG` point at JSON files of
 Stellar networks and EVM chains, and
