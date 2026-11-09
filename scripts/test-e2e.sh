@@ -22,6 +22,7 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 export COORDINATOR_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:${port}/postgres"
+export COORDINATOR_TEST_RPC_TIMEOUT_SECS="${COORDINATOR_TEST_RPC_TIMEOUT_SECS:-5}"
 
 cd "${root}"
 cargo test -p coordinator-server -- --ignored "$@"
