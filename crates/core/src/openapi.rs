@@ -74,9 +74,11 @@ struct Op<'a> {
     body: Option<RefOr<Schema>>,
     ok: RefOr<Schema>,
     errors: &'a [u16],
-    path_id: bool,
-    query_account: bool,
+    path_param: Option<&'static str>,
+    query: &'a [(&'static str, bool)],
 }
+
+const ACCOUNT_QUERY: &[(&str, bool)] = &[("account_id", true)];
 
 pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let family = N::FAMILY;
@@ -140,10 +142,10 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let cancel_request = registry.reference::<CancelRequest>();
 
     let unauth_errors: &[u16] = &[400, 405, 413, 429, 500];
-    let verify_errors: &[u16] = &[400, 401, 405, 409, 413, 500, 502];
-    let logout_errors: &[u16] = &[400, 405, 413, 500];
-    let write_errors: &[u16] = &[400, 401, 403, 404, 405, 409, 413, 500, 502];
-    let read_errors: &[u16] = &[400, 401, 403, 404, 405, 500, 502];
+    let verify_errors: &[u16] = &[400, 401, 405, 409, 413, 429, 500, 502];
+    let logout_errors: &[u16] = &[400, 405, 413, 429, 500];
+    let write_errors: &[u16] = &[400, 401, 403, 404, 405, 409, 413, 429, 500, 502];
+    let read_errors: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 502];
     let ops = vec![
         Op {
             method: HttpMethod::Post,
@@ -153,8 +155,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(challenge_request),
             ok: challenge_view,
             errors: unauth_errors,
-            path_id: false,
-            query_account: false,
+            path_param: None,
+            query: &[],
         },
         Op {
             method: HttpMethod::Post,
@@ -164,8 +166,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(verify_request),
             ok: verify_response,
             errors: verify_errors,
-            path_id: false,
-            query_account: false,
+            path_param: None,
+            query: &[],
         },
         Op {
             method: HttpMethod::Post,
@@ -175,8 +177,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(logout_request),
             ok: success.clone(),
             errors: logout_errors,
-            path_id: false,
-            query_account: false,
+            path_param: None,
+            query: &[],
         },
         Op {
             method: HttpMethod::Post,
@@ -186,8 +188,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(register_request),
             ok: register_response,
             errors: write_errors,
-            path_id: false,
-            query_account: false,
+            path_param: None,
+            query: &[],
         },
         Op {
             method: HttpMethod::Post,
@@ -197,8 +199,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(create_request),
             ok: view.clone(),
             errors: write_errors,
-            path_id: false,
-            query_account: false,
+            path_param: None,
+            query: &[],
         },
         Op {
             method: HttpMethod::Get,
@@ -208,8 +210,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: None,
             ok: list,
             errors: read_errors,
-            path_id: false,
-            query_account: true,
+            path_param: None,
+            query: ACCOUNT_QUERY,
         },
         Op {
             method: HttpMethod::Get,
@@ -219,8 +221,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: None,
             ok: view.clone(),
             errors: read_errors,
-            path_id: true,
-            query_account: true,
+            path_param: Some("proposal_id"),
+            query: ACCOUNT_QUERY,
         },
         Op {
             method: HttpMethod::Post,
@@ -230,8 +232,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(approve_request),
             ok: view,
             errors: write_errors,
-            path_id: true,
-            query_account: false,
+            path_param: Some("proposal_id"),
+            query: &[],
         },
         Op {
             method: HttpMethod::Get,
@@ -241,8 +243,8 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: None,
             ok: bundle,
             errors: read_errors,
-            path_id: true,
-            query_account: true,
+            path_param: Some("proposal_id"),
+            query: ACCOUNT_QUERY,
         },
         Op {
             method: HttpMethod::Post,
@@ -252,11 +254,37 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             body: Some(cancel_request),
             ok: success,
             errors: write_errors,
-            path_id: true,
-            query_account: false,
+            path_param: Some("proposal_id"),
+            query: &[],
         },
     ];
 
+    let codes: Vec<&str> = COMMON_ERROR_CODES
+        .iter()
+        .chain(N::ERROR_CODES)
+        .copied()
+        .collect();
+    assemble(
+        family,
+        &format!("Guardian Coordinator: {family}"),
+        version,
+        &codes,
+        registry,
+        &error,
+        ops,
+    )
+}
+
+fn assemble(
+    tag: &str,
+    title: &str,
+    version: &str,
+    codes: &[&str],
+    registry: Registry,
+    error: &RefOr<Schema>,
+    ops: Vec<Op<'_>>,
+) -> OpenApi {
+    let family = tag;
     let mut paths = PathsBuilder::new();
     let mut grouped: Vec<(String, PathItemBuilder)> = Vec::new();
     for op in ops {
@@ -287,21 +315,25 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
                     .build(),
             ));
         }
-        if op.path_id {
+        if let Some(name) = op.path_param {
             operation = operation.parameter(
                 ParameterBuilder::new()
-                    .name("proposal_id")
+                    .name(name)
                     .parameter_in(ParameterIn::Path)
                     .required(Required::True)
                     .schema(Some(string())),
             );
         }
-        if op.query_account {
+        for (name, required) in op.query {
             operation = operation.parameter(
                 ParameterBuilder::new()
-                    .name("account_id")
+                    .name(*name)
                     .parameter_in(ParameterIn::Query)
-                    .required(Required::True)
+                    .required(if *required {
+                        Required::True
+                    } else {
+                        Required::False
+                    })
                     .schema(Some(string())),
             );
         }
@@ -319,11 +351,6 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
         paths = paths.path(path, item.build());
     }
 
-    let codes: Vec<&str> = COMMON_ERROR_CODES
-        .iter()
-        .chain(N::ERROR_CODES)
-        .copied()
-        .collect();
     let mut components = ComponentsBuilder::new();
     for (name, schema) in registry.schemas {
         components = components.schema(name, schema);
@@ -331,7 +358,7 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     OpenApiBuilder::new()
         .info(
             InfoBuilder::new()
-                .title(format!("Guardian Coordinator: {family}"))
+                .title(title)
                 .version(version)
                 .description(Some(format!(
                     "Every non-2xx response has the ErrorBody shape. Error code registry: {}.",
@@ -345,6 +372,148 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
 
 pub fn family_openapi_json<N: Network + Proposals>(version: &str) -> String {
     family_openapi::<N>(version)
+        .to_pretty_json()
+        .expect("OpenAPI documents serialize")
+}
+
+pub fn operator_openapi(version: &str) -> OpenApi {
+    use crate::operator::handlers::{
+        AccountDetail, AccountList, ChallengeRequest as OperatorChallengeRequest,
+        ChallengeResponse, OperatorView, PauseRequest, PauseResponse, UnpauseRequest,
+        VerifyRequest as OperatorVerifyRequest,
+    };
+    let mut registry = Registry {
+        schemas: Vec::new(),
+    };
+    let error = registry.reference::<ErrorBody>();
+    let challenge_request = registry.reference::<OperatorChallengeRequest>();
+    let challenge_response = registry.reference::<ChallengeResponse>();
+    let verify_request = registry.reference::<OperatorVerifyRequest>();
+    let operator = registry.reference::<OperatorView>();
+    let success = registry.reference::<SuccessResponse>();
+    let list = registry.reference::<AccountList>();
+    let detail = registry.reference::<AccountDetail>();
+    let pause_request = registry.reference::<PauseRequest>();
+    let unpause_request = registry.reference::<UnpauseRequest>();
+    let pause_response = registry.reference::<PauseResponse>();
+    let open: &[u16] = &[400, 403, 405, 413, 429, 500];
+    let login: &[u16] = &[400, 401, 403, 405, 413, 429, 500];
+    let read: &[u16] = &[400, 401, 403, 404, 405, 429, 500];
+    let write: &[u16] = &[400, 401, 403, 404, 405, 413, 429, 500];
+    let list_query: &[(&str, bool)] = &[
+        ("family", false),
+        ("network", false),
+        ("paused", false),
+        ("limit", false),
+        ("cursor", false),
+    ];
+    let op = |method, path: &str, id: &str, summary, body, ok, errors, path_param| Op {
+        method,
+        path: path.to_owned(),
+        id: id.to_owned(),
+        summary,
+        body,
+        ok,
+        errors,
+        path_param,
+        query: &[],
+    };
+    let mut ops = vec![
+        op(
+            HttpMethod::Post,
+            "/operator/auth/challenge",
+            "challenge",
+            "Issue an operator login challenge",
+            Some(challenge_request),
+            challenge_response,
+            open,
+            None,
+        ),
+        op(
+            HttpMethod::Post,
+            "/operator/auth/verify",
+            "verify",
+            "Verify a signed operator challenge and start a session",
+            Some(verify_request),
+            operator.clone(),
+            login,
+            None,
+        ),
+        op(
+            HttpMethod::Post,
+            "/operator/auth/logout",
+            "logout",
+            "End the operator session",
+            None,
+            success,
+            open,
+            None,
+        ),
+        op(
+            HttpMethod::Get,
+            "/operator/session",
+            "session",
+            "The current operator and permissions",
+            None,
+            operator,
+            read,
+            None,
+        ),
+        op(
+            HttpMethod::Get,
+            "/operator/accounts",
+            "accounts",
+            "List registered accounts (dashboard:read)",
+            None,
+            list,
+            read,
+            None,
+        ),
+        op(
+            HttpMethod::Get,
+            "/operator/accounts/{account_id}",
+            "account",
+            "One account and its stored proposal count (dashboard:read)",
+            None,
+            detail,
+            read,
+            Some("account_id"),
+        ),
+        op(
+            HttpMethod::Post,
+            "/operator/accounts/{account_id}/pause",
+            "pause",
+            "Pause an account; the reason is shown to signers (accounts:pause)",
+            Some(pause_request),
+            pause_response.clone(),
+            write,
+            Some("account_id"),
+        ),
+        op(
+            HttpMethod::Post,
+            "/operator/accounts/{account_id}/unpause",
+            "unpause",
+            "Unpause an account (accounts:pause)",
+            Some(unpause_request),
+            pause_response,
+            write,
+            Some("account_id"),
+        ),
+    ];
+    ops[4].query = list_query;
+    assemble(
+        "operator",
+        "Guardian Coordinator: operator",
+        version,
+        crate::operator::error::OPERATOR_ERROR_CODES,
+        registry,
+        &error,
+        ops,
+    )
+}
+
+pub fn operator_openapi_json(version: &str) -> String {
+    operator_openapi(version)
         .to_pretty_json()
         .expect("OpenAPI documents serialize")
 }

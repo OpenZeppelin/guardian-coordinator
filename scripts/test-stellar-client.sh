@@ -36,6 +36,9 @@ JSON
 GUARDIAN_DATABASE_URL="postgres://postgres:test@127.0.0.1:${pg_port}/postgres" \
 GUARDIAN_DEPLOYMENT_ID=coordinator.local \
 GUARDIAN_INSECURE_COOKIES=true \
+GUARDIAN_RATE_VERIFY_PER_MIN=1000 \
+GUARDIAN_RATE_REGISTER_PER_MIN=1000 \
+GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN=1000 \
 GUARDIAN_STELLAR_CONFIG="${config}" \
 GUARDIAN_HTTP_ADDR="127.0.0.1:${http_port}" \
   "${root}/target/debug/guardian-coordinator" > "${root}/target/stellar-client-server.log" 2>&1 &

@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use coordinator_network_api::{ExpiredBefore, ProbeReport, SweepCutoff};
 use std::collections::BTreeMap;
 
 use coordinator_network_api::{Challenge, Network};
@@ -20,6 +23,61 @@ pub struct StellarNetwork {
 
 pub struct StellarFamily {
     networks: BTreeMap<String, StellarNetwork>,
+    entry_ttl_checked: std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+}
+
+pub const ENTRY_TTL_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct EntryTtlAttempt<'a> {
+    checked: &'a std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+    network: &'a str,
+    read: bool,
+}
+
+impl Drop for EntryTtlAttempt<'_> {
+    fn drop(&mut self) {
+        if !self.read {
+            self.checked
+                .lock()
+                .expect("entry ttl lock")
+                .remove(self.network);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryTtlCheck {
+    Fits {
+        network: String,
+    },
+    TooLong {
+        network: String,
+        lifetime: u32,
+        max_entry_ttl: u32,
+    },
+    NotRead {
+        network: String,
+    },
+}
+
+impl EntryTtlCheck {
+    pub fn describe(&self) -> String {
+        match self {
+            EntryTtlCheck::Fits { network } => {
+                format!("network {network}: maximum proposal lifetime fits maxEntryTTL")
+            }
+            EntryTtlCheck::TooLong {
+                network,
+                lifetime,
+                max_entry_ttl,
+            } => format!(
+                "network {network}: maximum proposal lifetime {lifetime} ledgers exceeds the network's maxEntryTTL {max_entry_ttl} (NET-14)"
+            ),
+            EntryTtlCheck::NotRead { network } => format!(
+                "network {network}: the state archival settings could not be read, so the NET-14 lifetime check did not run"
+            ),
+        }
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -67,7 +125,81 @@ impl StellarFamily {
                 },
             );
         }
-        Ok(Self { networks })
+        Ok(Self {
+            networks,
+            entry_ttl_checked: std::sync::Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    async fn check_entry_ttl_of(&self, name: &str, network: &StellarNetwork) -> EntryTtlCheck {
+        let key = ledger::state_archival_settings();
+        let read = tokio::time::timeout(
+            ENTRY_TTL_READ_TIMEOUT,
+            network.rpc.ledger_entries(std::slice::from_ref(&key)),
+        )
+        .await;
+        let settings = match read {
+            Ok(Ok(entries)) => entries.get(&key).and_then(ledger::state_archival),
+            _ => None,
+        };
+        let lifetime = network.config.max_proposal_lifetime_ledgers;
+        match settings {
+            None => EntryTtlCheck::NotRead {
+                network: name.to_owned(),
+            },
+            Some(s) if lifetime > s.max_entry_ttl => EntryTtlCheck::TooLong {
+                network: name.to_owned(),
+                lifetime,
+                max_entry_ttl: s.max_entry_ttl,
+            },
+            Some(_) => EntryTtlCheck::Fits {
+                network: name.to_owned(),
+            },
+        }
+    }
+
+    pub async fn check_entry_ttl(&self) -> Vec<EntryTtlCheck> {
+        let checks = self
+            .networks
+            .iter()
+            .map(|(name, network)| self.check_entry_ttl_of(name, network));
+        let results = futures_util::future::join_all(checks).await;
+        let now = std::time::Instant::now();
+        let mut checked = self.entry_ttl_checked.lock().expect("entry ttl lock");
+        for result in &results {
+            if let EntryTtlCheck::Fits { network } | EntryTtlCheck::TooLong { network, .. } = result
+            {
+                checked.insert(network.clone(), now);
+            }
+        }
+        results
+    }
+
+    async fn recheck_entry_ttl(&self, name: &str, network: &StellarNetwork, every: Duration) {
+        let now = std::time::Instant::now();
+        {
+            let mut checked = self.entry_ttl_checked.lock().expect("entry ttl lock");
+            if checked
+                .get(name)
+                .is_some_and(|at| now.saturating_duration_since(*at) < every)
+            {
+                return;
+            }
+            checked.insert(name.to_owned(), now);
+        }
+        let mut attempt = EntryTtlAttempt {
+            checked: &self.entry_ttl_checked,
+            network: name,
+            read: false,
+        };
+        match self.check_entry_ttl_of(name, network).await {
+            check @ EntryTtlCheck::TooLong { .. } => {
+                attempt.read = true;
+                tracing::error!(network = name, "{}", check.describe());
+            }
+            EntryTtlCheck::Fits { .. } => attempt.read = true,
+            EntryTtlCheck::NotRead { .. } => {}
+        }
     }
 
     pub fn network(&self, name: &str) -> Result<&StellarNetwork, StellarError> {
@@ -197,8 +329,33 @@ impl Network for StellarFamily {
         self.networks.keys().cloned().collect()
     }
 
-    async fn probe(&self, network: &str) -> Result<(), StellarError> {
-        self.network(network)?.rpc.latest_ledger().await.map(|_| ())
+    async fn expiry_cutoff(&self, network: &str) -> Result<SweepCutoff, StellarError> {
+        let n = self.network(network)?;
+        let latest = n.rpc.latest_ledger().await?;
+        Ok(SweepCutoff {
+            network_identity: hex::encode(n.config.network_id),
+            expired: ExpiredBefore::LedgerAtOrBelow(i64::from(latest)),
+        })
+    }
+
+    fn rpc_url_count(&self, network: &str) -> u32 {
+        self.network(network).map_or(0, |n| n.rpc.url_count())
+    }
+
+    async fn probe(&self, network: &str, budget: Duration, recheck: Duration) -> ProbeReport {
+        match self.network(network) {
+            Ok(n) => {
+                let (report, _) = tokio::join!(
+                    n.rpc.probe_urls(budget, recheck),
+                    tokio::time::timeout(budget, self.recheck_entry_ttl(network, n, recheck)),
+                );
+                report
+            }
+            Err(_) => ProbeReport {
+                usable: 0,
+                total: 0,
+            },
+        }
     }
 }
 

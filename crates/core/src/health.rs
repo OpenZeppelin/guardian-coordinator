@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use coordinator_network_api::Network;
+use coordinator_network_api::{Network, ProbeReport};
 use diesel_async::RunQueryDsl;
 use serde::Serialize;
 use serde_json::json;
@@ -21,20 +21,38 @@ pub const STORAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct HealthConfig {
     pub probe_interval: Duration,
     pub max_observation_age: Duration,
+    pub identity_recheck: Duration,
 }
 
+pub const MAX_IDENTITY_RECHECK: Duration = Duration::from_secs(3600);
+
 impl HealthConfig {
-    pub fn new(probe_interval: Duration, max_observation_age: Duration) -> Result<Self, String> {
+    pub fn new(
+        probe_interval: Duration,
+        max_observation_age: Duration,
+        identity_recheck: Duration,
+    ) -> Result<Self, String> {
         if probe_interval < Duration::from_millis(100) {
             return Err("probe interval must be at least 100 ms".into());
         }
         if max_observation_age <= probe_interval {
             return Err("maximum observation age must exceed the probe interval".into());
         }
+        if identity_recheck < probe_interval || identity_recheck > MAX_IDENTITY_RECHECK {
+            return Err(
+                "the RPC identity recheck interval must be between the probe interval and 3600 seconds"
+                    .into(),
+            );
+        }
         Ok(Self {
             probe_interval,
             max_observation_age,
+            identity_recheck,
         })
+    }
+
+    pub fn url_budget(&self) -> Duration {
+        self.probe_interval * 2 / 3
     }
 }
 
@@ -43,6 +61,7 @@ impl Default for HealthConfig {
         Self {
             probe_interval: Duration::from_secs(15),
             max_observation_age: Duration::from_secs(60),
+            identity_recheck: MAX_IDENTITY_RECHECK,
         }
     }
 }
@@ -51,15 +70,28 @@ impl Default for HealthConfig {
 struct Entry {
     observed_at: DateTime<Utc>,
     last_success_at: Option<DateTime<Utc>>,
-    ok: bool,
+    report: ProbeReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HealthStatus {
     Healthy,
+    Degraded,
     Unavailable,
     Unknown,
+}
+
+impl HealthStatus {
+    fn from_report(report: ProbeReport) -> Self {
+        if report.usable == 0 {
+            Self::Unavailable
+        } else if report.usable < report.total {
+            Self::Degraded
+        } else {
+            Self::Healthy
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,13 +101,15 @@ pub struct NetworkHealth {
     pub observed_at: Option<String>,
     pub last_success_at: Option<String>,
     pub observation_age_ms: Option<i64>,
+    pub rpc_urls_usable: Option<u32>,
+    pub rpc_urls_total: u32,
 }
 
 #[derive(Debug)]
 pub struct HealthRegistry {
     config: HealthConfig,
     entries: Mutex<BTreeMap<(String, String), Entry>>,
-    networks: Mutex<BTreeMap<String, Vec<String>>>,
+    networks: Mutex<BTreeMap<String, Vec<(String, u32)>>>,
 }
 
 impl HealthRegistry {
@@ -87,7 +121,7 @@ impl HealthRegistry {
         }
     }
 
-    fn record(&self, family: &str, network: &str, ok: bool, now: DateTime<Utc>) {
+    fn record(&self, family: &str, network: &str, report: ProbeReport, now: DateTime<Utc>) {
         let mut entries = self.entries.lock().expect("health lock");
         let key = (family.to_owned(), network.to_owned());
         let previous_success = entries.get(&key).and_then(|e| e.last_success_at);
@@ -95,8 +129,12 @@ impl HealthRegistry {
             key,
             Entry {
                 observed_at: now,
-                last_success_at: if ok { Some(now) } else { previous_success },
-                ok,
+                last_success_at: if report.usable > 0 {
+                    Some(now)
+                } else {
+                    previous_success
+                },
+                report,
             },
         );
     }
@@ -114,13 +152,12 @@ impl HealthRegistry {
             .expect("observation age fits");
         networks
             .into_iter()
-            .map(|network| {
+            .map(|(network, total)| {
                 let entry = entries.get(&(family.to_owned(), network.clone())).copied();
-                let status = match entry {
+                let fresh = entry.filter(|e| now - e.observed_at <= max_age);
+                let status = match fresh {
                     None => HealthStatus::Unknown,
-                    Some(e) if now - e.observed_at > max_age => HealthStatus::Unknown,
-                    Some(e) if e.ok => HealthStatus::Healthy,
-                    Some(_) => HealthStatus::Unavailable,
+                    Some(e) => HealthStatus::from_report(e.report),
                 };
                 NetworkHealth {
                     network,
@@ -130,28 +167,49 @@ impl HealthRegistry {
                         .and_then(|e| e.last_success_at)
                         .map(|t| t.to_rfc3339()),
                     observation_age_ms: entry.map(|e| (now - e.observed_at).num_milliseconds()),
+                    rpc_urls_usable: fresh.map(|e| e.report.usable),
+                    rpc_urls_total: total,
                 }
             })
             .collect()
     }
 
     pub fn spawn_prober<N: Network>(self: &Arc<Self>, network: Arc<N>) {
+        let names: Vec<(String, u32)> = network
+            .networks()
+            .into_iter()
+            .map(|name| {
+                let total = network.rpc_url_count(&name);
+                (name, total)
+            })
+            .collect();
         self.networks
             .lock()
             .expect("health lock")
-            .insert(N::FAMILY.to_owned(), network.networks());
+            .insert(N::FAMILY.to_owned(), names.clone());
         let registry = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(registry.config.probe_interval);
+            let config = registry.config;
+            let mut ticker = tokio::time::interval(config.probe_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
-                for name in network.networks() {
-                    let ok = matches!(
-                        tokio::time::timeout(registry.config.probe_interval, network.probe(&name))
-                            .await,
-                        Ok(Ok(()))
-                    );
-                    registry.record(N::FAMILY, &name, ok, Utc::now());
+                let rounds = names.iter().map(|(name, total)| {
+                    let network = network.clone();
+                    async move {
+                        let probe =
+                            network.probe(name, config.url_budget(), config.identity_recheck);
+                        let report = tokio::time::timeout(config.probe_interval, probe)
+                            .await
+                            .unwrap_or(ProbeReport {
+                                usable: 0,
+                                total: *total,
+                            });
+                        (name, report)
+                    }
+                });
+                for (name, report) in futures_util::future::join_all(rounds).await {
+                    registry.record(N::FAMILY, name, report, Utc::now());
                 }
             }
         });
@@ -212,17 +270,31 @@ mod tests {
     #[test]
     fn stale_observations_are_unknown_never_healthy() {
         let registry = HealthRegistry::new(
-            HealthConfig::new(Duration::from_millis(100), Duration::from_secs(1)).unwrap(),
+            HealthConfig::new(
+                Duration::from_millis(100),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            )
+            .unwrap(),
         );
+        let names = ["a", "b", "c", "d", "e"].map(|n| (n.to_owned(), if n == "e" { 1 } else { 2 }));
         registry
             .networks
             .lock()
             .unwrap()
-            .insert("stellar".into(), vec!["a".into(), "b".into(), "c".into()]);
+            .insert("stellar".into(), names.to_vec());
         let now = Utc::now();
-        registry.record("stellar", "a", true, now);
-        registry.record("stellar", "b", false, now);
-        registry.record("stellar", "c", true, now - chrono::Duration::seconds(5));
+        let report = |usable, total| ProbeReport { usable, total };
+        registry.record("stellar", "a", report(2, 2), now);
+        registry.record("stellar", "b", report(0, 2), now);
+        registry.record(
+            "stellar",
+            "c",
+            report(2, 2),
+            now - chrono::Duration::seconds(5),
+        );
+        registry.record("stellar", "d", report(1, 2), now);
+        registry.record("stellar", "e", report(1, 1), now);
         let health = registry.family("stellar", now);
         let statuses: Vec<_> = health.iter().map(|h| h.status).collect();
         assert_eq!(
@@ -230,15 +302,26 @@ mod tests {
             [
                 HealthStatus::Healthy,
                 HealthStatus::Unavailable,
-                HealthStatus::Unknown
+                HealthStatus::Unknown,
+                HealthStatus::Degraded,
+                HealthStatus::Healthy,
             ]
         );
         assert_eq!(health[1].last_success_at, None);
+        assert_eq!(health[2].rpc_urls_usable, None);
+        assert_eq!(
+            (health[3].rpc_urls_usable, health[3].rpc_urls_total),
+            (Some(1), 2)
+        );
     }
 
     #[test]
     fn invalid_probe_configuration_is_refused() {
-        assert!(HealthConfig::new(Duration::from_millis(10), Duration::from_secs(1)).is_err());
-        assert!(HealthConfig::new(Duration::from_secs(5), Duration::from_secs(5)).is_err());
+        let s = Duration::from_secs;
+        assert!(HealthConfig::new(Duration::from_millis(10), s(1), s(1)).is_err());
+        assert!(HealthConfig::new(s(5), s(5), s(5)).is_err());
+        assert!(HealthConfig::new(s(5), s(10), s(4)).is_err());
+        assert!(HealthConfig::new(s(5), s(10), s(3601)).is_err());
+        assert!(HealthConfig::new(s(5), s(10), s(3600)).is_ok());
     }
 }

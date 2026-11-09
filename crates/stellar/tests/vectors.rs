@@ -192,10 +192,6 @@ const NOT_RUN: &[(&str, &str)] = &[
         "app work: the app assembles the AuthPayload at submission from the bundle",
     ),
     (
-        "live/state-archival-settings",
-        "the coordinator does not read the archival settings; the lifetime limit is configured",
-    ),
-    (
         "live/real-entry-",
         "app work: the app decodes a submitted entry; the coordinator does not decode entries",
     ),
@@ -1293,11 +1289,41 @@ fn live_recorded_state() {
                 live_nonce(case)
             }
             "live/nonce-consumed-classic-account" => live_classic_nonce(case),
+            "live/state-archival-settings" => live_state_archival(case),
             other => panic!("{other}: no test reads this live case; run it or add it to NOT_RUN"),
         }
         checked += 1;
     }
-    assert_eq!(checked, 23);
+    assert_eq!(checked, 24);
+}
+
+fn live_state_archival(case: &Value) {
+    let key: stellar_xdr::LedgerKey = xdr(&case["input"]["ledger_key_xdr"]);
+    assert_eq!(key, ledger::state_archival_settings(), "{}", case["id"]);
+    let data: LedgerEntryData = xdr(&case["input"]["entry_xdr"]);
+    let settings = ledger::state_archival(&data).expect("a state archival entry");
+    assert_eq!(
+        u64::from(settings.max_entry_ttl),
+        case["expected"]["max_entry_ttl"].as_u64().unwrap()
+    );
+    assert_eq!(
+        u64::from(settings.min_temporary_ttl),
+        case["expected"]["min_temporary_ttl"].as_u64().unwrap()
+    );
+    assert_eq!(
+        coordinator_stellar::config::DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS
+            <= settings.max_entry_ttl,
+        case["expected"]["default_max_proposal_lifetime_within_max_entry_ttl"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        ledger::state_archival(&LedgerEntryData::Ttl(stellar_xdr::TtlEntry {
+            key_hash: stellar_xdr::Hash([0; 32]),
+            live_until_ledger_seq: 1,
+        }))
+        .is_none()
+    );
 }
 
 fn vector(id: &str) -> &'static Value {

@@ -474,8 +474,9 @@ OpenAPI is generated from the types (section 3.4) and checked in CI.
 - Each domain reports cached health per configured network, including
   `healthy`, `degraded`, `unavailable` or `unknown`, `last_success_at` and
   `observed_at`. Gate 0 implements `healthy`, `unavailable` and `unknown`
-  with `observation_age_ms`; `degraded` needs per-URL health from the RPC
-  clients and is not built. Background probes have bounded timeouts and a configured
+  with `observation_age_ms`; `degraded` (some RPC URLs usable, some not) and
+  per-network `rpc_urls_usable` / `rpc_urls_total` were added in feature 004
+  (section 10.12). Background probes have bounded timeouts and a configured
   maximum observation age. An identity check passed at startup is not proof of
   current health. A stale observation is `unknown`, never `healthy`.
 - A request that needs an unavailable network returns `rpc_unavailable` without
@@ -1024,7 +1025,7 @@ prototype's `GATE0.md`.
 | 4 | Minimal EVM adapter | met: EIP-712 login naming the deployment, registration through the validator, concurrent approvals, restart, bundle, and execution detected through the EntryPoint nonce, on Anvil with mock contracts |
 | 5 | Concurrent session join | met at the server: one join wins and rotates the token, the other gets `409 session_changed` with no `Set-Cookie`; its challenge stays usable (10 rounds). Browser and Node cookie ordering are not covered |
 | 6 | Routers and OpenAPI | met: both families' documents generated from types and checked for staleness; client contract changes recorded |
-| 7 | Network health | met: pausing either network's node leaves the other healthy and serving; `/ready` stays up; failed reads return `rpc_unavailable` and delete nothing; unreachable storage makes `/ready` 503. `degraded` is not built |
+| 7 | Network health | met: pausing either network's node leaves the other healthy and serving; `/ready` stays up; failed reads return `rpc_unavailable` and delete nothing; unreachable storage makes `/ready` 503. `degraded` added in feature 004 (section 10.12) |
 
 Validation: 54 unit, vector and OpenAPI tests; 7 schema checks; 4 local-network
 tests; 12 end-to-end tests; clippy with warnings denied and rustfmt clean.
@@ -1304,6 +1305,85 @@ Evidence:
   racing a login leaves both tabs seeing the same session. A virtual
   authenticator's passkey, with the browser's own client data and DER
   signatures, logs in and approves.
+
+### 10.12 RPC endpoint identity and health (feature 004)
+
+- Each RPC URL's identity (Stellar `getNetwork` passphrase, EVM `eth_chainId`) is
+  checked before its first read and rechecked by the background probe at
+  `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default and maximum one hour, NET-6). A
+  URL found serving another network is skipped until a recheck passes; a check
+  that fails for a transport reason marks nothing and is retried. Requests never
+  wait for a recheck. The rules live once in `network-api` (`EndpointIdentity`)
+  and both RPC clients use them.
+- The probe reads every URL concurrently, each within its own time budget, so
+  one hung URL makes a network `degraded`, not `unavailable`. Status adds
+  `rpc_urls_usable` and `rpc_urls_total`; no URL appears in status or logs. The
+  HTTP client libraries' events are dropped by a filter that `RUST_LOG` cannot
+  override, because they name hosts. A matching verdict older than two hours
+  (every recheck failed for transport reasons) is checked again before use.
+- NET-14: at startup the coordinator reads `CONFIG_SETTING_STATE_ARCHIVAL` for
+  each Stellar network (one 30 s budget) and refuses to start when the maximum
+  proposal lifetime exceeds `maxEntryTTL`; a failed read starts with a warning.
+  The probe re-reads it hourly and logs an error if a network upgrade lowered it.
+  `M = maxEntryTTL` is accepted: the host allows `E ≤ A + maxEntryTTL − 1` for an
+  applying ledger `A ≥ L + 1`.
+- Evidence: unit tests of the endpoint rules; stub-server tests for both RPC
+  clients (mismatch never read, recovery, transport retry, a hung URL, no URL in
+  logs); e2e tests through an RPC proxy on the local networks; the
+  `live/state-archival-settings` vector (385 of 422 cases now run).
+
+### 10.13 Rate limits and background sweeps (feature 005)
+
+- Per-address limits on every family route (a burst per address and route
+  template, a sustained rate per address) run before the body is read; the
+  LIM-17 limits run before any chain read: verify per (address, family,
+  network, signer id) after the signer id is parsed and before the challenge is
+  consumed; register per session and per (account, address); create and
+  approve per session. No limit is keyed by a signer or account alone (SEC-15).
+  Limits are per instance, divided by `GUARDIAN_MAX_REPLICAS`, as in Guardian.
+- A background sweep per (family, network), hourly by default, deletes expired
+  proposals with their signatures in batches of 500, using a new
+  `Network::expiry_cutoff`: the latest ledger for Stellar (`E ≤ L`), the clock
+  for EVM. A failed cutoff read deletes nothing. A session-level advisory lock on
+  a dedicated connection keeps one instance per network. The 720-ledger reset
+  rule only hides proposals (Q15), so the sweep does not delete them either.
+  A separate task, under its own lock, deletes expired challenges and expired or
+  revoked sessions.
+- Evidence: unit tests of the limiter and keys; e2e tests of each LIM-17 limit
+  (a refused verify leaves the challenge open); Postgres tests of the sweep
+  (identity filter, failed cutoff, a held lock, batches, sessions and
+  challenges).
+
+### 10.14 Operator login and account pause (feature 006)
+
+- Operators log in with Ed25519 keys listed in a JSON allowlist
+  (`GUARDIAN_OPERATOR_ALLOWLIST_PATH`): a 300-second single-use challenge whose
+  text starts with `Guardian Coordinator Operator Login v1` and names the
+  purpose and deployment, so no signer proof can serve as an operator proof or
+  the reverse. Challenges are stored only for listed keys, bounded per client
+  address and in total, and at eight per (key, address) the oldest is replaced,
+  so another address can neither evict an operator's challenge nor fill the
+  store with random keys. Filling the total with listed keys needs about 157
+  distinct client addresses, which the ingress requirement (section 10.13)
+  keeps from being spoofed.
+- The allowlist is read on every operator call; a key no longer listed revokes
+  all of its sessions on its next call, and an unreadable file refuses everyone.
+  Permissions are `dashboard:read` and `accounts:pause` (`stats:refresh` is not
+  needed: there are no cached statistics).
+- Pause and unpause run under `FOR UPDATE` on the account row, which create
+  (`FOR UPDATE`), approve and cancel (`FOR SHARE`) also lock, so a committed pause
+  orders every later mutation; the first pause wins; each call writes an
+  `operator_actions` row in the same transaction. The existing pause gate stays
+  the only place that refuses mutations.
+- Operator routes are mounted outside CORS, refuse unlisted `Origin` headers, and
+  share the per-address rate limits; operator verify has its own per-key limit.
+- Evidence: unit tests (message, allowlist, cursor, origins); Postgres tests
+  (challenge bounds and eviction, single-use login, first-writer pause, audit,
+  pause waiting on a held row); e2e on the local network (login refusals, proof
+  separation, revocation on removal, broken allowlist, permissions, origins,
+  pause and unpause of a Stellar account, cursor pages). EVM pause is not run end
+  to end because the fixture has one EVM account shared by parallel tests; the
+  gate is family-neutral.
 
 ## 11. Future convergence with Guardian (non-goal)
 

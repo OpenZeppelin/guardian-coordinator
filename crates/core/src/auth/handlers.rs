@@ -26,6 +26,7 @@ pub struct FamilyState<N: Network> {
     pub store: AuthStore,
     pub proposals: ProposalStore,
     pub config: Arc<SessionConfig>,
+    pub limits: Arc<crate::limits::RateLimits>,
 }
 
 impl<N: Network> Clone for FamilyState<N> {
@@ -35,6 +36,7 @@ impl<N: Network> Clone for FamilyState<N> {
             store: self.store.clone(),
             proposals: self.proposals.clone(),
             config: self.config.clone(),
+            limits: self.limits.clone(),
         }
     }
 }
@@ -166,11 +168,18 @@ async fn challenge<N: Network>(
 
 async fn verify<N: Network>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiJson(body): ApiJson<VerifyRequest<N::LoginProof>>,
 ) -> Result<Response, ApiError> {
     state.network.check_network(&body.network)?;
     let signer = state.network.parse_login_signer(&body.signer_id)?;
+    state.limits.check_verify(
+        &client,
+        N::FAMILY,
+        &body.network,
+        &state.network.signer_id(&signer),
+    )?;
     let nonce = parse_nonce(&body.nonce)?;
     let proof = state
         .network

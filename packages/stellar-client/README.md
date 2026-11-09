@@ -167,7 +167,9 @@ package returns the proposal facts as the coordinator stores them; the app check
 them against `authEntryXdr` before signing.
 
 Other calls: `status()` returns the coordinator's status with
-`domains.stellar` when the Stellar family is enabled, `challenge(network,
+`domains.stellar` when the Stellar family is enabled, including each network's
+`health` (`healthy`, `degraded`, `unavailable` or `unknown`, with how many of
+its RPC URLs are usable), `challenge(network,
 signerId)` returns a raw challenge, and `accountId(network, address)` is
 `stellarAccountId`. `stellarSignerId({ delegated })` and
 `stellarSignerId({ verifier, keyData })` build signer ids, and

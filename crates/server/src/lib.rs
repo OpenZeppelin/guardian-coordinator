@@ -8,14 +8,21 @@ use coordinator_core::auth::handlers::FamilyState;
 use coordinator_core::auth::store::AuthStore;
 use coordinator_core::family::family_router;
 use coordinator_core::health::{HealthConfig, HealthRegistry, ready_router};
+use coordinator_core::limits::{RateLimitConfig, RateLimits};
+use coordinator_core::operator::allowlist::Allowlist;
+use coordinator_core::operator::handlers::{
+    MAX_SESSION_TTL_SECS, OperatorConfig, OperatorState, router as operator_router,
+};
+use coordinator_core::operator::store::OperatorStore;
 use coordinator_core::proposals::store::{ProposalLimits, ProposalStore};
 use coordinator_core::secret::CredentialUrl;
 use coordinator_core::storage::{build_pool, run_migrations};
+use coordinator_core::sweep::{SweepConfig, spawn_auth_sweeper, spawn_proposal_sweeper};
 use coordinator_core::{BuildInfo, HttpConfig, StatusState, base_router, http};
 use coordinator_evm::config::EvmConfig;
 use coordinator_evm::family::EvmFamily;
 use coordinator_stellar::config::StellarConfig;
-use coordinator_stellar::family::StellarFamily;
+use coordinator_stellar::family::{EntryTtlCheck, StellarFamily};
 
 pub struct AppConfig {
     pub database_url: CredentialUrl,
@@ -26,6 +33,79 @@ pub struct AppConfig {
     pub evm: EvmConfig,
     pub health: HealthConfig,
     pub limits: ProposalLimits,
+    pub rate_limits: RateLimitConfig,
+    pub sweep: Option<SweepConfig>,
+    pub operator: Option<OperatorSettings>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OperatorSettings {
+    pub allowlist_path: std::path::PathBuf,
+    pub origins: Vec<String>,
+    pub session_ttl_secs: i64,
+}
+
+pub fn operator_settings_from_env() -> Result<Option<OperatorSettings>, String> {
+    let Ok(path) = std::env::var("GUARDIAN_OPERATOR_ALLOWLIST_PATH") else {
+        return Ok(None);
+    };
+    let origins = OperatorConfig::parse_origins(
+        &std::env::var("GUARDIAN_OPERATOR_ORIGINS").unwrap_or_default(),
+    )
+    .map_err(|e| format!("GUARDIAN_OPERATOR_ORIGINS: {e}"))?;
+    let session_ttl_secs = match std::env::var("GUARDIAN_OPERATOR_SESSION_TTL_SECS") {
+        Ok(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|v| (300..=MAX_SESSION_TTL_SECS).contains(v))
+            .ok_or("GUARDIAN_OPERATOR_SESSION_TTL_SECS must be between 300 and 28800")?,
+        Err(_) => MAX_SESSION_TTL_SECS,
+    };
+    Ok(Some(OperatorSettings {
+        allowlist_path: path.into(),
+        origins,
+        session_ttl_secs,
+    }))
+}
+
+fn env_u32(name: &str, default: u32) -> Result<u32, String> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(|| format!("{name} must be a positive integer")),
+        Err(_) => Ok(default),
+    }
+}
+
+fn env_flag(name: &str, default: bool) -> Result<bool, String> {
+    match std::env::var(name) {
+        Err(_) => Ok(default),
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(format!("{name} must be true or false")),
+        },
+    }
+}
+
+pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
+    let d = RateLimitConfig::default();
+    Ok(RateLimitConfig {
+        enabled: env_flag("GUARDIAN_RATE_LIMIT_ENABLED", d.enabled)?,
+        burst_per_sec: env_u32("GUARDIAN_RATE_BURST_PER_SEC", d.burst_per_sec)?,
+        per_min: env_u32("GUARDIAN_RATE_PER_MIN", d.per_min)?,
+        verify_per_min: env_u32("GUARDIAN_RATE_VERIFY_PER_MIN", d.verify_per_min)?,
+        register_per_min: env_u32("GUARDIAN_RATE_REGISTER_PER_MIN", d.register_per_min)?,
+        proposal_writes_per_min: env_u32(
+            "GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN",
+            d.proposal_writes_per_min,
+        )?,
+        max_replicas: env_u32("GUARDIAN_MAX_REPLICAS", d.max_replicas)?,
+    })
 }
 
 impl AppConfig {
@@ -53,7 +133,33 @@ impl AppConfig {
             http: HttpConfig::from_env()?,
             stellar,
             evm,
-            health: HealthConfig::default(),
+            health: match std::env::var("GUARDIAN_RPC_IDENTITY_RECHECK_SECS") {
+                Ok(raw) => {
+                    let secs: u64 = raw.parse().map_err(|_| {
+                        "GUARDIAN_RPC_IDENTITY_RECHECK_SECS must be a whole number of seconds"
+                            .to_string()
+                    })?;
+                    let defaults = HealthConfig::default();
+                    HealthConfig::new(
+                        defaults.probe_interval,
+                        defaults.max_observation_age,
+                        std::time::Duration::from_secs(secs),
+                    )
+                    .map_err(|e| format!("GUARDIAN_RPC_IDENTITY_RECHECK_SECS: {e}"))?
+                }
+                Err(_) => HealthConfig::default(),
+            },
+            rate_limits: rate_limits_from_env()?,
+            operator: operator_settings_from_env()?,
+            sweep: Some(match std::env::var("GUARDIAN_SWEEP_INTERVAL_SECS") {
+                Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(raw.parse().map_err(
+                    |_| {
+                        "GUARDIAN_SWEEP_INTERVAL_SECS must be a whole number of seconds".to_string()
+                    },
+                )?))
+                .map_err(|e| format!("GUARDIAN_SWEEP_INTERVAL_SECS: {e}"))?,
+                Err(_) => SweepConfig::default(),
+            }),
             limits: ProposalLimits {
                 max_active_per_account: match std::env::var(
                     "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT",
@@ -73,11 +179,26 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     let pool = build_pool(&config.database_url, config.pool_size)?;
     let ready = ready_router(pool.clone());
     let store = AuthStore::new(pool.clone());
+    let operator_store = OperatorStore::new(pool.clone());
     let proposals = ProposalStore::new(pool, config.limits);
+    let secure_cookies = config.session.secure_cookies;
+    let deployment_id = config.session.deployment_id.clone();
     let session = Arc::new(config.session);
     let stellar = Arc::new(StellarFamily::new(config.stellar)?);
     let evm = Arc::new(EvmFamily::new(config.evm)?);
+    for check in stellar.check_entry_ttl().await {
+        match check {
+            EntryTtlCheck::Fits { .. } => {}
+            EntryTtlCheck::TooLong { .. } => return Err(check.describe()),
+            EntryTtlCheck::NotRead { .. } => tracing::warn!("{}", check.describe()),
+        }
+    }
     let health = Arc::new(HealthRegistry::new(config.health));
+    if let Some(sweep) = config.sweep {
+        spawn_proposal_sweeper(config.database_url.clone(), sweep, stellar.clone());
+        spawn_proposal_sweeper(config.database_url.clone(), sweep, evm.clone());
+        spawn_auth_sweeper(config.database_url.clone(), sweep);
+    }
     health.spawn_prober(stellar.clone());
     health.spawn_prober(evm.clone());
 
@@ -103,6 +224,9 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     )
     .with_health(health);
 
+    let limits = Arc::new(RateLimits::new(config.rate_limits));
+    limits.warn_if_disabled();
+    let operator_limits = limits.clone();
     let routes = base_router(status)
         .merge(ready)
         .merge(family_router(FamilyState {
@@ -110,14 +234,35 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
             store: store.clone(),
             proposals: proposals.clone(),
             config: session.clone(),
+            limits: limits.clone(),
         }))
         .merge(family_router(FamilyState {
             network: evm,
             store,
             proposals,
             config: session,
+            limits,
         }));
-    Ok(http::finish(routes, &config.http))
+    let operator = match &config.operator {
+        Some(settings) => {
+            Allowlist::load(&settings.allowlist_path)
+                .await
+                .map_err(|e| format!("GUARDIAN_OPERATOR_ALLOWLIST_PATH: {e}"))?;
+            Some(operator_router(OperatorState {
+                store: operator_store,
+                config: Arc::new(OperatorConfig {
+                    allowlist_path: settings.allowlist_path.clone(),
+                    origins: settings.origins.clone(),
+                    session_ttl: chrono::Duration::seconds(settings.session_ttl_secs),
+                    secure_cookies,
+                    deployment_id: deployment_id.clone(),
+                }),
+                limits: operator_limits,
+            }))
+        }
+        None => None,
+    };
+    Ok(http::finish_with(routes, operator, &config.http))
 }
 
 pub fn openapi_documents() -> Vec<(&'static str, String)> {
@@ -131,5 +276,107 @@ pub fn openapi_documents() -> Vec<(&'static str, String)> {
             "openapi-evm.json",
             coordinator_core::openapi::family_openapi_json::<EvmFamily>(version) + "\n",
         ),
+        (
+            "openapi-operator.json",
+            coordinator_core::openapi::operator_openapi_json(version) + "\n",
+        ),
     ]
+}
+
+pub const SILENCED_LOG_TARGETS: [&str; 5] = ["hyper", "hyper_util", "reqwest", "h2", "rustls"];
+
+pub fn is_silenced(target: &str) -> bool {
+    SILENCED_LOG_TARGETS.iter().any(|silenced| {
+        target == *silenced
+            || target
+                .strip_prefix(silenced)
+                .is_some_and(|rest| rest.starts_with("::"))
+    })
+}
+
+pub fn log_layer<S, W>(
+    configured: Option<&str>,
+    writer: W,
+) -> impl tracing_subscriber::Layer<S> + Send + Sync
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::filter::{FilterExt, filter_fn};
+    let configured = configured
+        .and_then(|raw| tracing_subscriber::EnvFilter::try_new(raw).ok())
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"));
+    let never_http_clients = filter_fn(|metadata| !is_silenced(metadata.target()));
+    tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_filter(configured.and(never_http_clients))
+}
+
+pub fn init_logging(configured: Option<&str>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    tracing_subscriber::registry()
+        .with(log_layer(configured, std::io::stdout))
+        .init();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn silenced_targets_match_whole_path_segments_only() {
+        assert!(is_silenced("hyper"));
+        assert!(is_silenced("hyper::client"));
+        assert!(is_silenced("hyper_util::client::legacy"));
+        assert!(!is_silenced("hyperloop"));
+        assert!(!is_silenced("coordinator_server"));
+    }
+
+    #[test]
+    fn http_client_logs_stay_off_even_at_trace() {
+        use tracing_subscriber::layer::SubscriberExt;
+        for configured in [
+            Some("trace"),
+            Some("hyper_util=trace,info"),
+            Some("reqwest::connect=trace,hyper_util::client::legacy=trace,h2::codec=trace,info"),
+            Some("rustls::client=trace,hyper::proto=trace,info"),
+            None,
+        ] {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber =
+                tracing_subscriber::registry().with(log_layer(configured, move || writer.clone()));
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::error!(target: "hyper", "http://secret-host:1/");
+                tracing::error!(target: "hyper::proto::h1", "http://secret-host:1/");
+                tracing::error!(target: "hyper_util::client::legacy::pool", "http://secret-host:1/");
+                tracing::error!(target: "reqwest::connect", "http://secret-host:2/");
+                tracing::error!(target: "h2::codec", "http://secret-host:3/");
+                tracing::error!(target: "rustls::client", "http://secret-host:4/");
+                tracing::info!(target: "coordinator_server", "kept line");
+            });
+            let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+            assert!(!text.contains("secret-host"), "{configured:?}: {text}");
+            assert!(text.contains("kept line"), "{configured:?}: {text}");
+        }
+    }
 }

@@ -1,9 +1,11 @@
 use std::future::Future;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
 
+use crate::endpoints::ProbeReport;
 use crate::error::{CommonError, WireError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +16,18 @@ pub struct Challenge {
     pub nonce: [u8; 32],
     pub issued_at: i64,
     pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpiredBefore {
+    LedgerAtOrBelow(i64),
+    UnixMsAtOrBelow(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepCutoff {
+    pub network_identity: String,
+    pub expired: ExpiredBefore,
 }
 
 pub trait Network: Send + Sync + 'static {
@@ -59,5 +73,17 @@ pub trait Network: Send + Sync + 'static {
 
     fn networks(&self) -> Vec<String>;
 
-    fn probe(&self, network: &str) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn rpc_url_count(&self, network: &str) -> u32;
+
+    fn expiry_cutoff(
+        &self,
+        network: &str,
+    ) -> impl Future<Output = Result<SweepCutoff, Self::Error>> + Send;
+
+    fn probe(
+        &self,
+        network: &str,
+        budget: Duration,
+        recheck: Duration,
+    ) -> impl Future<Output = ProbeReport> + Send;
 }

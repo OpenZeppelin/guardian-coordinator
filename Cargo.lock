@@ -223,11 +223,13 @@ name = "coordinator-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "coordinator-network-api",
  "diesel",
  "diesel-async",
  "diesel_migrations",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.2.17",
  "hex",
@@ -239,6 +241,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "url",
  "utoipa",
 ]
 
@@ -246,7 +249,9 @@ dependencies = [
 name = "coordinator-evm"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "coordinator-network-api",
+ "futures-util",
  "hex",
  "http",
  "k256",
@@ -256,6 +261,7 @@ dependencies = [
  "sha3",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 
@@ -305,9 +311,11 @@ dependencies = [
 name = "coordinator-stellar"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "coordinator-network-api",
  "ed25519-dalek",
+ "futures-util",
  "hex",
  "http",
  "p256",
@@ -319,6 +327,7 @@ dependencies = [
  "stellar-xdr",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 

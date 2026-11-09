@@ -6,6 +6,10 @@ use crate::auth::handlers::{FamilyState, client_key_layer};
 pub fn family_router<N: Proposals>(state: FamilyState<N>) -> Router {
     crate::auth::handlers::routes::<N>()
         .merge(crate::proposals::handlers::routes::<N>())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.limits.clone(),
+            crate::limits::address_limit_layer,
+        ))
         .layer(axum::middleware::from_fn(client_key_layer))
         .with_state(state)
 }

@@ -4,6 +4,8 @@ import { isContractAddress, isSignerId } from './ids.js';
 import type {
   ExecutableStellarProposal,
   ExecutableStellarSignature,
+  GuardianNetworkHealth,
+  GuardianNetworkHealthStatus,
   GuardianStatus,
   GuardianStellarDomainStatus,
   StellarAccountRegistration,
@@ -33,8 +35,32 @@ const isHexList = (v: unknown): v is string[] => isArray(v) && v.every(isHex32);
 const isContractStrkey = (v: unknown): v is string => isString(v) && isContractAddress(v);
 const isNonEmpty = (v: unknown): v is string => isString(v) && v.length > 0;
 
-function parseStellarDomain(block: unknown): GuardianStellarDomainStatus {
+const HEALTH = new Set(['healthy', 'degraded', 'unavailable', 'unknown']);
+const isNullableString = (v: unknown): v is string | null => v === null || isString(v);
+const isNullableInt = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isSafeInteger(v));
+
+function optional<T>(body: unknown, key: string, check: (v: unknown) => v is T): T | null {
+  const value = isObject(body) ? body[key] : undefined;
+  if (value === undefined || value === null) return null;
+  return field(body, key, check);
+}
+
+function parseHealth(value: unknown): GuardianNetworkHealth {
   return {
+    network: field(value, 'network', isNetwork),
+    status: field(value, 'status', (v): v is GuardianNetworkHealthStatus => isString(v) && HEALTH.has(v)),
+    observedAt: field(value, 'observed_at', isNullableString),
+    lastSuccessAt: field(value, 'last_success_at', isNullableString),
+    observationAgeMs: field(value, 'observation_age_ms', isNullableInt),
+    rpcUrlsUsable: optional(value, 'rpc_urls_usable', isSafeUint),
+    rpcUrlsTotal: optional(value, 'rpc_urls_total', isSafeUint),
+  };
+}
+
+function parseStellarDomain(block: unknown): GuardianStellarDomainStatus {
+  const health = isObject(block) ? block.health : undefined;
+  return {
+    ...(health === undefined ? {} : { health: field(block, 'health', isArray).map(parseHealth) }),
     deploymentId: field(block, 'deployment_id', isNonEmpty),
     sessionTtlSeconds: field(block, 'session_ttl_seconds', isSafeUint),
     networks: field(block, 'networks', isArray).map((n) => {

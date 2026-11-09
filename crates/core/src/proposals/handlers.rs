@@ -1,8 +1,9 @@
+use crate::auth::handlers::ClientKey;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use chrono::Utc;
 use coordinator_network_api::access::{
     acting_signer, require_member, require_proposer, require_session_member,
@@ -180,12 +181,16 @@ fn typed<T: Serialize>(value: T) -> Response {
 
 async fn register<N: Proposals>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiJson(body): ApiJson<N::RegisterRequest>,
 ) -> Result<Response, ApiError> {
     let (account, signer_raw) = state.network.register_target(&body)?;
     let acting = state.network.parse_acting_signer(&signer_raw)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
+    state
+        .limits
+        .check_register(&client, auth.session.session_id, &account.account_id)?;
     let actor = auth.actor(&acting)?;
     let guard = auth.guard::<N>(&actor);
     let registration = state.network.register(&account, &actor, body).await?;
@@ -211,6 +216,7 @@ async fn create<N: Proposals>(
     let (account, signer_raw) = state.network.create_target(&body)?;
     let acting = state.network.parse_acting_signer(&signer_raw)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
+    state.limits.check_proposal_write(auth.session.session_id)?;
     let actor = auth.actor(&acting)?;
     let guard = auth.guard::<N>(&actor);
     let settings = require_registered(&state, &account).await?;
@@ -341,6 +347,7 @@ async fn approve<N: Proposals>(
     let account = state.network.parse_account_id(&body.account_id)?;
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
+    state.limits.check_proposal_write(auth.session.session_id)?;
     let actor = auth.actor(&acting)?;
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;

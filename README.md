@@ -41,7 +41,44 @@ Running the server needs `GUARDIAN_DATABASE_URL` and `GUARDIAN_DEPLOYMENT_ID`;
 Stellar networks and EVM chains, and
 `GUARDIAN_INSECURE_COOKIES=true` drops `Secure` for local HTTP.
 `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` limits active proposals per account
-(no limit when unset).
+(no limit when unset). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, at
+most 3600) sets how often each RPC URL's network identity is checked again; a
+URL that serves another network is not used until it serves the configured one.
+The server refuses to start when a Stellar network's maximum proposal lifetime
+exceeds the network's `maxEntryTTL`. Events of the HTTP client libraries (`hyper`,
+`hyper_util`, `reqwest`, `h2`, `rustls`) are always dropped, whatever `RUST_LOG`
+says, because they can name RPC hosts.
+
+Rate limits, per instance, divided by `GUARDIAN_MAX_REPLICAS` (default 1):
+`GUARDIAN_RATE_BURST_PER_SEC` (default 200, per client address and route),
+`GUARDIAN_RATE_PER_MIN` (5,000, per client address),
+`GUARDIAN_RATE_VERIFY_PER_MIN` (10, per address, network and signer),
+`GUARDIAN_RATE_REGISTER_PER_MIN` (10, per session and per account and address)
+and `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` (60 creates and approvals per
+session); `GUARDIAN_RATE_LIMIT_ENABLED=false` turns them off. The client address
+is the rightmost `X-Forwarded-For` entry, then `X-Real-IP`, then the connection
+address, so the server must be reachable only through a load balancer that sets
+these headers. A CDN in front of the load balancer makes its own address the
+rightmost entry; then every user shares the CDN's few addresses, so configure the
+CDN to forward the client address. List, get, executable and cancel have only the
+per-address limits. `GUARDIAN_SWEEP_INTERVAL_SECS` (default 3600, at least 60)
+sets how often expired proposals, challenges and sessions are deleted.
+
+Operators (pause and account listing, RFC 0003 section 7) are enabled by
+`GUARDIAN_OPERATOR_ALLOWLIST_PATH`, a JSON file
+`{"operators": [{"public_key": "<Ed25519 hex>", "label": "alice", "permissions": ["dashboard:read", "accounts:pause"]}]}`.
+The file is read on every operator call, so removing a key ends its sessions on
+its next call; a file that cannot be read refuses every operator call. Replace
+it by atomic rename. `GUARDIAN_OPERATOR_SESSION_TTL_SECS` (300 to 28800, default
+28800) sets the session lifetime. Operator routes send no CORS headers and refuse
+any request whose `Origin` is not listed in `GUARDIAN_OPERATOR_ORIGINS` (comma
+separated, empty by default). Browsers send `Origin` even on same-origin POSTs,
+so a web operator console must have its origin listed, even when it is served
+from the coordinator's own host; command-line tools send no `Origin`.
+The pause reason is returned to signers in `GUARDIAN_ACCOUNT_PAUSED`, so it must
+not contain incident details. Pauses, unpauses, logins, logouts, permission
+denials and revocations are recorded in the `operator_actions` table; pruning it
+is an operator database task. The API is in `docs/openapi/openapi-operator.json`.
 
 ## Layout
 

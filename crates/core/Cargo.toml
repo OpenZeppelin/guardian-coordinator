@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed25519-dalek.workspace = true
+base64.workspace = true
 axum.workspace = true
 chrono.workspace = true
 coordinator-network-api.workspace = true
@@ -15,6 +17,7 @@ diesel-async.workspace = true
 diesel_migrations.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+url.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

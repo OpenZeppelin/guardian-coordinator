@@ -112,3 +112,40 @@ BEGIN
     END IF;
     RAISE NOTICE 'ok: a session token rotates once; the replaced token no longer matches';
 END $$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'sessions_revoked') THEN
+        RAISE EXCEPTION 'the sessions_revoked index is missing';
+    END IF;
+END $$;
+
+
+DO $$
+BEGIN
+    INSERT INTO operator_sessions (token_hash, public_key, issued_at, expires_at)
+    VALUES (decode(repeat('ab', 32), 'hex'), 'k', now(), now() + interval '1 hour');
+    BEGIN
+        INSERT INTO operator_sessions (token_hash, public_key, issued_at, expires_at)
+        VALUES (decode(repeat('ab', 32), 'hex'), 'k', now(), now() + interval '1 hour');
+        RAISE EXCEPTION 'duplicate operator token accepted';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO operator_challenges (nonce, public_key, client_key, issued_at, expires_at)
+        VALUES (decode(repeat('01', 32), 'hex'), 'NOT-HEX', 'c', now(), now() + interval '5 minutes');
+        RAISE EXCEPTION 'malformed operator key accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO operator_actions (at, public_key, action, reason, changed)
+        VALUES (now(), 'k', 'pause', repeat('x', 513), true);
+        RAISE EXCEPTION 'over-long reason accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_name = 'accounts' AND column_name = 'paused_by') THEN
+        RAISE EXCEPTION 'accounts.paused_by is missing';
+    END IF;
+    RAISE NOTICE 'ok: operator tables enforce token uniqueness, key form and reason length';
+END $$;

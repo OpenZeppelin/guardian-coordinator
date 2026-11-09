@@ -1,9 +1,8 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use coordinator_network_api::CommonError;
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_network_api::{CommonError, EndpointIdentity, ProbeReport, Transition, Usable};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use crate::error::EvmError;
 
@@ -25,7 +24,7 @@ impl BlockTag {
 #[derive(Debug)]
 pub struct EvmRpc {
     chain_id: u64,
-    urls: Vec<(CredentialUrl, Mutex<Option<bool>>)>,
+    urls: Vec<(CredentialUrl, EndpointIdentity)>,
     client: reqwest::Client,
 }
 
@@ -36,7 +35,10 @@ impl EvmRpc {
     pub fn new(chain_id: u64, urls: Vec<CredentialUrl>, timeout: Duration) -> Result<Self, String> {
         Ok(Self {
             chain_id,
-            urls: urls.into_iter().map(|u| (u, Mutex::new(None))).collect(),
+            urls: urls
+                .into_iter()
+                .map(|u| (u, EndpointIdentity::default()))
+                .collect(),
             client: reqwest::Client::builder()
                 .timeout(timeout)
                 .build()
@@ -67,23 +69,68 @@ impl EvmRpc {
         payload.get_mut("result").map(Value::take).ok_or(Failed)
     }
 
-    async fn identity_ok(&self, url: &CredentialUrl, state: &Mutex<Option<bool>>) -> bool {
-        let mut state = state.lock().await;
-        if let Some(ok) = *state {
-            return ok;
-        }
+    async fn check_identity(&self, url: &CredentialUrl, identity: &EndpointIdentity) -> bool {
+        let started = Instant::now();
         let Ok(result) = self.post(url, "eth_chainId", json!([])).await else {
             return false;
         };
-        let ok = result.as_str() == Some(format!("0x{:x}", self.chain_id).as_str());
-        if !ok {
-            tracing::error!(
+        let served = result.as_str();
+        let ok = served == Some(format!("0x{:x}", self.chain_id).as_str());
+        match identity.record(ok, started) {
+            Transition::BecameMismatch => tracing::error!(
                 chain_id = self.chain_id,
-                "RPC endpoint serves another chain"
-            );
+                served_chain_id = served.unwrap_or("<none>"),
+                "RPC endpoint serves another chain; it is not used until it serves the configured one"
+            ),
+            Transition::Recovered => tracing::info!(
+                chain_id = self.chain_id,
+                "RPC endpoint serves the configured chain again"
+            ),
+            Transition::Unchanged => {}
         }
-        *state = Some(ok);
         ok
+    }
+
+    async fn identity_ok(&self, url: &CredentialUrl, identity: &EndpointIdentity) -> bool {
+        match identity.usable_now() {
+            Usable::Yes => true,
+            Usable::No => false,
+            Usable::CheckFirst => self.check_identity(url, identity).await,
+        }
+    }
+
+    pub fn url_count(&self) -> u32 {
+        u32::try_from(self.urls.len()).unwrap_or(u32::MAX)
+    }
+
+    pub async fn probe_urls(&self, budget: Duration, recheck: Duration) -> ProbeReport {
+        let rounds = self.urls.iter().map(|(url, identity)| async move {
+            let round = async {
+                if identity.due(Instant::now(), recheck) {
+                    self.check_identity(url, identity).await;
+                }
+                if identity.usable_now() != Usable::Yes {
+                    return false;
+                }
+                self.post(url, "eth_blockNumber", json!([]))
+                    .await
+                    .is_ok_and(|r| {
+                        r.as_str()
+                            .and_then(|s| s.strip_prefix("0x"))
+                            .is_some_and(|s| u64::from_str_radix(s, 16).is_ok())
+                    })
+            };
+            tokio::time::timeout(budget, round).await.unwrap_or(false)
+        });
+        let usable = futures_util::future::join_all(rounds)
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+        ProbeReport {
+            usable: u32::try_from(usable).unwrap_or(u32::MAX),
+            total: self.url_count(),
+        }
     }
 
     pub async fn block_number(&self) -> Result<u64, EvmError> {

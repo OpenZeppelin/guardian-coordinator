@@ -1,0 +1,274 @@
+mod window;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::extract::{MatchedPath, Request, State};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use coordinator_network_api::CommonError;
+
+pub use window::WindowLimiter;
+
+use crate::auth::handlers::ClientKey;
+use crate::error::ApiError;
+
+pub const SHARED_KEY: &str = "unknown";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitConfig {
+    pub enabled: bool,
+    pub burst_per_sec: u32,
+    pub per_min: u32,
+    pub verify_per_min: u32,
+    pub register_per_min: u32,
+    pub proposal_writes_per_min: u32,
+    pub max_replicas: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            burst_per_sec: 200,
+            per_min: 5_000,
+            verify_per_min: 10,
+            register_per_min: 10,
+            proposal_writes_per_min: 60,
+            max_replicas: 1,
+        }
+    }
+}
+
+impl RateLimitConfig {
+    pub fn share(&self, limit: u32) -> u32 {
+        (limit / self.max_replicas.max(1)).max(1)
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RateLimits {
+    enabled: bool,
+    burst: WindowLimiter,
+    sustained: WindowLimiter,
+    verify: WindowLimiter,
+    register_session: WindowLimiter,
+    register_account: WindowLimiter,
+    proposal_writes: WindowLimiter,
+    shared_key_logged: std::sync::Mutex<Option<Instant>>,
+    warned_disabled: AtomicBool,
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+
+impl RateLimits {
+    pub fn new(config: RateLimitConfig) -> Self {
+        Self {
+            enabled: config.enabled,
+            burst: WindowLimiter::new(config.share(config.burst_per_sec), SECOND),
+            sustained: WindowLimiter::new(config.share(config.per_min), MINUTE),
+            verify: WindowLimiter::new(config.share(config.verify_per_min), MINUTE),
+            register_session: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
+            register_account: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
+            proposal_writes: WindowLimiter::new(
+                config.share(config.proposal_writes_per_min),
+                MINUTE,
+            ),
+            shared_key_logged: std::sync::Mutex::new(None),
+            warned_disabled: AtomicBool::new(false),
+        }
+    }
+
+    fn apply(&self, limiter: &WindowLimiter, key: &str) -> Result<(), CommonError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        limiter
+            .check(key)
+            .map_err(|retry_after_secs| CommonError::RateLimitExceeded { retry_after_secs })
+    }
+
+    pub fn warn_if_disabled(&self) {
+        if !self.enabled && !self.warned_disabled.swap(true, Ordering::SeqCst) {
+            tracing::warn!("rate limiting is disabled (GUARDIAN_RATE_LIMIT_ENABLED)");
+        }
+    }
+
+    fn note_shared_key(&self) {
+        let mut last = self.shared_key_logged.lock().expect("shared key log lock");
+        let now = Instant::now();
+        if last.is_none_or(|at| now.saturating_duration_since(at) >= MINUTE) {
+            *last = Some(now);
+            tracing::warn!("a request had no client address; it is limited under one shared key");
+        }
+    }
+
+    pub fn check_address(&self, client: &ClientKey, route: &str) -> Result<(), CommonError> {
+        if client.0 == SHARED_KEY {
+            self.note_shared_key();
+        }
+        self.apply(&self.burst, &format!("{}|{route}", client.0))?;
+        self.apply(&self.sustained, &client.0)
+    }
+
+    pub fn check_verify(
+        &self,
+        client: &ClientKey,
+        family: &str,
+        network: &str,
+        signer_id: &str,
+    ) -> Result<(), CommonError> {
+        self.apply(
+            &self.verify,
+            &format!("{}|{family}|{network}|{signer_id}", client.0),
+        )
+    }
+
+    pub fn check_register(
+        &self,
+        client: &ClientKey,
+        session_id: i64,
+        account_id: &str,
+    ) -> Result<(), CommonError> {
+        self.apply(&self.register_session, &session_id.to_string())?;
+        self.apply(
+            &self.register_account,
+            &format!("{}|{account_id}", client.0),
+        )
+    }
+
+    pub fn check_proposal_write(&self, session_id: i64) -> Result<(), CommonError> {
+        self.apply(&self.proposal_writes, &session_id.to_string())
+    }
+}
+
+pub async fn address_limit_layer(
+    State(limits): State<std::sync::Arc<RateLimits>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_default();
+    let client = request
+        .extensions()
+        .get::<ClientKey>()
+        .cloned()
+        .unwrap_or_else(|| ClientKey(SHARED_KEY.into()));
+    match limits.check_address(&client, &route) {
+        Ok(()) => next.run(request).await,
+        Err(error) => ApiError::from(error).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &str) -> ClientKey {
+        ClientKey(k.into())
+    }
+
+    #[test]
+    fn replicas_share_a_limit_but_never_below_one() {
+        let config = RateLimitConfig {
+            max_replicas: 4,
+            ..RateLimitConfig::default()
+        };
+        assert_eq!(config.share(5_000), 1_250);
+        assert_eq!(config.share(3), 1);
+    }
+
+    #[test]
+    fn verify_is_keyed_by_address_and_signer_never_signer_alone() {
+        let limits = RateLimits::new(RateLimitConfig {
+            verify_per_min: 2,
+            ..RateLimitConfig::default()
+        });
+        for _ in 0..2 {
+            limits.check_verify(&key("a"), "stellar", "n", "s").unwrap();
+        }
+        let refused = limits
+            .check_verify(&key("a"), "stellar", "n", "s")
+            .unwrap_err();
+        assert!(
+            matches!(refused, CommonError::RateLimitExceeded { retry_after_secs } if retry_after_secs > 0)
+        );
+        limits.check_verify(&key("b"), "stellar", "n", "s").unwrap();
+        limits
+            .check_verify(&key("a"), "stellar", "n", "other")
+            .unwrap();
+        limits.check_verify(&key("a"), "evm", "n", "s").unwrap();
+    }
+
+    #[test]
+    fn register_is_keyed_by_session_and_by_account_with_address() {
+        let limits = RateLimits::new(RateLimitConfig {
+            register_per_min: 1,
+            ..RateLimitConfig::default()
+        });
+        limits.check_register(&key("a"), 1, "acc").unwrap();
+        assert!(
+            limits.check_register(&key("a"), 1, "other").is_err(),
+            "same session"
+        );
+        assert!(
+            limits.check_register(&key("a"), 2, "acc").is_err(),
+            "same account and address"
+        );
+        limits.check_register(&key("b"), 3, "acc").unwrap();
+    }
+
+    #[test]
+    fn proposal_writes_are_keyed_by_session() {
+        let limits = RateLimits::new(RateLimitConfig {
+            proposal_writes_per_min: 1,
+            ..RateLimitConfig::default()
+        });
+        limits.check_proposal_write(7).unwrap();
+        assert!(limits.check_proposal_write(7).is_err());
+        limits.check_proposal_write(8).unwrap();
+    }
+
+    #[test]
+    fn address_limits_burst_per_route_and_sustained_per_address() {
+        let limits = RateLimits::new(RateLimitConfig {
+            burst_per_sec: 1,
+            per_min: 3,
+            ..RateLimitConfig::default()
+        });
+        limits.check_address(&key("a"), "/x").unwrap();
+        assert!(
+            limits.check_address(&key("a"), "/x").is_err(),
+            "burst per route"
+        );
+        limits.check_address(&key("a"), "/y").unwrap();
+        limits.check_address(&key("a"), "/z").unwrap();
+        assert!(
+            limits.check_address(&key("a"), "/w").is_err(),
+            "sustained per address"
+        );
+        limits.check_address(&key("b"), "/x").unwrap();
+    }
+
+    #[test]
+    fn disabled_limits_allow_everything() {
+        let limits = RateLimits::new(RateLimitConfig {
+            burst_per_sec: 1,
+            ..RateLimitConfig::disabled()
+        });
+        for _ in 0..10 {
+            limits.check_address(&key("a"), "/x").unwrap();
+        }
+    }
+}

@@ -35,14 +35,25 @@ fn every_operation_documents_its_error_statuses_and_typed_bodies() {
                 );
             }
         }
-        assert_eq!(operations, 10, "{name}");
         let schemas = doc["components"]["schemas"].as_object().unwrap();
-        for required in [
-            "ErrorBody",
-            "ProposalList",
-            "RegisterResponse",
-            "VerifyResponse",
-        ] {
+        let (count, required): (usize, &[&str]) = if name == "openapi-operator.json" {
+            (
+                8,
+                &["ErrorBody", "OperatorView", "AccountList", "PauseResponse"],
+            )
+        } else {
+            (
+                10,
+                &[
+                    "ErrorBody",
+                    "ProposalList",
+                    "RegisterResponse",
+                    "VerifyResponse",
+                ],
+            )
+        };
+        assert_eq!(operations, count, "{name}");
+        for &required in required {
             assert!(schemas.contains_key(required), "{name} lacks {required}");
         }
     }

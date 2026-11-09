@@ -10,6 +10,7 @@ diesel::table! {
         updated_at -> Timestamptz,
         paused_at -> Nullable<Timestamptz>,
         paused_reason -> Nullable<Text>,
+        paused_by -> Nullable<Text>,
     }
 }
 
@@ -82,6 +83,41 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    operator_challenges (nonce) {
+        nonce -> Bytea,
+        public_key -> Text,
+        client_key -> Text,
+        issued_at -> Timestamptz,
+        expires_at -> Timestamptz,
+        consumed_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    operator_sessions (session_id) {
+        session_id -> Int8,
+        token_hash -> Bytea,
+        public_key -> Text,
+        issued_at -> Timestamptz,
+        expires_at -> Timestamptz,
+        revoked_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    operator_actions (action_id) {
+        action_id -> Int8,
+        at -> Timestamptz,
+        public_key -> Text,
+        action -> Text,
+        account_id -> Nullable<Text>,
+        reason -> Nullable<Text>,
+        changed -> Bool,
+        detail -> Jsonb,
+    }
+}
+
 diesel::joinable!(proposals -> accounts (account_id));
 diesel::joinable!(proposal_signatures -> proposals (instance_id));
 diesel::joinable!(session_signers -> sessions (session_id));
@@ -93,4 +129,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     sessions,
     session_signers,
     challenges,
+    operator_challenges,
+    operator_sessions,
+    operator_actions,
 );

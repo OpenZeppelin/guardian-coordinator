@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use coordinator_network_api::CommonError;
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_network_api::{CommonError, EndpointIdentity, ProbeReport, Transition, Usable};
 use serde_json::{Value, json};
 use stellar_xdr::{
     HostFunction, InvokeContractArgs, InvokeHostFunctionOp, LedgerEntryData, LedgerKey, Limits,
@@ -10,7 +10,6 @@ use stellar_xdr::{
     Transaction, TransactionEnvelope, TransactionExt, TransactionV1Envelope, Uint256, VecM,
     WriteXdr,
 };
-use tokio::sync::Mutex;
 
 use crate::encoding::{decode_canonical_base64, decode_xdr, encode_base64};
 use crate::error::StellarError;
@@ -28,17 +27,10 @@ pub struct RpcConfig {
     pub timeout: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Identity {
-    Unchecked,
-    Matches,
-    Mismatch,
-}
-
 #[derive(Debug)]
 struct Endpoint {
     url: CredentialUrl,
-    identity: Mutex<Identity>,
+    identity: EndpointIdentity,
 }
 
 #[derive(Debug)]
@@ -88,7 +80,7 @@ impl SorobanRpc {
                 .into_iter()
                 .map(|url| Endpoint {
                     url,
-                    identity: Mutex::new(Identity::Unchecked),
+                    identity: EndpointIdentity::default(),
                 })
                 .collect(),
             client,
@@ -120,24 +112,62 @@ impl SorobanRpc {
         payload.get_mut("result").map(Value::take).ok_or(Failed)
     }
 
-    async fn ensure_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
-        let mut identity = endpoint.identity.lock().await;
-        match *identity {
-            Identity::Matches => return Ok(()),
-            Identity::Mismatch => return Err(Failed),
-            Identity::Unchecked => {}
-        }
+    async fn check_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
+        let started = Instant::now();
         let result = self.post(endpoint, "getNetwork", json!({})).await?;
-        if result["passphrase"]
-            .as_str()
-            .is_some_and(|served| passphrase_matches(&self.passphrase, served))
-        {
-            *identity = Identity::Matches;
-            Ok(())
-        } else {
-            tracing::error!(network = %self.network, "RPC endpoint serves another network passphrase");
-            *identity = Identity::Mismatch;
-            Err(Failed)
+        let served = result["passphrase"].as_str();
+        let matches = served.is_some_and(|served| passphrase_matches(&self.passphrase, served));
+        match endpoint.identity.record(matches, started) {
+            Transition::BecameMismatch => tracing::error!(
+                network = %self.network,
+                served_passphrase = served.unwrap_or("<none>"),
+                "RPC endpoint serves another network passphrase; it is not used until it serves the configured one"
+            ),
+            Transition::Recovered => tracing::info!(
+                network = %self.network,
+                "RPC endpoint serves the configured network passphrase again"
+            ),
+            Transition::Unchanged => {}
+        }
+        if matches { Ok(()) } else { Err(Failed) }
+    }
+
+    async fn ensure_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
+        match endpoint.identity.usable_now() {
+            Usable::Yes => Ok(()),
+            Usable::No => Err(Failed),
+            Usable::CheckFirst => self.check_identity(endpoint).await,
+        }
+    }
+
+    pub fn url_count(&self) -> u32 {
+        u32::try_from(self.endpoints.len()).unwrap_or(u32::MAX)
+    }
+
+    pub async fn probe_urls(&self, budget: Duration, recheck: Duration) -> ProbeReport {
+        let rounds = self.endpoints.iter().map(|endpoint| async move {
+            let round = async {
+                if endpoint.identity.due(Instant::now(), recheck) {
+                    let _ = self.check_identity(endpoint).await;
+                }
+                if endpoint.identity.usable_now() != Usable::Yes {
+                    return false;
+                }
+                match self.post(endpoint, "getLatestLedger", json!({})).await {
+                    Ok(result) => ledger_number(&result["sequence"]).is_ok(),
+                    Err(Failed) => false,
+                }
+            };
+            tokio::time::timeout(budget, round).await.unwrap_or(false)
+        });
+        let usable = futures_util::future::join_all(rounds)
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+        ProbeReport {
+            usable: u32::try_from(usable).unwrap_or(u32::MAX),
+            total: self.url_count(),
         }
     }
 

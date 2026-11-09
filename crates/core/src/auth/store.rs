@@ -80,7 +80,7 @@ impl From<diesel::result::Error> for TxError {
     }
 }
 
-const CHALLENGE_ISSUE_LOCK_KEY: i64 = 0x4743_4348_414c_4c47;
+pub(crate) const CHALLENGE_ISSUE_LOCK_KEY: i64 = 0x4743_4348_414c_4c47;
 
 #[derive(Clone)]
 pub struct AuthStore {

@@ -17,6 +17,7 @@ stale). Each item names whether it needs agreement before production.
 | `409 pending_proposals_limit` on create when the operator sets `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`; returning an existing proposal does not count against it | Stellar PROP-17, RFC 0003 4.4 | no |
 | A create, approve, cancel or registration whose session is revoked, rotated or loses the acting signer while the request runs gets `401 authentication_failed` | RFC 0003 4.3 | no |
 | Every rejected request body is `400 invalid_input`, including a missing or wrong `Content-Type` (the framework's 415); an oversized body is `413 request_too_large` with `meta.limit_bytes`; a wrong method is `405 invalid_input` | Stellar ERR-1 | no |
+| Each family's status `health` entries add `rpc_urls_usable` (null when the observation is stale) and `rpc_urls_total`, and `status` can be `degraded` (some RPC URLs usable, some not) besides `healthy`, `unavailable` and `unknown` | RFC 0003 4.2, feature 004 | no |
 | `GET /status` has no `environment` or `sessions.max_ttl_seconds`; it has `domains.stellar` and `domains.evm`, each with `deployment_id`, `session_ttl_seconds`, `networks[{name, ...}]` and `health` | RFC 0003 4.2; breaking for Guardian clients | yes |
 | Proposals and bundles of every family share a skeleton: `proposal_id`, `account_id`, `network`, `account_address`, `payload`, `proposer`, `signatures[{signer_id, kind, value, signed_at}]`, `created_at`; family fields come on top. `value` keeps the family's encoding: base64 for Stellar (its spec), `0x` hex for EVM | alignment after the EVM port | no |
 | `409 session_signer_limit` when a verify would exceed the signers a session may hold; Stellar keeps the spec's `stellar_session_signer_limit` until the spec adopts the common code | common code | yes, Q16 |
@@ -35,7 +36,8 @@ stale). Each item names whether it needs agreement before production.
 | At create, the delegated classic account and nonce are read in a separate call after the signature check, not batched into the verifier-instance call that Table 6-2 and CHAIN-11 (SHOULD) suggest; this keeps the error order of PROP-19 exact at the cost of one call | design choice (feature 002, research R4) | yes, recorded deviation |
 | Each Stellar network's config accepts an optional `webauthn_sig_data_max_bytes` (default 4096), the LIM-3 limit on a decoded WebAuthn value | LIM-3 | no |
 | No pagination yet; the list response is `{proposals: [...]}` as in PROP-22 | Q3 open | yes, Q3 |
-| No per-endpoint rate limits (LIM-17) yet | Gate 0 scope | no (temporary) |
+| Every family route except `/status` and `/ready` is rate limited per client address (`429 rate_limit_exceeded` with `meta.retry_after_secs` and `Retry-After`); verify, register and proposal writes have the narrower LIM-17 limits; the register limit per account is keyed by (account, client address), not the account alone, so another client cannot use up a victim account's registrations | LIM-17, SEC-15 | no |
+| Expired proposals are deleted by an hourly background sweep even when nobody loads them; expired challenges and expired or revoked sessions too | LIFE-6 | no |
 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (LIFE-13 says delete) | RFC 0003 6.3 | yes, Q15 |
 
 ## Stellar TypeScript client, against CLIENT-1 to CLIENT-14
@@ -49,6 +51,16 @@ stale). Each item names whether it needs agreement before production.
 | On `session_changed` the client throws; the app logs out and logs in again. The EVM client still does this itself | CLIENT-10, RFC 0003 4.3 | no |
 | Changes to the EVM client from moving onto the shared core: redirects are refused; a failure while reading a response body throws `CoordinatorClientError` (`timeout` or `network_error`) instead of the raw error; an error body of `null` gives a normal `CoordinatorHttpError` instead of a `TypeError`; an array `meta` becomes `{}`; the package ships one bundled `index.d.ts` and no `src`. Public names are unchanged | shared client core | no |
 | Response checks the spec leaves open: `logout` and `cancel` require `{"success": true}`; a delegated bundle signature must carry `delegated_auth_entry_xdr` and an empty `auth_payload_value`, and other kinds must not | CLIENT-5 | no |
+
+## Operator API, against Guardian's dashboard
+
+| Change | Source | Needs agreement |
+|---|---|---|
+| Operator login uses Ed25519 keys (not Falcon commitments); the challenge is `POST /operator/auth/challenge {public_key}` and the signed text starts with `Guardian Coordinator Operator Login v1` | RFC 0003 §7 | no |
+| Routes: `/operator/session`, `/operator/accounts` (cursor pages, filters family, network, paused), `/operator/accounts/{account_id}`, `.../pause` (reason required), `.../unpause`; no release, deregistration, stats or delta views | RFC 0003 §7, Q2 | no |
+| `operator_forbidden` (403) for a missing permission (`meta.permission`) or an unlisted `Origin` (`meta.reason = "origin"`); this code appears only in the operator document | new | no |
+| Cookie `__Host-guardian_coordinator_operator_session` (or without `__Host-` when `Secure` is off), distinct from Guardian's dashboard cookie | RFC 0003 §7 | no |
+| Accounts carry `paused_by` (operator key) in operator responses only; signers see `paused_at` and `paused_reason` | RFC 0003 §7 | no |
 
 ## EVM, against Guardian's current `/evm` API
 

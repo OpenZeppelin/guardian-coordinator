@@ -32,10 +32,23 @@ export interface GuardianStellarNetworkStatus {
   verifierWasmHashes: { ed25519: string[]; webauthn: string[] };
 }
 
+export type GuardianNetworkHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+
+export interface GuardianNetworkHealth {
+  network: string;
+  status: GuardianNetworkHealthStatus;
+  observedAt: string | null;
+  lastSuccessAt: string | null;
+  observationAgeMs: number | null;
+  rpcUrlsUsable: number | null;
+  rpcUrlsTotal: number | null;
+}
+
 export interface GuardianStellarDomainStatus {
   deploymentId: string;
   sessionTtlSeconds: number;
   networks: GuardianStellarNetworkStatus[];
+  health?: GuardianNetworkHealth[];
 }
 
 export interface GuardianStatus {

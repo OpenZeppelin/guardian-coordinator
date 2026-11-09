@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-migration="${root}/crates/core/migrations/2026-10-22-000001_initial"
+migrations=("${root}"/crates/core/migrations/*/)
 name="coordinator-schema-check-$$"
 port="${SCHEMA_CHECK_PORT:-55432}"
 
@@ -17,8 +17,11 @@ done
 
 run() { psql -h 127.0.0.1 -p "${port}" -U postgres -v ON_ERROR_STOP=1 -q "$@"; }
 
-run -f "${migration}/up.sql"
+up_all() { for m in "${migrations[@]}"; do run -f "${m}up.sql"; done; }
+down_all() { for ((i = ${#migrations[@]} - 1; i >= 0; i--)); do run -f "${migrations[i]}down.sql"; done; }
+
+up_all
 run -f "${root}/crates/core/tests/sql/schema_checks.sql"
-run -f "${migration}/down.sql"
-run -f "${migration}/up.sql"
-echo "schema checks passed; down and up migrations apply cleanly"
+down_all
+up_all
+echo "schema checks passed on ${#migrations[@]} migrations; down and up apply cleanly"

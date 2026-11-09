@@ -177,6 +177,29 @@ describe('login', () => {
   });
 });
 
+describe('status health', () => {
+  it('refuses an unknown health status and accepts a block without health', async () => {
+    const block = {
+      deployment_id: 'guardian.example.org',
+      session_ttl_seconds: 60,
+      networks: [],
+    };
+    const body = (stellar: unknown) => ({
+      status: 'ok',
+      version: '0',
+      git_commit: 'x',
+      started_at: 'now',
+      uptime_seconds: 1,
+      domains: { stellar },
+    });
+    const { fetch: plain } = stubFetch({ 'GET /status': () => ({ json: body(block) }) });
+    expect((await client(plain).status()).domains.stellar!.health).toBeUndefined();
+    const bad = { ...block, health: [{ network: NETWORK, status: 'fine', observed_at: null, last_success_at: null, observation_age_ms: null, rpc_urls_usable: null, rpc_urls_total: 1 }] };
+    const { fetch } = stubFetch({ 'GET /status': () => ({ json: body(bad) }) });
+    expect(await code(client(fetch).status())).toBe('invalid_response');
+  });
+});
+
 describe('review fixes', () => {
   it('refuses a signer whose kind does not match its id, before any request', async () => {
     const { fetch, calls } = stubFetch({ 'POST /stellar/auth/challenge': challengeRoute });
@@ -329,7 +352,17 @@ describe('operations', () => {
           stellar: {
             deployment_id: 'guardian.example.org',
             session_ttl_seconds: 28800,
-            health: { state: 'ok' },
+            health: [
+              {
+                network: NETWORK,
+                status: 'degraded',
+                observed_at: '2026-11-09T00:00:01+00:00',
+                last_success_at: '2026-11-09T00:00:01+00:00',
+                observation_age_ms: 120,
+                rpc_urls_usable: 1,
+                rpc_urls_total: 2,
+              },
+            ],
             networks: [
               {
                 name: NETWORK,
@@ -368,6 +401,17 @@ describe('operations', () => {
     const status = await c.status();
     expect(Object.keys(status.domains)).toEqual(['stellar']);
     expect(status.domains.stellar!.networks[0].name).toBe(NETWORK);
+    expect(status.domains.stellar!.health).toEqual([
+      {
+        network: NETWORK,
+        status: 'degraded',
+        observedAt: '2026-11-09T00:00:01+00:00',
+        lastSuccessAt: '2026-11-09T00:00:01+00:00',
+        observationAgeMs: 120,
+        rpcUrlsUsable: 1,
+        rpcUrlsTotal: 2,
+      },
+    ]);
     expect(c.accountId(NETWORK, ACCOUNT)).toBe(ACCOUNT_ID);
     await expect(c.configure({ network: NETWORK, accountAddress: ACCOUNT, signerId: ED25519 })).resolves.toMatchObject({
       accountId: ACCOUNT_ID,

@@ -15,6 +15,7 @@ fixes in Guardian can be checked against the copy.
 | `speckit/README.md` | `speckit/README.md` | `c8621dc5` | adapted |
 | `crates/core/src/middleware/body_limit.rs` | `crates/server/src/middleware/body_limit.rs` | `c8621dc5` | none |
 | `crates/core/src/middleware/client_ip.rs` | `crates/server/src/middleware/client_ip.rs` | `c8621dc5` | tonic `TcpConnectInfo` fallback removed (HTTP only); `extract_client_ip` made `pub` |
+| `crates/core/src/limits/window.rs` | `crates/server/src/middleware/rate_limit.rs` (fixed-window logic: `RateLimitEntry`, `burst_allows`, `sustained_allows`, cleanup) | `c8621dc5` | rewritten as one generic fixed-window limiter per key, with the remaining window as `retry_after`; no gRPC, metrics, `Stage` or Miden keys |
 | `crates/core/src/middleware/cors.rs` | `crates/server/src/middleware/cors.rs` | `c8621dc5` | allowed methods reduced to GET, POST, OPTIONS; Miden request-signing headers (`x-pubkey`, `x-signature`, `x-timestamp`, `x-auth-format`) removed, only `content-type` allowed; test adjusted |
 | `crates/network-api/src/secret/{ct,digest,wrappers}.rs` (moved from core on 2026-10-22) | `crates/server/src/secret/{ct,digest,wrappers}.rs` | `c8621dc5` | `pub(crate)` made `pub`; `is_empty` added to `SecretBytes` and `SecretString` (clippy `len_without_is_empty` on public types) |
 | `crates/network-api/src/secret/mod.rs` | `crates/server/src/secret/mod.rs` | `c8621dc5` | re-exports made `pub`; doc wording |

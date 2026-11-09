@@ -274,7 +274,7 @@ async fn proof_kind_must_match_the_id() {
 async fn rpc_failure_at_sign_in_leaves_the_challenge_open() {
     let healthy = start().await;
     let broken = start_with(StartOptions {
-        stellar_rpc_url: "http://127.0.0.1:9/rpc".into(),
+        stellar_rpc_urls: vec!["http://127.0.0.1:9/rpc".into()],
         ..StartOptions::default()
     })
     .await;

@@ -39,6 +39,24 @@ pub fn state_archival_settings() -> LedgerKey {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateArchival {
+    pub max_entry_ttl: u32,
+    pub min_temporary_ttl: u32,
+}
+
+pub fn state_archival(data: &stellar_xdr::LedgerEntryData) -> Option<StateArchival> {
+    match data {
+        stellar_xdr::LedgerEntryData::ConfigSetting(
+            stellar_xdr::ConfigSettingEntry::StateArchival(settings),
+        ) => Some(StateArchival {
+            max_entry_ttl: settings.max_entry_ttl,
+            min_temporary_ttl: settings.min_temporary_ttl,
+        }),
+        _ => None,
+    }
+}
+
 pub fn contract_code(wasm_hash: [u8; 32]) -> LedgerKey {
     LedgerKey::ContractCode(LedgerKeyContractCode {
         hash: Hash(wasm_hash),

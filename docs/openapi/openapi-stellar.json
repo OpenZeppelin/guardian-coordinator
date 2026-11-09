@@ -104,6 +104,16 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error.",
             "content": {
@@ -266,6 +276,16 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error.",
             "content": {
@@ -349,6 +369,16 @@
           },
           "413": {
             "description": "Request body or payload too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -450,6 +480,16 @@
           },
           "405": {
             "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -577,6 +617,16 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error.",
             "content": {
@@ -678,6 +728,16 @@
           },
           "405": {
             "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -817,6 +877,16 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error.",
             "content": {
@@ -948,6 +1018,16 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error.",
             "content": {
@@ -1049,6 +1129,16 @@
           },
           "405": {
             "description": "This path does not support the HTTP method (code invalid_input).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited; see Retry-After and meta.retry_after_secs.",
             "content": {
               "application/json": {
                 "schema": {

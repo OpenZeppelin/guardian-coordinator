@@ -28,18 +28,27 @@ async fn method_not_allowed() -> ApiError {
 }
 
 pub fn finish(routes: Router, config: &HttpConfig) -> Router {
-    routes
+    finish_with(routes, None, config)
+}
+
+pub fn finish_with(public: Router, operator: Option<Router>, config: &HttpConfig) -> Router {
+    let public = public
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(config.cors.layer());
+    let routes = match operator {
+        Some(operator) => public.merge(operator.method_not_allowed_fallback(method_not_allowed)),
+        None => public,
+    };
+    routes
         .layer(DefaultBodyLimit::max(config.body_limit.max_bytes))
         .layer(Extension(config.body_limit))
-        .layer(config.cors.layer())
 }
 
 #[cfg(test)]
 mod tests {
     use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode, header};
+    use axum::http::{HeaderValue, Request, StatusCode, header};
     use axum::routing::{get, post};
     use serde::Deserialize;
     use serde_json::Value;
@@ -103,6 +112,52 @@ mod tests {
         assert_eq!(body["code"], code, "body: {body}");
         assert!(body["message"].is_string());
         assert!(body["meta"]["retryable"].is_boolean());
+    }
+
+    #[tokio::test]
+    async fn public_routes_answer_cors_preflight_and_operator_routes_do_not() {
+        let config = HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(vec![HeaderValue::from_static("https://app.example.org")]),
+        };
+        let public = Router::new().route("/stellar/auth/challenge", post(|| async { "ok" }));
+        let operator = Router::new().route("/operator/session", get(|| async { "ok" }));
+        let app = finish_with(public, Some(operator), &config);
+        let preflight = |path: &str| {
+            Request::builder()
+                .method("OPTIONS")
+                .uri(path)
+                .header(header::ORIGIN, "https://app.example.org")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let public = app
+            .clone()
+            .oneshot(preflight("/stellar/auth/challenge"))
+            .await
+            .unwrap();
+        assert_eq!(
+            public
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "https://app.example.org"
+        );
+        let missing = app.clone().oneshot(preflight("/nowhere")).await.unwrap();
+        assert!(
+            missing
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_some()
+        );
+        let operator = app.oneshot(preflight("/operator/session")).await.unwrap();
+        assert!(
+            operator
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
     }
 
     #[tokio::test]

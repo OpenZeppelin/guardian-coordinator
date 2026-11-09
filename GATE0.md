@@ -21,7 +21,7 @@ reviewer can run, and its result.
 | 4 | Minimal EVM adapter through the same orchestration and persistence; controlled fixtures for races, local chains for real RPC and signature checks | met for a throwaway adapter (`crates/evm`, about 1,040 lines, written new with Guardian's EVM code as reference): EIP-712 login naming the deployment, registration through the validator's `getSigners`, create, concurrent approvals (3 signers plus a duplicate, 3 rounds), restart, bundle, and execution detected through the EntryPoint nonce, all on Anvil with mock validator and EntryPoint contracts. The generic core handlers and tables serve both families unchanged; no family name appears in core outside a cookie unit test. It took two interface changes (section 5). Not production-ready: see the shortcuts in section 5 | `scripts/test-e2e.sh` (2026-10-22: 2 EVM tests pass next to 9 Stellar tests); `grep -rn '"stellar"\|"evm"' crates/core/src` |
 | 5 | Concurrent session join, including reversed responses, cannot overwrite the winning cookie with a new single-signer session | met at the server, per RFC 4.3: of two joins presenting the same token exactly one succeeds and rotates the token; the other gets `409 session_changed` with no `Set-Cookie`, so response order cannot matter; its challenge stays usable and a retry with the winning cookie joins. Not covered: browser and Node cookie ordering across tabs (client work) | `scripts/test-e2e.sh`, `concurrent_joins_never_replace_the_winning_cookie` (10 rounds) |
 | 6 | Both family routers and generated OpenAPI; client contract changes captured | met: OpenAPI 3.1 documents for both families are generated from the families' types by one generic builder (`crates/core/src/openapi.rs`) and committed in `docs/openapi/`; every operation has a typed 200 body and lists its error statuses; a test fails when the committed documents are stale or a schema reference dangles. Client contract changes are in `docs/contract-changes.md`. Error codes are listed per document, not per status | `cargo run -p coordinator-server --bin gen-openapi -- --check`; `cargo test -p coordinator-server --test openapi` (2026-10-22: 2 tests pass) |
-| 7 | Independent network health: a Stellar RPC outage keeps EVM ready and vice versa; storage failure affects shared readiness; observation ages shown; no deletion on failed reads | met: background probes per network feed cached health in each family's `/status` block (`healthy`, `unavailable`, `unknown` when older than the maximum observation age, with `observed_at`, `last_success_at`, `observation_age_ms`); `/ready` checks storage only. Pausing the Stellar container makes Stellar `unavailable` and its requests `502 rpc_unavailable` while EVM stays healthy and serves, and the reverse for a frozen Anvil; `/ready` stays 200; after recovery the proposals are still there. Unreachable storage makes `/ready` 503. Not built: the `degraded` state (needs per-URL health from the RPC clients) | `scripts/test-e2e.sh`, `an_outage_of_one_network_leaves_the_other_serving_and_deletes_nothing`; `cargo test -p coordinator-core health` (3 tests) |
+| 7 | Independent network health: a Stellar RPC outage keeps EVM ready and vice versa; storage failure affects shared readiness; observation ages shown; no deletion on failed reads | met: background probes per network feed cached health in each family's `/status` block (`healthy`, `unavailable`, `unknown` when older than the maximum observation age, with `observed_at`, `last_success_at`, `observation_age_ms`); `/ready` checks storage only. Pausing the Stellar container makes Stellar `unavailable` and its requests `502 rpc_unavailable` while EVM stays healthy and serves, and the reverse for a frozen Anvil; `/ready` stays 200; after recovery the proposals are still there. Unreachable storage makes `/ready` 503. `degraded` and per-URL counts added later in feature 004 | `scripts/test-e2e.sh`, `an_outage_of_one_network_leaves_the_other_serving_and_deletes_nothing`; `cargo test -p coordinator-core health` (3 tests) |
 
 ## 2. Plan
 
@@ -224,12 +224,15 @@ problems; both are fixed (RFC 0003 section 10.8).
 - Signer kinds: none missing. WebAuthn signers (feature 001, RFC 0003 section
   10.9) and delegated signers with SEP-53 login (feature 002, section 10.10)
   were added on 2026-11-09.
-- Operator surface: operator login, pause and unpause endpoints, dashboard.
+- Operator surface: the dashboard UI and an operator client package. Operator
+  login, account listing and pause were added in feature 006 (RFC 0003 section
+  10.14).
 - Client: the Stellar TypeScript client is built (feature 003, `packages/stellar-client`), with cross-tab ordering tested in Chromium. The EVM client does not yet take the cross-tab lock and still logs in again by itself on `session_changed`.
-- Limits and lifecycle: per-endpoint rate limits (LIM-17), the background
-  expiry sweep (LIFE-6), pagination, the pending-proposal limit.
-- Network checks: the hourly passphrase recheck (NET-6), the `maxEntryTTL`
-  startup check (NET-14), `degraded` health.
+- Limits and lifecycle: pagination (Q3). Rate limits (LIM-17) and the
+  background sweep (LIFE-6) were added in feature 005 (RFC 0003 section 10.13).
+- Network checks: none missing. The hourly identity recheck (NET-6), the
+  `maxEntryTTL` startup check (NET-14) and `degraded` health were added in
+  feature 004 (RFC 0003 section 10.12).
 - Platform: Postgres TLS, metrics, deployment, CI, and testnet runs.
 - Error mapping: error codes per HTTP status in OpenAPI.
 - EVM adapter: the shortcuts listed in section 5.

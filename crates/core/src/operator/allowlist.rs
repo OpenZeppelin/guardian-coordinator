@@ -1,0 +1,162 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+pub const DASHBOARD_READ: &str = "dashboard:read";
+pub const ACCOUNTS_PAUSE: &str = "accounts:pause";
+const KNOWN: [&str; 2] = [DASHBOARD_READ, ACCOUNTS_PAUSE];
+const READ_ATTEMPTS: u32 = 3;
+const READ_RETRY: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operator {
+    pub public_key: String,
+    pub label: Option<String>,
+    pub permissions: BTreeSet<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Allowlist {
+    operators: BTreeMap<String, Operator>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    operators: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    public_key: String,
+    label: Option<String>,
+    permissions: Vec<String>,
+}
+
+impl Allowlist {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: File = serde_json::from_str(text)
+            .map_err(|e| format!("the operator allowlist is not valid: {e}"))?;
+        let mut operators = BTreeMap::new();
+        for entry in file.operators {
+            let key = entry.public_key;
+            let decoded = hex::decode(&key).ok().filter(|b| b.len() == 32);
+            if decoded.is_none() || key.chars().any(|c| c.is_ascii_uppercase()) {
+                return Err(format!(
+                    "operator key {key} is not 64 lowercase hex characters"
+                ));
+            }
+            if ed25519_dalek::VerifyingKey::from_bytes(&decoded.unwrap().try_into().unwrap())
+                .is_err()
+            {
+                return Err(format!("operator key {key} is not an Ed25519 public key"));
+            }
+            let mut permissions = BTreeSet::new();
+            for permission in entry.permissions {
+                let known = KNOWN.iter().find(|k| **k == permission).ok_or_else(|| {
+                    format!("operator key {key}: unknown permission {permission}")
+                })?;
+                permissions.insert(*known);
+            }
+            if operators
+                .insert(
+                    key.clone(),
+                    Operator {
+                        public_key: key.clone(),
+                        label: entry.label,
+                        permissions,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("operator key {key} is listed twice"));
+            }
+        }
+        Ok(Self { operators })
+    }
+
+    pub fn get(&self, public_key: &str) -> Option<&Operator> {
+        self.operators.get(public_key)
+    }
+
+    pub async fn load(path: &Path) -> Result<Self, String> {
+        let mut last = String::new();
+        for attempt in 0..READ_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(READ_RETRY).await;
+            }
+            let owned = path.to_path_buf();
+            let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(owned))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            match read {
+                Ok(text) => match Self::parse(&text) {
+                    Ok(list) => return Ok(list),
+                    Err(error) => last = error,
+                },
+                Err(error) => last = format!("the operator allowlist cannot be read: {error}"),
+            }
+        }
+        Err(last)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AllowlistSource {
+    pub path: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(seed: u8) -> String {
+        hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .as_bytes(),
+        )
+    }
+
+    #[test]
+    fn parses_operators_with_known_permissions() {
+        let text = format!(
+            r#"{{"operators": [{{"public_key": "{}", "label": "alice", "permissions": ["dashboard:read", "accounts:pause"]}}, {{"public_key": "{}", "permissions": []}}]}}"#,
+            key(1),
+            key(2)
+        );
+        let list = Allowlist::parse(&text).unwrap();
+        let alice = list.get(&key(1)).unwrap();
+        assert_eq!(alice.label.as_deref(), Some("alice"));
+        assert!(alice.permissions.contains(ACCOUNTS_PAUSE));
+        assert!(list.get(&key(2)).unwrap().permissions.is_empty());
+        assert!(list.get(&key(3)).is_none());
+    }
+
+    #[test]
+    fn refuses_anything_unexpected() {
+        let k = key(1);
+        for bad in [
+            format!(
+                r#"{{"operators": [{{"public_key": "{k}", "permissions": ["policies:write"]}}]}}"#
+            ),
+            format!(
+                r#"{{"operators": [{{"public_key": "{k}", "permissions": []}}, {{"public_key": "{k}", "permissions": []}}]}}"#
+            ),
+            format!(
+                r#"{{"operators": [{{"public_key": "{}", "permissions": []}}]}}"#,
+                k.to_uppercase()
+            ),
+            r#"{"operators": [{"public_key": "abcd", "permissions": []}]}"#.to_owned(),
+            format!(r#"{{"operators": ["{k}"]}}"#),
+            format!(r#"{{"operators": [{{"public_key": "{k}", "permissions": [], "extra": 1}}]}}"#),
+            "not json".to_owned(),
+        ] {
+            assert!(Allowlist::parse(&bad).is_err(), "{bad}");
+        }
+    }
+}

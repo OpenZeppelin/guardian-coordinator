@@ -13,7 +13,7 @@ use crate::secret::CredentialUrl;
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
-const MIGRATION_ADVISORY_LOCK_KEY: i64 = 0x4743_4f4f_5244_4e54;
+pub(crate) const MIGRATION_ADVISORY_LOCK_KEY: i64 = 0x4743_4f4f_5244_4e54;
 const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 const MIGRATION_LOCK_POLL: Duration = Duration::from_millis(500);
 

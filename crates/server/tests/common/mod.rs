@@ -2,6 +2,7 @@
 
 pub mod evm;
 pub mod passkey;
+pub mod rpc_proxy;
 pub mod stellar;
 pub mod stellar_submit;
 pub mod wallet;
@@ -41,15 +42,30 @@ fn rpc_timeout() -> std::time::Duration {
 }
 
 pub struct StartOptions<'a> {
-    pub stellar_rpc_url: String,
+    pub stellar_rpc_urls: Vec<String>,
+    pub evm_rpc_urls: Option<Vec<String>>,
     pub webauthn_allowlist: &'a [&'a str],
+    pub health: HealthConfig,
+    pub max_proposal_lifetime_ledgers: Option<u32>,
+    pub rate_limits: coordinator_core::limits::RateLimitConfig,
+    pub operator: Option<coordinator_server::OperatorSettings>,
 }
 
 impl Default for StartOptions<'_> {
     fn default() -> Self {
         Self {
-            stellar_rpc_url: env("STELLAR_LOCAL_RPC_URL"),
+            stellar_rpc_urls: vec![env("STELLAR_LOCAL_RPC_URL")],
+            evm_rpc_urls: std::env::var("EVM_LOCAL_RPC_URL").ok().map(|url| vec![url]),
             webauthn_allowlist: &[WEBAUTHN_VERIFIER_WASM],
+            health: HealthConfig::new(
+                std::time::Duration::from_millis(200),
+                std::time::Duration::from_millis(1500),
+                std::time::Duration::from_millis(1500),
+            )
+            .unwrap(),
+            max_proposal_lifetime_ledgers: None,
+            rate_limits: coordinator_core::limits::RateLimitConfig::disabled(),
+            operator: None,
         }
     }
 }
@@ -67,29 +83,34 @@ pub async fn start_with_webauthn_allowlist(webauthn: &[&str]) -> String {
 }
 
 pub async fn start_with(options: StartOptions<'_>) -> String {
-    let stellar = StellarConfig::from_json(
-        &json!({"networks": [{
-            "name": NETWORK,
-            "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
-            "rpc_urls": [options.stellar_rpc_url],
-            "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
-            "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
-        }]})
-        .to_string(),
-    )
-    .unwrap()
-    .with_rpc_timeout(rpc_timeout());
-    let mut evm = match std::env::var("EVM_LOCAL_RPC_URL") {
-        Ok(rpc_url) => EvmConfig::from_json(
+    try_start_with(options).await.unwrap()
+}
+
+pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String> {
+    let mut network = json!({
+        "name": NETWORK,
+        "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
+        "rpc_urls": options.stellar_rpc_urls,
+        "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
+        "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
+    });
+    if let Some(lifetime) = options.max_proposal_lifetime_ledgers {
+        network["max_proposal_lifetime_ledgers"] = json!(lifetime);
+    }
+    let stellar = StellarConfig::from_json(&json!({"networks": [network]}).to_string())
+        .unwrap()
+        .with_rpc_timeout(rpc_timeout());
+    let mut evm = match options.evm_rpc_urls {
+        Some(rpc_urls) => EvmConfig::from_json(
             &json!({"chains": [{
                 "chain_id": 31337,
-                "rpc_urls": [rpc_url],
+                "rpc_urls": rpc_urls,
                 "entrypoint": env("EVM_LOCAL_ENTRYPOINT")
             }]})
             .to_string(),
         )
         .unwrap(),
-        Err(_) => EvmConfig::default(),
+        None => EvmConfig::default(),
     };
     for chain in evm.chains.values_mut() {
         chain.timeout = rpc_timeout();
@@ -104,15 +125,13 @@ pub async fn start_with(options: StartOptions<'_>) -> String {
         },
         stellar,
         evm,
-        health: HealthConfig::new(
-            std::time::Duration::from_millis(200),
-            std::time::Duration::from_millis(1500),
-        )
-        .unwrap(),
+        health: options.health,
         limits: ProposalLimits::default(),
+        rate_limits: options.rate_limits,
+        sweep: None,
+        operator: options.operator,
     })
-    .await
-    .unwrap();
+    .await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -123,7 +142,7 @@ pub async fn start_with(options: StartOptions<'_>) -> String {
         .await
         .unwrap();
     });
-    format!("http://{addr}")
+    Ok(format!("http://{addr}"))
 }
 
 pub struct Key {

@@ -1,0 +1,284 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use coordinator_network_api::{ExpiredBefore, Network, SweepCutoff};
+use diesel::sql_types::{BigInt, Text};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use sha2::{Digest, Sha256};
+
+use crate::secret::CredentialUrl;
+
+pub const BATCH: i64 = 500;
+pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(3600);
+pub const MAX_INTERVAL: Duration = Duration::from_secs(86_400);
+pub const AUTH_LOCK_NAME: &str = "coordinator.sweep:auth";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepConfig {
+    pub interval: Duration,
+}
+
+impl SweepConfig {
+    pub fn new(interval: Duration) -> Result<Self, String> {
+        if !(MIN_INTERVAL..=MAX_INTERVAL).contains(&interval) {
+            return Err("the sweep interval must be between 60 and 86400 seconds".into());
+        }
+        Ok(Self { interval })
+    }
+}
+
+impl Default for SweepConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_INTERVAL,
+        }
+    }
+}
+
+pub fn lock_key(name: &str) -> i64 {
+    let digest = Sha256::digest(name.as_bytes());
+    i64::from_be_bytes(digest[..8].try_into().expect("eight bytes"))
+}
+
+pub fn proposal_lock_name(family: &str, network: &str) -> String {
+    format!("coordinator.sweep:{family}:{network}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Swept(u64),
+    Skipped,
+}
+
+#[derive(diesel::QueryableByName)]
+struct Acquired {
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    acquired: bool,
+}
+
+async fn connect(url: &CredentialUrl) -> Result<AsyncPgConnection, String> {
+    AsyncPgConnection::establish(url.expose_secret())
+        .await
+        .map_err(|_| "the sweep could not connect to storage".to_string())
+}
+
+async fn try_lock(conn: &mut AsyncPgConnection, key: i64) -> Result<bool, String> {
+    let row: Acquired = diesel::sql_query("SELECT pg_try_advisory_lock($1) AS acquired")
+        .bind::<BigInt, _>(key)
+        .get_result(conn)
+        .await
+        .map_err(|e| format!("sweep lock: {e}"))?;
+    Ok(row.acquired)
+}
+
+async fn delete_batches(
+    conn: &mut AsyncPgConnection,
+    sql: &str,
+    binds: impl Fn(
+        &str,
+    ) -> diesel::query_builder::BoxedSqlQuery<
+        '_,
+        diesel::pg::Pg,
+        diesel::query_builder::SqlQuery,
+    >,
+) -> Result<u64, String> {
+    let mut total = 0;
+    loop {
+        let deleted = binds(sql)
+            .execute(conn)
+            .await
+            .map_err(|e| format!("sweep delete: {e}"))?;
+        total += deleted as u64;
+        if (deleted as i64) < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+pub async fn sweep_proposals(
+    url: &CredentialUrl,
+    family: &str,
+    network: &str,
+    cutoff: Result<SweepCutoff, ()>,
+) -> Result<Outcome, String> {
+    let Ok(cutoff) = cutoff else {
+        return Ok(Outcome::Skipped);
+    };
+    let mut conn = connect(url).await?;
+    let key = lock_key(&proposal_lock_name(family, network));
+    if !try_lock(&mut conn, key).await? {
+        return Ok(Outcome::Skipped);
+    }
+    let (column, bound) = match cutoff.expired {
+        ExpiredBefore::LedgerAtOrBelow(ledger) => ("expires_at_ledger", ledger),
+        ExpiredBefore::UnixMsAtOrBelow(ms) => ("expires_at_ms", ms),
+    };
+    let sql = format!(
+        "DELETE FROM proposals WHERE instance_id IN (SELECT instance_id FROM proposals \
+         WHERE family = $1 AND network = $2 AND network_identity = $3 AND {column} <= $4 \
+         ORDER BY instance_id LIMIT $5)"
+    );
+    let result = delete_batches(&mut conn, &sql, |sql| {
+        diesel::sql_query(sql.to_owned())
+            .into_boxed()
+            .bind::<Text, _>(family.to_owned())
+            .bind::<Text, _>(network.to_owned())
+            .bind::<Text, _>(cutoff.network_identity.clone())
+            .bind::<BigInt, _>(bound)
+            .bind::<BigInt, _>(BATCH)
+    })
+    .await;
+    drop(conn);
+    result.map(Outcome::Swept)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthSwept {
+    pub challenges: u64,
+    pub sessions: u64,
+}
+
+pub async fn sweep_auth(url: &CredentialUrl) -> Result<Option<AuthSwept>, String> {
+    let mut conn = connect(url).await?;
+    if !try_lock(&mut conn, lock_key(AUTH_LOCK_NAME)).await? {
+        return Ok(None);
+    }
+    let challenges = delete_batches(
+        &mut conn,
+        "DELETE FROM challenges WHERE nonce IN (SELECT nonce FROM challenges \
+         WHERE expires_at <= now() LIMIT $1)",
+        |sql| {
+            diesel::sql_query(sql.to_owned())
+                .into_boxed()
+                .bind::<BigInt, _>(BATCH)
+        },
+    )
+    .await?;
+    let sessions = delete_batches(
+        &mut conn,
+        "DELETE FROM sessions WHERE session_id IN (SELECT session_id FROM sessions \
+         WHERE expires_at <= now() OR revoked_at IS NOT NULL LIMIT $1)",
+        |sql| {
+            diesel::sql_query(sql.to_owned())
+                .into_boxed()
+                .bind::<BigInt, _>(BATCH)
+        },
+    )
+    .await?;
+    let operator_challenges = delete_batches(
+        &mut conn,
+        "DELETE FROM operator_challenges WHERE nonce IN (SELECT nonce FROM operator_challenges \
+         WHERE expires_at <= now() LIMIT $1)",
+        |sql| {
+            diesel::sql_query(sql.to_owned())
+                .into_boxed()
+                .bind::<BigInt, _>(BATCH)
+        },
+    )
+    .await?;
+    let operator_sessions = delete_batches(
+        &mut conn,
+        "DELETE FROM operator_sessions WHERE session_id IN (SELECT session_id FROM operator_sessions \
+         WHERE expires_at <= now() OR revoked_at IS NOT NULL LIMIT $1)",
+        |sql| {
+            diesel::sql_query(sql.to_owned())
+                .into_boxed()
+                .bind::<BigInt, _>(BATCH)
+        },
+    )
+    .await?;
+    Ok(Some(AuthSwept {
+        challenges: challenges + operator_challenges,
+        sessions: sessions + operator_sessions,
+    }))
+}
+
+pub async fn sweep_family<N: Network>(url: &CredentialUrl, network: &N) {
+    for name in network.networks() {
+        let cutoff = network.expiry_cutoff(&name).await.map_err(|_| ());
+        match sweep_proposals(url, N::FAMILY, &name, cutoff).await {
+            Ok(Outcome::Swept(deleted)) => {
+                tracing::info!(family = N::FAMILY, network = %name, deleted, "proposal sweep finished");
+            }
+            Ok(Outcome::Skipped) => {
+                tracing::info!(family = N::FAMILY, network = %name, "proposal sweep skipped");
+            }
+            Err(error) => {
+                tracing::warn!(family = N::FAMILY, network = %name, %error, "proposal sweep failed")
+            }
+        }
+    }
+}
+
+pub fn spawn_proposal_sweeper<N: Network>(
+    url: CredentialUrl,
+    config: SweepConfig,
+    network: Arc<N>,
+) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(config.interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            sweep_family(&url, network.as_ref()).await;
+        }
+    });
+}
+
+pub fn spawn_auth_sweeper(url: CredentialUrl, config: SweepConfig) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(config.interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            match sweep_auth(&url).await {
+                Ok(Some(swept)) => tracing::info!(
+                    challenges = swept.challenges,
+                    sessions = swept.sessions,
+                    "session sweep finished"
+                ),
+                Ok(None) => tracing::info!("session sweep skipped"),
+                Err(error) => tracing::warn!(%error, "session sweep failed"),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_keys_are_stable_and_distinct_from_the_other_locks() {
+        let keys = [
+            lock_key(&proposal_lock_name("stellar", "stellar-testnet")),
+            lock_key(&proposal_lock_name("evm", "31337")),
+            lock_key(AUTH_LOCK_NAME),
+            lock_key(crate::operator::store::CHALLENGE_LOCK_NAME),
+        ];
+        assert_eq!(
+            keys[0],
+            lock_key("coordinator.sweep:stellar:stellar-testnet")
+        );
+        let others = [
+            crate::storage::MIGRATION_ADVISORY_LOCK_KEY,
+            crate::auth::store::CHALLENGE_ISSUE_LOCK_KEY,
+        ];
+        let all: std::collections::BTreeSet<i64> =
+            keys.iter().chain(others.iter()).copied().collect();
+        assert_eq!(
+            all.len(),
+            keys.len() + others.len(),
+            "every advisory lock key is distinct"
+        );
+    }
+
+    #[test]
+    fn the_interval_has_a_lower_bound() {
+        assert!(SweepConfig::new(Duration::from_secs(59)).is_err());
+        assert!(SweepConfig::new(Duration::from_secs(60)).is_ok());
+        assert!(SweepConfig::new(Duration::from_secs(86_400)).is_ok());
+        assert!(SweepConfig::new(Duration::from_secs(86_401)).is_err());
+    }
+}

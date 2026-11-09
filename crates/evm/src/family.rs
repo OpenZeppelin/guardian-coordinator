@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use coordinator_network_api::{ExpiredBefore, ProbeReport, SweepCutoff};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -296,8 +299,26 @@ impl Network for EvmFamily {
         self.chains.keys().cloned().collect()
     }
 
-    async fn probe(&self, network: &str) -> Result<(), EvmError> {
-        self.chain(network)?.rpc.block_number().await.map(|_| ())
+    async fn expiry_cutoff(&self, network: &str) -> Result<SweepCutoff, EvmError> {
+        let chain = self.chain(network)?;
+        Ok(SweepCutoff {
+            network_identity: chain.config.chain_id.to_string(),
+            expired: ExpiredBefore::UnixMsAtOrBelow(now_ms()),
+        })
+    }
+
+    fn rpc_url_count(&self, network: &str) -> u32 {
+        self.chain(network).map_or(0, |n| n.rpc.url_count())
+    }
+
+    async fn probe(&self, network: &str, budget: Duration, recheck: Duration) -> ProbeReport {
+        match self.chain(network) {
+            Ok(n) => n.rpc.probe_urls(budget, recheck).await,
+            Err(_) => ProbeReport {
+                usable: 0,
+                total: 0,
+            },
+        }
     }
 }
 

@@ -68,10 +68,10 @@ decision. In about two days of AI-assisted work:
   account contracts, for Ed25519, passkey and wallet signers: login, registering an account,
   creating and approving proposals, getting the signatures for submission,
   cancel and expiry. Every Accounts UI test vector case for a built feature
-  runs in the tests (384 of 422, with passkey and wallet signers and the
-  TypeScript client added); the other 38 are submission steps the app performs,
-  evidence recorded by the vector generator, and one archival-settings read the
-  coordinator does not make.
+  runs in the tests (385 of 422, with passkey and wallet signers, the
+  TypeScript client and the archival-settings check added); the other 37 are
+  submission steps the app performs and evidence recorded by the vector
+  generator.
   Each is listed with its reason.
 - **EVM flows run** through the same core, with a TypeScript client tested
   against a local EVM chain using mock contracts. Adding EVM needed two small,
