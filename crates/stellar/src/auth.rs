@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use crate::encoding::decode_canonical_base64;
 use crate::error::{SignerUnsupportedReason, StellarError};
 use crate::ids::{SignerId, SignerKind, VerifierAllowlists, VerifierInstance, classify};
+use crate::webauthn::WebauthnValue;
 
 pub const SESSION_MESSAGE_TAG: &str = "Guardian Stellar Session v1";
 const SEP53_PREFIX: &[u8] = b"Stellar Signed Message:\n";
@@ -50,8 +51,12 @@ pub fn sep53_hash(message: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-pub fn webauthn_session_challenge(message: &[u8]) -> Vec<u8> {
-    let mut challenge = SESSION_MESSAGE_TAG.as_bytes().to_vec();
+pub fn session_webauthn_challenge(message: &[u8]) -> Vec<u8> {
+    let tag_len = message
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(message.len());
+    let mut challenge = message[..tag_len].to_vec();
     challenge.extend_from_slice(&Sha256::digest(message));
     challenge
 }
@@ -65,15 +70,35 @@ pub fn verify_ed25519_strict(key: &[u8; 32], message: &[u8], signature: &[u8; 64
         .unwrap_or(false)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum DecodedProof {
     Ed25519([u8; 64]),
+    Webauthn(WebauthnValue),
+}
+
+impl std::fmt::Debug for DecodedProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecodedProof::Ed25519(_) => f.write_str("Ed25519(..)"),
+            DecodedProof::Webauthn(value) => f.debug_tuple("Webauthn").field(value).finish(),
+        }
+    }
+}
+
+impl DecodedProof {
+    pub fn kind(&self) -> SignerKind {
+        match self {
+            DecodedProof::Ed25519(_) => SignerKind::Ed25519,
+            DecodedProof::Webauthn(_) => SignerKind::Webauthn,
+        }
+    }
 }
 
 pub fn decode_proof(
     signer: &SignerId,
     kind: &str,
     value: &str,
+    max_webauthn_bytes: usize,
 ) -> Result<DecodedProof, StellarError> {
     let form = signer.require_supported_form()?;
     let kind = SignerKind::parse_supported(kind)
@@ -90,9 +115,13 @@ pub fn decode_proof(
             .try_into()
             .map(DecodedProof::Ed25519)
             .map_err(|_| StellarError::invalid_input("Ed25519 proof is not 64 bytes")),
-        SignerKind::Webauthn | SignerKind::Delegated | SignerKind::Unsupported => Err(
-            StellarError::invalid_input("this proof kind is not implemented in Gate 0"),
-        ),
+        SignerKind::Webauthn => WebauthnValue::decode(&bytes, max_webauthn_bytes)
+            .map(DecodedProof::Webauthn)
+            .map_err(|_| StellarError::invalid_input("WebAuthn proof has an invalid structure")),
+        SignerKind::Delegated => Err(StellarError::invalid_input(
+            "delegated proofs are not implemented yet",
+        )),
+        SignerKind::Unsupported => Err(StellarError::invalid_input("unknown proof kind")),
     }
 }
 
@@ -113,7 +142,10 @@ pub fn verify_proof(
                 Err(StellarError::authentication_failed())
             }
         }
-        (SignerId::Delegated(_), DecodedProof::Ed25519(_)) => {
+        (SignerId::External { key_data, .. }, DecodedProof::Webauthn(value)) => value
+            .verify(&session_webauthn_challenge(&challenge.message()), key_data)
+            .map_err(|_| StellarError::authentication_failed()),
+        (SignerId::Delegated(_), DecodedProof::Ed25519(_) | DecodedProof::Webauthn(_)) => {
             Err(StellarError::authentication_failed())
         }
     }
@@ -137,6 +169,37 @@ pub fn check_verifier(
                 Ok(kind)
             } else {
                 Err(unsupported(SignerUnsupportedReason::VerifierNotAllowlisted))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::webauthn::WebauthnValue;
+
+    #[test]
+    fn debug_output_carries_no_proof_bytes() {
+        let value = WebauthnValue {
+            authenticator_data: vec![0xab; 37],
+            client_data: br#"{"type":"webauthn.get","challenge":"secret-challenge"}"#.to_vec(),
+            signature: [0xcd; 64],
+        };
+        for printed in [
+            format!("{:?}", DecodedProof::Webauthn(value)),
+            format!("{:?}", DecodedProof::Ed25519([0xef; 64])),
+        ] {
+            for leaked in [
+                "secret-challenge",
+                "171",
+                "205",
+                "239",
+                "abab",
+                "cdcd",
+                "efef",
+            ] {
+                assert!(!printed.contains(leaked), "{printed} contains {leaked}");
             }
         }
     }

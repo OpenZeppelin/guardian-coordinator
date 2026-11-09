@@ -6,11 +6,13 @@ use coordinator_network_api::access::{
 };
 use coordinator_network_api::{Actor, COMMON_ERROR_CODES, Liveness, Member, WireError};
 use coordinator_stellar::auth::{
-    SessionChallenge, check_verifier, decode_proof, sep53_hash, verify_proof,
-    webauthn_session_challenge,
+    SessionChallenge, check_verifier, decode_proof, sep53_hash, session_webauthn_challenge,
+    verify_proof,
 };
 use coordinator_stellar::chain::instance_executable;
-use coordinator_stellar::encoding::{decode_canonical_base64, decode_lower_hex, decode_xdr};
+use coordinator_stellar::encoding::{
+    decode_canonical_base64, decode_lower_hex, decode_xdr, encode_base64,
+};
 use coordinator_stellar::expiry::{check_create_window, check_rule_valid, is_expired, liveness};
 use coordinator_stellar::flows::{
     CreateRequest, account_code, rule_from_simulation, rule_snapshot, snapshot_signers,
@@ -23,6 +25,7 @@ use coordinator_stellar::ledger;
 use coordinator_stellar::proposal::{proposal_id, proposal_id_preimage};
 use coordinator_stellar::rpc::{Simulation, passphrase_matches};
 use coordinator_stellar::signature::verify_approval;
+use coordinator_stellar::webauthn::DEFAULT_MAX_SIG_DATA_BYTES;
 use coordinator_stellar::{STELLAR_ERROR_CODES, StellarError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -152,16 +155,22 @@ const RUN_HERE: &[(&str, Option<&str>)] = &[
 
 const RUN_WITH_POSTGRES: &[(&str, Option<&str>)] = &[("signin", Some("logout"))];
 
+const RUN_ELSEWHERE: &[(&str, &str, &str)] = &[
+    (
+        "live/onchain-verifier-crosscheck",
+        include_str!("vectors.rs"),
+        "fn onchain_crosscheck()",
+    ),
+    (
+        "live/local-webauthn-proof-refused-on-chain",
+        include_str!("local_network.rs"),
+        "fn deployed_verifier_refuses_sign_in_proofs()",
+    ),
+];
 const NOT_RUN: &[(&str, &str)] = &[
-    ("signin/webauthn-", "WebAuthn signers are not built"),
-    ("signatures/webauthn-", "WebAuthn signers are not built"),
     ("signin/delegated-", "delegated signers are not built"),
     ("signatures/delegated-", "delegated signers are not built"),
     ("classic_accounts/", "delegated signers are not built"),
-    (
-        "signin/session-join-second-signer",
-        "the WebAuthn proof is not built; the join itself runs in crates/core/tests/postgres_session_vectors.rs",
-    ),
     (
         "signin/session-join-delegated-signer",
         "the delegated proof is not built; the join itself runs in crates/core/tests/postgres_session_vectors.rs",
@@ -191,16 +200,8 @@ const NOT_RUN: &[(&str, &str)] = &[
         "decoding a submitted entry is client work; the coordinator does not decode entries",
     ),
     (
-        "live/onchain-verifier-crosscheck",
-        "evidence from the vector generator against deployed verifiers",
-    ),
-    (
         "live/host-order-crosscheck",
         "evidence from the vector generator for AuthPayload ordering",
-    ),
-    (
-        "live/local-webauthn-proof-refused-on-chain",
-        "evidence from the vector generator; WebAuthn signers are not built",
     ),
     (
         "live/nonce-consumed-classic-account",
@@ -428,7 +429,7 @@ fn session_messages() {
             assert_eq!(hex::encode(sha2::Sha256::digest(&message)), hash);
         }
         if let Some(bytes) = expected["webauthn_challenge_bytes"].as_str() {
-            assert_eq!(hex::encode(webauthn_session_challenge(&message)), bytes);
+            assert_eq!(hex::encode(session_webauthn_challenge(&message)), bytes);
         }
         if let Some(hash) = expected["sep53_hash"].as_str() {
             assert_eq!(hex::encode(sep53_hash(&message)), hash);
@@ -447,7 +448,7 @@ fn session_messages() {
 }
 
 #[test]
-fn ed25519_login_proofs() {
+fn login_proofs() {
     let allowlists = default_allowlists();
     let mut checked = 0;
     for case in runnable("signin", Some("verify")) {
@@ -459,6 +460,7 @@ fn ed25519_login_proofs() {
                 &signer,
                 s(&request["proof"]["kind"]),
                 s(&request["proof"]["value"]),
+                DEFAULT_MAX_SIG_DATA_BYTES,
             )?;
             if stored.signer_id != s(&request["signer_id"])
                 || hex::encode(stored.nonce) != s(&request["nonce"])
@@ -468,7 +470,7 @@ fn ed25519_login_proofs() {
             verify_proof(&stored, &signer, &proof)?;
             check_verifier(
                 &signer,
-                SignerKind::Ed25519,
+                proof.kind(),
                 verifier_instance(&input["chain"]["verifier_instance"]),
                 &allowlists,
             )
@@ -488,11 +490,11 @@ fn ed25519_login_proofs() {
         checked += 1;
     }
     assert_eq!(checked, runnable("signin", Some("verify")).count());
-    assert_eq!(checked, 22);
+    assert_eq!(checked, 36);
 }
 
 #[test]
-fn ed25519_approvals() {
+fn approvals() {
     let mut checked = 0;
     for case in runnable("signatures", None) {
         let input = &case["input"];
@@ -510,20 +512,26 @@ fn ed25519_approvals() {
             &digest,
             s(&input["request"]["signature"]["kind"]),
             s(&input["request"]["signature"]["value"]),
+            DEFAULT_MAX_SIG_DATA_BYTES,
         );
         if case["expected"].get("error").is_some() {
             assert_error(case, result);
         } else {
-            assert_eq!(
-                hex::encode(result.unwrap().auth_payload_value),
-                s(&case["expected"]["auth_payload_value_hex"]),
-                "{}",
-                case["id"]
-            );
+            let value = result.unwrap().auth_payload_value;
+            let expected = &case["expected"];
+            match expected["auth_payload_value_hex"].as_str() {
+                Some(hex_value) => assert_eq!(hex::encode(&value), hex_value, "{}", case["id"]),
+                None => assert_eq!(
+                    encode_base64(&value),
+                    s(&expected["auth_payload_value_xdr"]),
+                    "{}",
+                    case["id"]
+                ),
+            }
         }
         checked += 1;
     }
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 51);
     assert_eq!(checked, runnable("signatures", None).count());
 }
 
@@ -729,6 +737,16 @@ fn every_case_runs_or_is_listed_as_not_run() {
                 "{id}: no test runs this case; run it or list it in NOT_RUN with a reason"
             );
         }
+    }
+    for (id, source, test) in RUN_ELSEWHERE {
+        assert!(
+            group_cases("live").any(|c| c["id"] == *id),
+            "RUN_ELSEWHERE entry {id} matches no case"
+        );
+        assert!(
+            source.contains(test),
+            "{id} is handled by {test}, which no longer exists"
+        );
     }
     for (prefix, _) in NOT_RUN {
         assert!(
@@ -1049,7 +1067,9 @@ fn live_nonce(case: &Value) {
 fn live_recorded_state() {
     let configured = s(&vectors()["defaults"]["network_passphrase"]);
     let mut checked = 0;
-    for case in runnable("live", None) {
+    for case in
+        runnable("live", None).filter(|c| RUN_ELSEWHERE.iter().all(|(id, _, _)| c["id"] != *id))
+    {
         let id = s(&case["id"]);
         match id {
             "live/network" => {
@@ -1076,4 +1096,89 @@ fn live_recorded_state() {
         checked += 1;
     }
     assert_eq!(checked, 22);
+}
+
+fn vector(id: &str) -> &'static Value {
+    let group = id.split('/').next().unwrap();
+    group_cases(group)
+        .find(|c| c["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not in the vector file"))
+}
+
+fn external_key_data(signer_id: &str) -> Vec<u8> {
+    match SignerId::parse(signer_id).unwrap() {
+        SignerId::External { key_data, .. } => key_data,
+        SignerId::Delegated(_) => panic!("{signer_id}: the crosscheck covers external signers"),
+    }
+}
+
+#[test]
+fn onchain_crosscheck() {
+    let case = vector("live/onchain-verifier-crosscheck");
+    let results = case["expected"]["results"].as_array().unwrap();
+    for result in results {
+        let id = s(&result["vector"]);
+        let input = &vector(id)["input"];
+        let (payload, signer_id, value, accepted) = match s(&result["purpose"]) {
+            "approval" => {
+                let digest: [u8; 32] = hex::decode(s(&input["proposal"]["auth_digest"]))
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                let signer_id = s(&input["acting_signer"]["signer_id"]);
+                let signature = &input["request"]["signature"];
+                let accepted = verify_approval(
+                    SignerKind::parse_supported(s(&input["acting_signer"]["kind"])).unwrap(),
+                    &external_key_data(signer_id),
+                    &digest,
+                    s(&signature["kind"]),
+                    s(&signature["value"]),
+                    DEFAULT_MAX_SIG_DATA_BYTES,
+                )
+                .is_ok();
+                (digest.to_vec(), signer_id, s(&signature["value"]), accepted)
+            }
+            "authentication" => {
+                let stored = challenge(&input["stored_challenge"]);
+                let request = &input["request"];
+                let signer_id = s(&request["signer_id"]);
+                let signer = SignerId::parse(signer_id).unwrap();
+                let accepted = decode_proof(
+                    &signer,
+                    s(&request["proof"]["kind"]),
+                    s(&request["proof"]["value"]),
+                    DEFAULT_MAX_SIG_DATA_BYTES,
+                )
+                .and_then(|proof| verify_proof(&stored, &signer, &proof))
+                .is_ok();
+                (
+                    Sha256::digest(stored.message()).to_vec(),
+                    signer_id,
+                    s(&request["proof"]["value"]),
+                    accepted,
+                )
+            }
+            other => panic!("{id}: unknown purpose {other}"),
+        };
+        let mut arguments = payload;
+        arguments.extend(external_key_data(signer_id));
+        arguments.extend(decode_canonical_base64(value).unwrap());
+        assert_eq!(
+            hex::encode(Sha256::digest(&arguments)),
+            s(&result["arguments_sha256"]),
+            "{id}: the vector no longer matches the recorded call"
+        );
+        let verdict = if accepted { "accepted" } else { "refused" };
+        assert_eq!(verdict, s(&result["guardian"]), "{id}");
+        if accepted {
+            let chain_must = match s(&result["purpose"]) {
+                "approval" => "accepted",
+                _ => "refused",
+            };
+            assert_eq!(s(&result["chain"]), chain_must, "{id}: SIG-10 / AUTH-10");
+        }
+    }
+    assert_eq!(results.len(), 58);
+    assert_eq!(case["expected"]["sig10_violations"], 0);
+    assert_eq!(case["expected"]["auth10_violations"], 0);
 }

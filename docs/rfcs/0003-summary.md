@@ -68,9 +68,9 @@ decision. In about two days of AI-assisted work:
   account contracts, for Ed25519 signers: login, registering an account,
   creating and approving proposals, getting the signatures for submission,
   cancel and expiry. Every Accounts UI test vector case for a built feature
-  runs in the tests (262 of 422); the other 160 cover WebAuthn and delegated
-  signers, which are not built yet, and checks the client makes. Each is
-  listed with its reason.
+  runs in the tests (315 of 422, with passkey signers added); the other 107
+  cover delegated signers, which are not built yet, and checks the client
+  makes. Each is listed with its reason.
 - **EVM flows run** through the same core, with a TypeScript client tested
   against a local EVM chain using mock contracts. Adding EVM needed two small,
   general changes to the shared interface and no chain-specific code in the

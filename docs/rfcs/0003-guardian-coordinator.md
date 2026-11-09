@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Draft |
 | **Audience** | Guardian team, Accounts UI team (first client), operators |
-| **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8). Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
+| **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8); WebAuthn (passkey) signers are built (section 10.9); CI runs every suite. Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
 | **Review sought** | Acceptance of Decision 1b on the Gate 0 evidence; the ownership and visibility decision for 1c (Q5, Q12); the proposed spec amendments, including the new `not_found` code (Q1, Q3, Q13); the second-reviewer assignment (sections 2, 10 and 12) |
 | **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 report in its `GATE0.md`, copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
 
@@ -1050,10 +1050,11 @@ error mapping (section 10.6):
   per proposal when observing lifecycle.
 - Error codes are listed per OpenAPI document, not per HTTP status.
 
-**Not built:** WebAuthn and delegated signers and SEP-53 login; the operator
-surface; the TypeScript client; LIM-17 rate limits; the LIFE-6 sweep; pagination;
+**Not built:** delegated signers and SEP-53 login (WebAuthn signers were added
+on 2026-11-09, section 10.9; CI was added the same day); the operator surface;
+the Stellar TypeScript client; LIM-17 rate limits; the LIFE-6 sweep; pagination;
 the pending-proposal limit; NET-6 rechecks and NET-14; `degraded` health;
-Postgres TLS; metrics; deployment; CI; testnet runs.
+Postgres TLS; metrics; deployment; testnet runs.
 
 **Copied modules and owners.** `PROVENANCE.md` records every copied file with
 its Guardian source path, commit and change. No owners are assigned (Q12).
@@ -1167,6 +1168,48 @@ proposer) moved into pure functions in `network-api`, and Stellar's
 create-request checks, rule reading, account code check and passphrase check
 became pure functions the async flows call. No new defect was found by the
 added cases.
+
+### 10.9 WebAuthn (passkey) signers (2026-11-09)
+
+Feature 001 (`speckit/features/001-stellar-webauthn-signers/`) adds passkey
+signers to the Stellar family for login, session joins, create and approve
+**[RAN]**. All passkey checks are in one pure module (`crates/stellar/src/webauthn.rs`):
+strict XDR decoding of the assertion, strict client-data parsing, the challenge
+compared as a string, flag checks, low-S and range checks, and P-256
+verification over the WebAuthn prehash (spec SIG-4). The login and approval
+paths dispatch to it; core and storage do not change. One interface change:
+`Network::decode_login_proof` now receives the request's network, so the
+LIM-3 size limit (`webauthn_sig_data_max_bytes`, default 4,096) is per network.
+
+Evidence:
+
+- the 50 offline WebAuthn vector cases and the passkey session join run; 315
+  of the 422 vector cases now run, and the 107 not run are delegated-signer
+  work (58), client work (44) and generator evidence (5);
+- the generator's recorded crosscheck against the deployed verifiers replays
+  offline: for all 58 results the argument hash and the coordinator's verdict
+  match the recording, so no accepted approval is one the chain refuses (SIG-10)
+  and no accepted login proof is one the verifier accepts as an authorization
+  (AUTH-10);
+- the local deployment of the verifier refuses both recorded login-proof
+  probes with `Error(Contract, #3114)`, and returns `true` for the recorded
+  positive control;
+- on the local network, an Ed25519 key and a passkey collect a proposal on an
+  account with a threshold policy of 2; a submission with one signature is
+  applied and fails, and the submission with both executes. The test-only
+  submission harness builds the V2 entry, the auth digest and the AuthPayload in
+  host order, each checked against the spec's vectors;
+- 16 end-to-end tests cover login, refusals, approvals, create, the PROP-16 and
+  PROP-13 cases, the AS-5.4 swap attempt and session joins.
+
+Found during the work: the account contract canonicalizes signer keys through
+the verifier at construction, so an `unsupported` signer cannot be created on
+chain with the pinned verifiers; the AS-14 case is produced by running the
+coordinator with an allowlist that lacks the WebAuthn hash. Client data is
+parsed as SIG-4 requires, including deeply nested members other than `type` and
+`challenge`, which are skipped. A manual testnet workflow
+(`.github/workflows/testnet-webauthn.yml`) runs the SC-006 scenarios; it has not
+run yet and needs the `STELLAR_TESTNET_SOURCE_SECRET` repository secret.
 
 ## 11. Future convergence with Guardian (non-goal)
 
@@ -1304,6 +1347,8 @@ existing requirements:
 | A stale cookie locked a browser out; "explicit reset" undefined | logout always clears the cookie (sections 4.3 and 5.2, SESS amendment row, Q1); client recovery by logout and login; section 10.8 |
 | Most vector cases did not run | every case for a built feature runs, the rest are listed with reasons, and a coverage test pins the file (section 10.8) |
 | Prototype published | header points at the private repository |
+| WebAuthn signers built (feature 001) | section 10.9; `decode_login_proof` receives the network; not-built list updated |
+| CI added | `.github/workflows/ci.yml` runs every suite; not-built list updated |
 
 ### Revision 4 changes
 

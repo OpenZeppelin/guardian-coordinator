@@ -38,7 +38,7 @@ No open clarifications: research.md resolves every design question (R1 to R12).
 
 | Principle | Gate | Status |
 |---|---|---|
-| I. Product boundary | The coordinator does not build, sign or submit transactions. The submission harness is test code, and the probes are read-only simulations | Pass (R8, R11) |
+| I. Product boundary | The coordinator does not build, sign or submit transactions. The submission harness (`crates/server/tests/common/stellar_submit.rs`) is test code that plays the client's role, outside every production crate; the invariant "no code path builds, signs or submits a transaction" applies to the service, and this test harness is the documented exception. The probes are read-only simulations | Pass (R8, R11) |
 | II. Network isolation | All WebAuthn code is in `crates/stellar`; core is untouched | Pass (R5) |
 | III. Atomic records | Every check runs before the existing atomic units; refusals write nothing | Pass (FR-011, R9) |
 | IV. Auth and errors | A signer joins only through its own verified proof; every error uses an existing registered code | Pass (contracts/) |
@@ -84,7 +84,7 @@ crates/server/tests/
 ├── common/stellar_submit.rs # NEW: simulate, digest, AuthPayload in host order, sign, send, poll
 └── stellar_webauthn.rs      # NEW: User Stories 1 to 5 end to end, the refusal classes and execution
 
-scripts/stellar-local.sh     # passkey account (A, P, unsupported U, threshold 2), native SAC funding, source seed
+scripts/stellar-local.sh     # passkey account (A, P, threshold 2), native SAC funding, source key
 scripts/stellar-testnet-fixture.sh       # NEW: testnet account with registry verifiers and policy (SC-006)
 .github/workflows/testnet-webauthn.yml   # NEW: manual testnet gate (SC-006)
 crates/server/Cargo.toml     # dev-dependencies p256, stellar-xdr, sha2, base64 (workspace)
@@ -101,7 +101,7 @@ CI and this feature's documents), so each step below is a reviewable diff.
 Each step leaves the tree green.
 
 1. **Fixture**: extend `stellar-local.sh` with:
-   - the passkey account (signers A, P and U, threshold policy 2);
+   - the passkey account (signers A and P, threshold policy 2);
    - native asset contract funding;
    - the source seed.
 
@@ -127,7 +127,7 @@ Each step leaves the tree green.
 7. **End to end**:
    - `common/passkey.rs`;
    - `stellar_webauthn.rs` for User Stories 1, 3 (including the restart case of
-     R13 and the `unsupported` snapshot signer U), 4 and 5;
+     R13 and the `unsupported` snapshot case by the same restart), 4 and 5;
    - the four refusal classes (R9).
 8. **Execution**: `common/stellar_submit.rs` (R11) and the AS-7 run (User
    Story 2, SC-002).

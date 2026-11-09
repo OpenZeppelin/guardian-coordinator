@@ -26,11 +26,13 @@ scripts/test-stellar-local.sh  # RPC client against a local Stellar network
 scripts/test-e2e.sh            # HTTP flows against Postgres, local Stellar and Anvil
 models/session-auth/check.sh   # TLA+ model of session join, rotation and revocation
 scripts/test-evm-client.sh     # EVM TypeScript client against the server on Anvil
+scripts/test-testnet-webauthn.sh  # passkey scenarios on Stellar testnet; needs STELLAR_TESTNET_SOURCE_SECRET
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these on every pull request and
-push to `main`, with the Stellar CLI, Foundry, the quickstart image and
-tla2tools pinned to the versions used locally.
+CI (`.github/workflows/ci.yml`) runs all of these except the testnet script on
+every pull request and push to `main`, with the Stellar CLI, Foundry, the quickstart image and
+tla2tools pinned to the versions used locally. The testnet script runs from
+the manual `Testnet WebAuthn` workflow.
 
 Running the server needs `GUARDIAN_DATABASE_URL` and `GUARDIAN_DEPLOYMENT_ID`;
 `GUARDIAN_STELLAR_CONFIG` and `GUARDIAN_EVM_CONFIG` point at JSON files of

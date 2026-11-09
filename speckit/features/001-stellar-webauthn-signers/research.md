@@ -63,12 +63,12 @@ against every vector: duplicate members, a backslash anywhere, escaped
 challenges, an array at the top level, a non-string type, invalid UTF-8, extra
 members and member order.
 
-**Recorded deviation**: serde_json refuses nesting deeper than 128 levels.
-Client data within 1,024 bytes could be valid JSON that deep, which SIG-4 step
-3 would accept. This is stricter than the spec, so SIG-10 still holds, and
-real assertions are flat. It is recorded in `docs/contract-changes.md` rather
-than lifted with `unbounded_depth`, which would change serde_json for the whole
-workspace.
+**Nesting**: an early draft assumed serde_json's 128-level recursion limit
+would refuse deeply nested client data. The implementation review found that
+members read as `IgnoredAny` are skipped without a depth count, so nested
+members other than `type` and `challenge` are accepted at any depth, as SIG-4
+step 3 requires; the unit test `deeply_nested_other_members_are_accepted` pins
+this. No deviation remains.
 
 **Alternatives considered**: comparing decoded challenge bytes. The spec
 forbids it, because decoding would admit padding and the standard alphabet.
@@ -179,25 +179,33 @@ amended accordingly.
 ## R10. Local fixture with a passkey signer (SC-002, User Story 2)
 
 **Decision**: `scripts/stellar-local.sh` deploys a second account whose rule 0
-has three signers and a threshold policy of 2:
+has two signers and a threshold policy of 2:
 - signer A: the existing Ed25519 seed `0x44`, under the Ed25519 verifier;
-- signer P: a software passkey with a fixed P-256 test key and a 16-byte
-  credential id, under the WebAuthn verifier;
-- signer U: a 65-byte P-256 key under the Ed25519 verifier, which classifies
-  as `unsupported`. It serves User Story 3 scenario 5 and AS-14; two of three
-  signers can still execute.
+- signer P: the vector test key `p256_a` with the spec's 16-byte credential id
+  (16 × `0xcc`), under the WebAuthn verifier.
 
 The script also:
-- deploys the native asset contract if quickstart lacks it, and funds the
-  passkey account through it;
-- friendbot-funds a fixed, published test source seed for the harness;
-- exports `STELLAR_LOCAL_PASSKEY_ACCOUNT`, the policy address and
-  `STELLAR_LOCAL_SOURCE_SECRET`.
+- deploys the native asset contract if needed, and funds the passkey account
+  through it;
+- funds a local test source key;
+- exports the account, the policy, the passkey key data, the native asset
+  contract and the source secret.
 
-**Check**: step 1 confirms the policy install parameters by reading rule 0 back
-(policy count 1) and by simulating `get_threshold` on the policy contract for
-rule 0, which must return 2. `parse_context_rule` keeps only `policy_count`, so
-the rule read alone cannot show the threshold.
+**Found during setup**:
+- The constructor takes `policies: Map<Address, Val>`, so the CLI needs the
+  policy value in ScVal JSON form:
+  `{"map":[{"key":{"symbol":"threshold"},"val":{"u32":2}}]}`.
+- A third signer with a 65-byte key under the Ed25519 verifier cannot exist on
+  chain. The account canonicalizes every key through its verifier at
+  construction, and the Ed25519 verifier traps.
+- The AS-14 and PROP-13 case (an `unsupported` signer in the snapshot) is
+  therefore produced the same way as R13: the coordinator restarts with a
+  WebAuthn allowlist that lacks the verifier hash, so P classifies as
+  `unsupported`.
+
+**Check**: `passkey_fixture_has_two_signers_and_threshold_two` reads rule 0
+back (signers A and P, policy count 1) and simulates `get_threshold`, which
+returns 2. It passed on 2026-11-09.
 
 ## R11. On-chain execution harness (SC-002, User Story 2 scenario 5)
 

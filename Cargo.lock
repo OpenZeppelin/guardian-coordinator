@@ -280,6 +280,7 @@ name = "coordinator-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "coordinator-core",
  "coordinator-evm",
@@ -287,8 +288,12 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "k256",
+ "p256",
  "reqwest",
  "serde_json",
+ "sha2 0.10.9",
+ "stellar-strkey",
+ "stellar-xdr",
  "tokio",
  "tracing",
  "tracing-subscriber",

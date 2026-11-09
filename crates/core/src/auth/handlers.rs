@@ -172,7 +172,9 @@ async fn verify<N: Network>(
     state.network.check_network(&body.network)?;
     let signer = state.network.parse_login_signer(&body.signer_id)?;
     let nonce = parse_nonce(&body.nonce)?;
-    let proof = state.network.decode_login_proof(&signer, body.proof)?;
+    let proof = state
+        .network
+        .decode_login_proof(&body.network, &signer, body.proof)?;
 
     let now = Utc::now();
     let signer_id = state.network.signer_id(&signer);

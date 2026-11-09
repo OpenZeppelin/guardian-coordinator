@@ -529,6 +529,7 @@ impl Proposals for StellarFamily {
             &snapshot_kind,
             &digest,
             &request.signature,
+            network.config.webauthn_sig_data_max_bytes,
         )?;
 
         Ok(Admission {
@@ -567,7 +568,17 @@ impl Proposals for StellarFamily {
                 detail: "stored auth digest is invalid".into(),
             }
         })?;
-        approval(&actor.signer_id, &actor.signer_kind, &digest, &signature)
+        let max_webauthn_bytes = self
+            .network(&proposal.account.network)?
+            .config
+            .webauthn_sig_data_max_bytes;
+        approval(
+            &actor.signer_id,
+            &actor.signer_kind,
+            &digest,
+            &signature,
+            max_webauthn_bytes,
+        )
     }
 
     async fn observe(
@@ -688,6 +699,7 @@ fn approval(
     snapshot_kind: &str,
     digest: &[u8; 32],
     signature: &ProofInput,
+    max_webauthn_bytes: usize,
 ) -> Result<AcceptedSignature, StellarError> {
     let signer = SignerId::parse(signer_id)?;
     let SignerId::External { key_data, .. } = &signer else {
@@ -697,7 +709,14 @@ fn approval(
     };
     let kind = crate::ids::SignerKind::parse_supported(snapshot_kind)
         .ok_or(StellarError::Common(CommonError::SignerNotAuthorized))?;
-    let verified = verify_approval(kind, key_data, digest, &signature.kind, &signature.value)?;
+    let verified = verify_approval(
+        kind,
+        key_data,
+        digest,
+        &signature.kind,
+        &signature.value,
+        max_webauthn_bytes,
+    )?;
     Ok(AcceptedSignature {
         signer_id: signer_id.to_owned(),
         kind: kind.as_str().to_owned(),

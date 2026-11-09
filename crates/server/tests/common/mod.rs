@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 pub mod evm;
+pub mod passkey;
 pub mod stellar;
+pub mod stellar_submit;
 
 use std::net::SocketAddr;
 
@@ -28,30 +30,46 @@ pub fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set; run scripts/test-e2e.sh"))
 }
 
+pub const WEBAUTHN_VERIFIER_WASM: &str =
+    "e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76";
+
+fn rpc_timeout() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("COORDINATOR_TEST_RPC_TIMEOUT_SECS").map_or(1, |secs| secs.parse().unwrap()),
+    )
+}
+
 pub async fn start() -> String {
+    start_with_webauthn_allowlist(&[WEBAUTHN_VERIFIER_WASM]).await
+}
+
+pub async fn start_with_webauthn_allowlist(webauthn: &[&str]) -> String {
     let stellar = StellarConfig::from_json(
         &json!({"networks": [{
             "name": NETWORK,
             "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
             "rpc_urls": [env("STELLAR_LOCAL_RPC_URL")],
             "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
-            "webauthn_verifier_wasm_hashes": ["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]
+            "webauthn_verifier_wasm_hashes": webauthn
         }]})
         .to_string(),
     )
     .unwrap()
-    .with_rpc_timeout(std::time::Duration::from_secs(1));
-    let mut evm = EvmConfig::from_json(
-        &json!({"chains": [{
-            "chain_id": 31337,
-            "rpc_urls": [env("EVM_LOCAL_RPC_URL")],
-            "entrypoint": env("EVM_LOCAL_ENTRYPOINT")
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    .with_rpc_timeout(rpc_timeout());
+    let mut evm = match std::env::var("EVM_LOCAL_RPC_URL") {
+        Ok(rpc_url) => EvmConfig::from_json(
+            &json!({"chains": [{
+                "chain_id": 31337,
+                "rpc_urls": [rpc_url],
+                "entrypoint": env("EVM_LOCAL_ENTRYPOINT")
+            }]})
+            .to_string(),
+        )
+        .unwrap(),
+        Err(_) => EvmConfig::default(),
+    };
     for chain in evm.chains.values_mut() {
-        chain.timeout = std::time::Duration::from_secs(1);
+        chain.timeout = rpc_timeout();
     }
     let app = build_app(AppConfig {
         database_url: CredentialUrl::new(env("COORDINATOR_TEST_DATABASE_URL")),

@@ -221,7 +221,8 @@ problems; both are fixed (RFC 0003 section 10.8).
 
 ### What the prototype does not have
 
-- Signer kinds: WebAuthn and delegated (G-address) signers, and SEP-53 login.
+- Signer kinds: delegated (G-address) signers and SEP-53 login. WebAuthn signers
+  were added on 2026-11-09 (feature 001, RFC 0003 section 10.9).
 - Operator surface: operator login, pause and unpause endpoints, dashboard.
 - Client: the TypeScript client package, and browser or Node cookie ordering.
 - Limits and lifecycle: per-endpoint rate limits (LIM-17), the background

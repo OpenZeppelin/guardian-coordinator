@@ -7,6 +7,7 @@ use serde::Deserialize;
 use crate::encoding::decode_lower_hex_32;
 use crate::ids::{NetworkName, VerifierAllowlists, network_id};
 use crate::rpc::{DEFAULT_TIMEOUT, RpcConfig};
+use crate::webauthn::DEFAULT_MAX_SIG_DATA_BYTES;
 
 pub const DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS: u32 = 121_680;
 
@@ -19,6 +20,7 @@ struct RawNetwork {
     ed25519_verifier_wasm_hashes: Vec<String>,
     webauthn_verifier_wasm_hashes: Vec<String>,
     max_proposal_lifetime_ledgers: Option<u32>,
+    webauthn_sig_data_max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +37,7 @@ pub struct NetworkConfig {
     pub rpc: RpcConfig,
     pub allowlists: VerifierAllowlists,
     pub max_proposal_lifetime_ledgers: u32,
+    pub webauthn_sig_data_max_bytes: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -88,6 +91,14 @@ impl StellarConfig {
             if !allowlists.ed25519.is_disjoint(&allowlists.webauthn) {
                 return Err(format!("network {name}: verifier allowlists overlap"));
             }
+            let webauthn_sig_data_max_bytes = network
+                .webauthn_sig_data_max_bytes
+                .unwrap_or(DEFAULT_MAX_SIG_DATA_BYTES);
+            if webauthn_sig_data_max_bytes == 0 {
+                return Err(format!(
+                    "network {name}: webauthn_sig_data_max_bytes must be positive"
+                ));
+            }
             let config = NetworkConfig {
                 network_id: network_id(&network.network_passphrase),
                 rpc: RpcConfig {
@@ -105,6 +116,7 @@ impl StellarConfig {
                 max_proposal_lifetime_ledgers: network
                     .max_proposal_lifetime_ledgers
                     .unwrap_or(DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS),
+                webauthn_sig_data_max_bytes,
                 name: name.clone(),
             };
             if networks.insert(name.as_str().to_owned(), config).is_some() {
@@ -125,5 +137,30 @@ impl StellarConfig {
             network.rpc.timeout = timeout;
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(extra: &str) -> Result<StellarConfig, String> {
+        StellarConfig::from_json(&format!(
+            r#"{{"networks":[{{"name":"stellar-local","network_passphrase":"Standalone Network ; February 2017","rpc_urls":["http://localhost:8000/rpc"],"ed25519_verifier_wasm_hashes":[],"webauthn_verifier_wasm_hashes":[]{extra}}}]}}"#
+        ))
+    }
+
+    fn sig_data_limit(extra: &str) -> usize {
+        config(extra).unwrap().networks["stellar-local"].webauthn_sig_data_max_bytes
+    }
+
+    #[test]
+    fn webauthn_sig_data_limit_defaults_and_overrides() {
+        assert_eq!(sig_data_limit(""), DEFAULT_MAX_SIG_DATA_BYTES);
+        assert_eq!(
+            sig_data_limit(r#","webauthn_sig_data_max_bytes":2048"#),
+            2048
+        );
+        assert!(config(r#","webauthn_sig_data_max_bytes":0"#).is_err());
     }
 }

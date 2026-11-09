@@ -21,11 +21,23 @@ pub struct StellarFamily {
     networks: BTreeMap<String, StellarNetwork>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(
+    description = "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`."
+)]
 pub struct ProofInput {
     pub kind: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for ProofInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProofInput")
+            .field("kind", &self.kind)
+            .field("value_chars", &self.value.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -122,10 +134,12 @@ impl Network for StellarFamily {
 
     fn decode_login_proof(
         &self,
+        network: &str,
         signer: &SignerId,
         proof: ProofInput,
     ) -> Result<DecodedProof, StellarError> {
-        decode_proof(signer, &proof.kind, &proof.value)
+        let max_webauthn_bytes = self.network(network)?.config.webauthn_sig_data_max_bytes;
+        decode_proof(signer, &proof.kind, &proof.value, max_webauthn_bytes)
     }
 
     fn verify_login_proof(
@@ -144,9 +158,7 @@ impl Network for StellarFamily {
         proof: &DecodedProof,
     ) -> Result<&'static str, StellarError> {
         let network = self.network(network)?;
-        let proof_kind = match proof {
-            DecodedProof::Ed25519(_) => SignerKind::Ed25519,
-        };
+        let proof_kind = proof.kind();
         let SignerId::External { verifier, .. } = signer else {
             return Err(StellarError::invalid_input(
                 "delegated login is not implemented in Gate 0",

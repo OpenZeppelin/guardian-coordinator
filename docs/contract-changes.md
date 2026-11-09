@@ -27,7 +27,9 @@ stale). Each item names whether it needs agreement before production.
 
 | Change | Source | Needs agreement |
 |---|---|---|
-| Only Ed25519 signers in Gate 0; WebAuthn and delegated proofs and signatures return `invalid_input` with a "not implemented in Gate 0" detail | Gate 0 scope | no (temporary) |
+| Ed25519 and WebAuthn (passkey) signers are accepted for login, session joins, create and approve (feature 001). A WebAuthn proof or signature is `{"kind": "webauthn", "value": <standard base64 of the XDR WebAuthnSigData>}`; the assertion's challenge is base64url (no padding) of the issued message's first line followed by SHA-256 of the message (79 characters) for login, and of the 32-byte auth digest (43 characters) for a signature. Errors per AUTH-4 and SIG-2: structure or over-limit values are `invalid_input` (login) or `invalid_stellar_proposal` `webauthn_sig_data_invalid` (signature); failed checks are `authentication_failed` (login) or `invalid_proposal_signature` (signature) | spec AUTH-4, SIG-2, SIG-4, LIM-3 | no |
+| Delegated (G-address) proofs and signatures return `invalid_input` ("not implemented yet") | not built | no (temporary) |
+| Each Stellar network's config accepts an optional `webauthn_sig_data_max_bytes` (default 4096), the LIM-3 limit on a decoded WebAuthn value | LIM-3 | no |
 | No pagination yet; the list response is `{proposals: [...]}` as in PROP-22 | Q3 open | yes, Q3 |
 | No per-endpoint rate limits (LIM-17) yet | Gate 0 scope | no (temporary) |
 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (LIFE-13 says delete) | RFC 0003 6.3 | yes, Q15 |

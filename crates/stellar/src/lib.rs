@@ -11,5 +11,6 @@ pub mod ledger;
 pub mod proposal;
 pub mod rpc;
 pub mod signature;
+pub mod webauthn;
 
 pub use error::{STELLAR_ERROR_CODES, StellarError};

@@ -152,3 +152,92 @@ async fn passphrase_mismatch_and_dead_urls_are_rpc_unavailable() {
         "fallback to the second URL"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn passkey_fixture_has_two_signers_and_threshold_two() {
+    let rpc = rpc();
+    let account = contract("STELLAR_LOCAL_PASSKEY_ACCOUNT");
+    let Simulation::Returned { value, .. } = rpc
+        .simulate_view(&account, "get_context_rule", vec![ScVal::U32(0)])
+        .await
+        .unwrap()
+    else {
+        panic!("rule 0 simulation failed");
+    };
+    let rule = parse_context_rule(&value).unwrap();
+    assert_eq!(rule.policy_count, 1);
+    let ids: Vec<String> = rule.signers.iter().map(|s| s.id.to_string()).collect();
+    let expected = [
+        SignerId::External {
+            verifier: contract("STELLAR_LOCAL_ED25519_VERIFIER"),
+            key_data: hex::decode(SIGNER_A).unwrap(),
+        },
+        SignerId::External {
+            verifier: contract("STELLAR_LOCAL_WEBAUTHN_VERIFIER"),
+            key_data: hex::decode(env("STELLAR_LOCAL_PASSKEY_KEY_DATA")).unwrap(),
+        },
+    ]
+    .map(|id| id.to_string());
+    assert_eq!(ids, expected);
+
+    match rpc
+        .simulate_view(
+            &contract("STELLAR_LOCAL_THRESHOLD_POLICY"),
+            "get_threshold",
+            vec![ScVal::U32(0), ScVal::Address(account.to_sc_address())],
+        )
+        .await
+        .unwrap()
+    {
+        Simulation::Returned { value, .. } => assert_eq!(value, ScVal::U32(2)),
+        other => panic!("get_threshold simulation failed: {other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a local Stellar network: scripts/test-stellar-local.sh"]
+async fn deployed_verifier_refuses_sign_in_proofs() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("vectors/guardian-stellar-test-vectors.json")).unwrap();
+    let case = vectors["live"]["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "live/local-webauthn-proof-refused-on-chain")
+        .unwrap();
+    let bytes = |raw: &[u8]| ScVal::Bytes(raw.to_vec().try_into().unwrap());
+    let rpc = rpc();
+    let verifier = contract("STELLAR_LOCAL_WEBAUTHN_VERIFIER");
+    let calls = case["input"]["calls"].as_array().unwrap();
+    let results = case["expected"]["results"].as_array().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(results.len(), calls.len());
+    for (call, expected) in calls.iter().zip(results) {
+        assert_eq!(call["probe"], expected["probe"]);
+        let args = vec![
+            bytes(&hex::decode(call["signature_payload"].as_str().unwrap()).unwrap()),
+            bytes(&hex::decode(call["key_data"].as_str().unwrap()).unwrap()),
+            bytes(
+                &coordinator_stellar::encoding::decode_canonical_base64(
+                    call["sig_data_xdr"].as_str().unwrap(),
+                )
+                .unwrap(),
+            ),
+        ];
+        let outcome = rpc.simulate_view(&verifier, "verify", args).await.unwrap();
+        match (expected["chain"].as_str().unwrap(), outcome) {
+            ("refused", Simulation::Failed { error, .. }) => assert!(
+                error.contains(expected["chain_result"].as_str().unwrap()),
+                "{}: {error}",
+                call["probe"]
+            ),
+            ("accepted", Simulation::Returned { value, .. }) => {
+                assert_eq!(value, ScVal::Bool(true), "{}", call["probe"])
+            }
+            (expected, outcome) => {
+                panic!("{}: expected {expected}, got {outcome:?}", call["probe"])
+            }
+        }
+    }
+}

@@ -1244,6 +1244,7 @@
       },
       "ProofInput": {
         "type": "object",
+        "description": "A login proof or a signature. `kind` is `ed25519` (value: standard base64 of the 64-byte signature) or `webauthn` (value: standard base64 of the XDR WebAuthnSigData map; at most webauthn_sig_data_max_bytes, default 4096). The kind must match the signer: its key data for a proof, its rule snapshot kind for a signature. WebAuthn errors: an over-limit or malformed value is `invalid_input` for a login proof and `invalid_stellar_proposal` with reason `webauthn_sig_data_invalid` for a signature; a value that fails verification is `authentication_failed` for a login proof and `invalid_proposal_signature` for a signature; a signature kind other than the snapshot kind is `invalid_stellar_proposal` with reason `signature_kind_mismatch`.",
         "required": [
           "kind",
           "value"

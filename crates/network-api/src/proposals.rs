@@ -41,12 +41,22 @@ pub struct Registration<S, D> {
     pub details: D,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AcceptedSignature {
     pub signer_id: String,
     pub kind: String,
     pub value: Vec<u8>,
     pub details: serde_json::Value,
+}
+
+impl std::fmt::Debug for AcceptedSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcceptedSignature")
+            .field("signer_id", &self.signer_id)
+            .field("kind", &self.kind)
+            .field("value_bytes", &self.value.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,13 +72,24 @@ pub struct Admission<F, S> {
     pub observed_ledger: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StoredSignature {
     pub signer_id: String,
     pub kind: String,
     pub value: Vec<u8>,
     pub details: serde_json::Value,
     pub signed_at_ms: i64,
+}
+
+impl std::fmt::Debug for StoredSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredSignature")
+            .field("signer_id", &self.signer_id)
+            .field("kind", &self.kind)
+            .field("value_bytes", &self.value.len())
+            .field("signed_at_ms", &self.signed_at_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -259,6 +259,7 @@ impl Network for EvmFamily {
 
     fn decode_login_proof(
         &self,
+        _network: &str,
         _signer: &[u8; 20],
         proof: ProofInput,
     ) -> Result<[u8; 65], EvmError> {

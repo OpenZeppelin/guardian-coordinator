@@ -36,6 +36,7 @@ pub trait Network: Send + Sync + 'static {
 
     fn decode_login_proof(
         &self,
+        network: &str,
         signer: &Self::Signer,
         proof: Self::LoginProof,
     ) -> Result<Self::DecodedProof, Self::Error>;
