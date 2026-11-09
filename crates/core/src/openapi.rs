@@ -141,7 +141,7 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
 
     let unauth_errors: &[u16] = &[400, 405, 413, 429, 500];
     let verify_errors: &[u16] = &[400, 401, 405, 409, 413, 500, 502];
-    let logout_errors: &[u16] = &[400, 405, 409, 413, 500];
+    let logout_errors: &[u16] = &[400, 405, 413, 500];
     let write_errors: &[u16] = &[400, 401, 403, 404, 405, 409, 413, 500, 502];
     let read_errors: &[u16] = &[400, 401, 403, 404, 405, 500, 502];
     let ops = vec![

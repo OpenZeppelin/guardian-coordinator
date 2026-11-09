@@ -4,9 +4,9 @@
 |---|---|
 | **Status** | Draft |
 | **Audience** | Guardian team, Accounts UI team (first client), operators |
-| **Revision** | 4 (2026-10-22): Gate 0 completed. Results and conformance gaps added (section 10.5); interface section updated to the as-built design; Decision 1b proposed for acceptance; Decision 1c evidence recorded; estimates revised. Revision history is in Appendix D |
+| **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8). Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
 | **Review sought** | Acceptance of Decision 1b on the Gate 0 evidence; the ownership and visibility decision for 1c (Q5, Q12); the proposed spec amendments, including the new `not_found` code (Q1, Q3, Q13); the second-reviewer assignment (sections 2, 10 and 12) |
-| **Prototype** | local repository `guardian-coordinator`, not yet published; Gate 0 report in its `GATE0.md`, copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
+| **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 report in its `GATE0.md`, copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
 
 | **Inputs** | Accounts UI requirements spec `GUARDIAN_STELLAR_REQUIREMENTS_SPEC.md` (2026-10-20, in the **private** `openzeppelin-accounts-ui` repository; a public summary is Appendix C); Guardian's EVM feature [`speckit/features/001-evm-proposal-support/`](https://github.com/OpenZeppelin/guardian/tree/07623a22/speckit/features/001-evm-proposal-support) |
 | **Code baseline** | Guardian `main` at [`07623a22`](https://github.com/OpenZeppelin/guardian/tree/07623a22). Every `file:line` below is against that commit |
@@ -520,15 +520,20 @@ race handling amends Stellar SESS-6, SESS-11 and SESS-16 and requires Q1 agreeme
   A conflict leaves the challenge unused, subject to its original expiry.
   The client can retry verify after the winning response has installed the
   current cookie. Retries are bounded and use `session_changed`, not arbitrary
-  401 responses. If no usable session remains, the client explicitly resets
-  the session and starts authentication again.
-- **Cookie ordering.** The browser integration serializes verify, logout and
-  explicit reset for each family and network across its tabs. This also covers
-  concurrent initial logins with no cookie and delayed logout responses. A
-  stale-token logout must not clear a newer cookie; it returns `session_changed`
-  without `Set-Cookie`. Explicit reset may clear the cookie only as a serialized
-  client action. Node clients apply equivalent ordering in their cookie jar.
-  The SDK integration contract and browser tests must demonstrate this before
+  401 responses. When verify keeps returning `session_changed`, the client logs
+  out and logs in again. Logout always returns 200 and clears the cookie,
+  whatever it holds; it revokes the session, or removes the named signer, only
+  when the cookie is still current. A browser that missed a verify or logout
+  response, and so holds a token that is no longer current, recovers with an
+  ordinary login instead of waiting up to the session lifetime for the
+  `HttpOnly` cookie to expire.
+- **Cookie ordering.** The browser integration serializes verify and logout
+  for each family and network across its tabs. This covers concurrent initial
+  logins with no cookie and delayed responses: because logout clears the cookie
+  whatever it holds, a logout response delivered after another tab installed a
+  newer cookie would clear that cookie, and serialization is what prevents it.
+  Node clients apply equivalent ordering in their cookie jar. The SDK
+  integration contract and browser tests must demonstrate this before
   multi-signer sessions ship.
 - **In-flight authorization.** Reads authorize against the session at their
   authentication check and may complete after a later revocation. Mutations
@@ -624,7 +629,7 @@ check; a long-running request must not reuse its initial expiry decision.
 |---|---|
 | Verify and session join | lock and validate the presented session when present; check current token, expiry, revocation and signer count; atomically consume the unexpired challenge and add only its verified signer, rotating the token only for a new signer; commit together. A failed recheck rolls back consumption and returns the specified error without setting a cookie |
 | Initial login | only with no presented cookie: consume the challenge and create the session with its signer in one transaction; exactly one request can consume that challenge |
-| Logout or signer removal | lock the current session, recheck its token and apply removal or revocation; stale tokens do not clear browser cookies (section 4.3) |
+| Logout or signer removal | lock the current session, recheck its token and apply removal or revocation; a token that is no longer current changes no session, and the response clears the browser's cookie (section 4.3) |
 | Registration | recheck the acting session; insert under the account identity constraint; on conflict validate existing settings rather than overwrite them or clear pause state |
 | Create | recheck session and pause state; serialize admission on the account row; return an authorized existing proposal before enforcing the new-row limit; otherwise check capacity and insert the proposal instance and first signature together |
 | Approve | recheck session, pause state and membership of the verified proposal instance; insert against that instance. Unique violation means `proposal_already_signed`; missing instance means `proposal_not_found` |
@@ -790,7 +795,7 @@ amendments require Accounts UI agreement before Phase 0. This draft does not cla
 | SCOPE-2: enabled "for example as a build-time feature" | Cargo feature per family plus configuration |
 | STATUS-1, STATUS-4: keep every existing field | section 4.2; **breaking**: `environment` and `sessions.max_ttl_seconds` dropped |
 | SESS-12, SESS-13, SESS-15: "same as EVM" storage, revocation, `GUARDIAN_CORS_ALLOWED_ORIGINS` | the core's guarantees (sections 4.3, 5.2); env vars per Q7 |
-| SESS-6, SESS-11, SESS-16: consume order, stale-token verify and logout | proposed amendment: atomic consumption with session mutation; `session_changed` instead of creating a session or clearing a newer cookie; explicit recovery and cross-tab ordering (Q1) |
+| SESS-6, SESS-11, SESS-16: consume order, stale-token verify and logout | proposed amendment: atomic consumption with session mutation; `session_changed` instead of creating a session on a stale-token verify; a stale-token logout clears the cookie like a logout without one (SESS-11); recovery by logout and login, and cross-tab ordering (Q1) |
 | AUTHZ-7: `GUARDIAN_ACCOUNT_PAUSED`, `GUARDIAN_ACCOUNT_RELEASED` | pause only, code name kept (Q2) |
 | ERR-1, ERR-4, ERR-5: existing error model and code list with drift check | section 4.5, including proposed `session_changed` and matching client recovery |
 | LIM-15, LIM-17: `GUARDIAN_MAX_REQUEST_BYTES`, per-IP rate limiting | core body limit and rate limiter |
@@ -1130,6 +1135,39 @@ keeps its spec's `stellar_session_signer_limit` (Q16).
  The model covers one session and
 one browser; cookie ordering across tabs remains client work.
 
+### 10.8 Review of the published prototype (2026-11-09)
+
+A review of the published prototype against the Stellar spec found two
+problems; both are fixed **[RAN]**.
+
+**A stale cookie locked a browser out.** A browser that missed a verify or
+logout response kept a token that was no longer current. Verify refused it with
+`session_changed`, and so did logout, which never cleared it; the client cannot
+delete an `HttpOnly` cookie, so the browser was locked out of that network until
+the cookie expired, up to the 8-hour session lifetime. The "explicit reset" that
+section 4.3 relied on was never defined. Logout now always returns 200 and
+clears the cookie, and changes a session only when the cookie is still current
+(section 4.3). The TypeScript client logs out and logs in once when verify
+returns `session_changed`. Tests: `a_browser_left_with_a_stale_cookie_recovers_by_logging_out`
+(end to end) and the client's `session recovery` tests.
+
+**Most vector cases did not run.** The tests ran about 180 of the spec's 422
+vector cases, and the summary's "passes the test vectors" read as all of them.
+Every case for a built feature now runs: 262 cases in the Stellar crate's
+vector tests, and the spec's logout and session-join cases against Postgres
+(`crates/core/tests/postgres_session_vectors.rs`). The other 160 are listed in
+the vector test's `NOT_RUN` table, each with a reason: WebAuthn signers (52) and
+delegated signers (58) are not built, 44 are checks the client makes (digests,
+AuthPayload assembly, challenge checks, entry decoding), and 6 are evidence
+recorded by the vector generator. A coverage test fails when a case neither
+runs nor is listed, when a listed prefix matches nothing, or when a group's case
+count changes, so a regenerated vector file cannot drop or add cases silently.
+To run the new cases offline, the access rules (acting signer, membership,
+proposer) moved into pure functions in `network-api`, and Stellar's
+create-request checks, rule reading, account code check and passphrase check
+became pure functions the async flows call. No new defect was found by the
+added cases.
+
 ## 11. Future convergence with Guardian (non-goal)
 
 A merge back into Guardian is not planned: the interface is designed for
@@ -1146,7 +1184,7 @@ both depend on. Decide this from how often fixes are duplicated, not up front.
 
 | # | Question | Proposed answer | Needs |
 |---|---|---|---|
-| Q1 | Accept the session-race amendments to SESS-6, SESS-11 and SESS-16? | keep multi-signer sessions; use `session_changed` without cookie replacement on stale-token verify or logout; atomic challenge consumption and mutation; serialize browser session changes across tabs and test explicit recovery | Accounts UI, session reviewer |
+| Q1 | Accept the session-race amendments to SESS-6, SESS-11 and SESS-16? | keep multi-signer sessions; use `session_changed` without cookie replacement on a stale-token verify; logout always clears the cookie; atomic challenge consumption and mutation; serialize browser verify and logout across tabs and test recovery by logout and login | Accounts UI, session reviewer |
 | Q2 | Pause only, keeping `GUARDIAN_ACCOUNT_PAUSED`? | yes; pause orders coordinator mutations but does not revoke approvals or prevent on-chain submission | Accounts UI, operators |
 | Q3 | List pagination from v1, against PROP-22? | cursor over `(created_at, proposal_id)` with `next_cursor`; amend client and acceptance requirements | Accounts UI |
 | Q10 | Is Guardian EVM used in production, by which clients and deployments? | establish during Gate 0; inspect stored expirations with operators; unknown usage is not evidence of no users | Accounts UI, product, operators |
@@ -1258,6 +1296,14 @@ existing requirements:
   scenarios on a local network and on testnet.
 
 ## Appendix D: Revision history
+
+### Revision 5 changes
+
+| Trigger | Change |
+|---|---|
+| A stale cookie locked a browser out; "explicit reset" undefined | logout always clears the cookie (sections 4.3 and 5.2, SESS amendment row, Q1); client recovery by logout and login; section 10.8 |
+| Most vector cases did not run | every case for a built feature runs, the rest are listed with reasons, and a coverage test pins the file (section 10.8) |
+| Prototype published | header points at the private repository |
 
 ### Revision 4 changes
 

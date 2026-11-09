@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use coordinator_network_api::{
     AcceptedSignature, AccountTarget, Actor, Admission, CommonError, Expiry, Member, Observation,
@@ -16,7 +16,10 @@ use crate::encoding::{decode_canonical_base64, decode_lower_hex_32, encode_base6
 use crate::error::{AccountCodeReason, InvalidProposalReason, StellarError};
 use crate::expiry::{check_create_window, check_rule_valid, liveness};
 use crate::family::{ProofInput, StellarFamily, StellarNetwork};
-use crate::ids::{AccountId, ContractAddress, NetworkName, SignerId, VerifierInstance, classify};
+use crate::ids::{
+    AccountId, ContractAddress, NetworkName, SignerId, VerifierAllowlists, VerifierInstance,
+    classify,
+};
 use crate::ledger;
 use crate::proposal::proposal_id;
 use crate::rpc::{MAX_KEYS_PER_CALL, Simulation};
@@ -46,6 +49,43 @@ pub struct CreateRequest {
     pub auth_entry_xdr: String,
     pub payload: String,
     pub signature: ProofInput,
+}
+
+pub struct CheckedCreate {
+    pub nonce: i64,
+    pub digest: [u8; 32],
+    pub entry: Vec<u8>,
+}
+
+impl CreateRequest {
+    pub fn check(&self) -> Result<CheckedCreate, StellarError> {
+        let nonce = parse_entry_nonce(&self.nonce)
+            .ok_or_else(|| StellarError::invalid_input("nonce is not a canonical int64"))?;
+        let digest = decode_lower_hex_32(&self.auth_digest).ok_or_else(|| {
+            StellarError::invalid_input("auth_digest is not 32 bytes of lowercase hex")
+        })?;
+        let entry = decode_canonical_base64(&self.auth_entry_xdr)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| StellarError::invalid_input("auth_entry_xdr is not canonical base64"))?;
+        decode_canonical_base64(&self.signature.value).ok_or_else(|| {
+            StellarError::invalid_input("signature value is not canonical base64")
+        })?;
+        if self.payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(StellarError::PayloadTooLarge {
+                limit_bytes: MAX_PAYLOAD_BYTES,
+            });
+        }
+        if entry.len() > MAX_AUTH_ENTRY_BYTES {
+            return Err(StellarError::InvalidProposal {
+                reason: InvalidProposalReason::EntryTooLarge,
+            });
+        }
+        Ok(CheckedCreate {
+            nonce,
+            digest,
+            entry,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -178,7 +218,11 @@ fn wasm_instance(
     entries: &crate::rpc::LedgerEntries,
     key: &stellar_xdr::LedgerKey,
 ) -> Result<[u8; 32], StellarError> {
-    match entries.get(key).map(instance_executable).transpose()? {
+    account_code(entries.get(key))
+}
+
+pub fn account_code(data: Option<&stellar_xdr::LedgerEntryData>) -> Result<[u8; 32], StellarError> {
+    match data.map(instance_executable).transpose()? {
         None => Err(StellarError::AccountCodeUnsupported {
             reason: AccountCodeReason::NotDeployed,
         }),
@@ -189,16 +233,11 @@ fn wasm_instance(
     }
 }
 
-async fn read_rule(
-    network: &StellarNetwork,
-    account: &ContractAddress,
+pub fn rule_from_simulation(
     rule_id: u32,
+    simulation: Simulation,
 ) -> Result<Option<(ContextRule, u32)>, StellarError> {
-    match network
-        .rpc
-        .simulate_view(account, "get_context_rule", vec![ScVal::U32(rule_id)])
-        .await?
-    {
+    match simulation {
         Simulation::Returned {
             value,
             latest_ledger,
@@ -214,47 +253,85 @@ async fn read_rule(
     }
 }
 
+async fn read_rule(
+    network: &StellarNetwork,
+    account: &ContractAddress,
+    rule_id: u32,
+) -> Result<Option<(ContextRule, u32)>, StellarError> {
+    let simulation = network
+        .rpc
+        .simulate_view(account, "get_context_rule", vec![ScVal::U32(rule_id)])
+        .await?;
+    rule_from_simulation(rule_id, simulation)
+}
+
+pub fn snapshot_signers(
+    rule: &ContextRule,
+    instances: &BTreeMap<ContractAddress, VerifierInstance>,
+    allowlists: &VerifierAllowlists,
+) -> Vec<SnapshotSigner> {
+    rule.signers
+        .iter()
+        .map(|signer| {
+            let instance = match &signer.id {
+                SignerId::External { verifier, .. } => instances.get(verifier).copied(),
+                SignerId::Delegated(_) => None,
+            };
+            SnapshotSigner {
+                signer_id: signer.id.to_string(),
+                kind: classify(&signer.id, instance, allowlists)
+                    .as_str()
+                    .to_owned(),
+                signer_xdr: encode_base64(&signer.xdr),
+            }
+        })
+        .collect()
+}
+
+pub fn rule_snapshot(
+    rule: &ContextRule,
+    read_at_ledger: u32,
+    signers: Vec<SnapshotSigner>,
+) -> RuleSnapshot {
+    RuleSnapshot {
+        rule_id: rule.id,
+        name: rule.name.clone(),
+        context_type: context_type_json(&rule.context_type),
+        valid_until: rule.valid_until,
+        read_at_ledger,
+        signers,
+    }
+}
+
 async fn classify_rule(
     network: &StellarNetwork,
     rule: &ContextRule,
 ) -> Result<Vec<SnapshotSigner>, StellarError> {
-    let verifiers: BTreeSet<ContractAddress> = rule
+    let verifiers: Vec<ContractAddress> = rule
         .signers
         .iter()
         .filter_map(|s| match &s.id {
             SignerId::External { verifier, .. } => Some(*verifier),
             SignerId::Delegated(_) => None,
         })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    let keys: Vec<_> = verifiers.iter().map(ledger::contract_instance).collect();
-    let mut instances = std::collections::BTreeMap::new();
-    for chunk in keys.chunks(MAX_KEYS_PER_CALL) {
-        let entries = network.rpc.ledger_entries(chunk).await?;
-        for key in chunk {
+    let mut instances = BTreeMap::new();
+    for chunk in verifiers.chunks(MAX_KEYS_PER_CALL) {
+        let keys: Vec<_> = chunk.iter().map(ledger::contract_instance).collect();
+        let entries = network.rpc.ledger_entries(&keys).await?;
+        for (address, key) in chunk.iter().zip(&keys) {
             if let Some(data) = entries.get(key) {
-                instances.insert(ledger::to_base64(key), instance_executable(data)?);
+                instances.insert(*address, instance_executable(data)?);
             }
         }
     }
-    Ok(rule
-        .signers
-        .iter()
-        .map(|signer| {
-            let instance = match &signer.id {
-                SignerId::External { verifier, .. } => instances
-                    .get(&ledger::to_base64(&ledger::contract_instance(verifier)))
-                    .copied(),
-                SignerId::Delegated(_) => None,
-            };
-            SnapshotSigner {
-                signer_id: signer.id.to_string(),
-                kind: classify(&signer.id, instance, &network.config.allowlists)
-                    .as_str()
-                    .to_owned(),
-                signer_xdr: encode_base64(&signer.xdr),
-            }
-        })
-        .collect())
+    Ok(snapshot_signers(
+        rule,
+        &instances,
+        &network.config.allowlists,
+    ))
 }
 
 impl StellarFamily {
@@ -403,27 +480,7 @@ impl Proposals for StellarFamily {
         let network = self.network(&account.network)?;
         let address = ContractAddress::parse(&account.address)
             .ok_or_else(StellarError::rpc_validation_failed)?;
-        let nonce = parse_entry_nonce(&request.nonce)
-            .ok_or_else(|| StellarError::invalid_input("nonce is not a canonical int64"))?;
-        let digest = decode_lower_hex_32(&request.auth_digest).ok_or_else(|| {
-            StellarError::invalid_input("auth_digest is not 32 bytes of lowercase hex")
-        })?;
-        let entry = decode_canonical_base64(&request.auth_entry_xdr)
-            .filter(|bytes| !bytes.is_empty())
-            .ok_or_else(|| StellarError::invalid_input("auth_entry_xdr is not canonical base64"))?;
-        decode_canonical_base64(&request.signature.value).ok_or_else(|| {
-            StellarError::invalid_input("signature value is not canonical base64")
-        })?;
-        if request.payload.len() > MAX_PAYLOAD_BYTES {
-            return Err(StellarError::PayloadTooLarge {
-                limit_bytes: MAX_PAYLOAD_BYTES,
-            });
-        }
-        if entry.len() > MAX_AUTH_ENTRY_BYTES {
-            return Err(StellarError::InvalidProposal {
-                reason: InvalidProposalReason::EntryTooLarge,
-            });
-        }
+        let CheckedCreate { nonce, digest, .. } = request.check()?;
 
         let instance_key = ledger::contract_instance(&address);
         let nonce_key = ledger::entry_nonce(address.to_sc_address(), nonce);
@@ -490,14 +547,7 @@ impl Proposals for StellarFamily {
                 account_wasm_hash: hex::encode(wasm_hash),
                 network_id: hex::encode(network.config.network_id),
             },
-            snapshot: RuleSnapshot {
-                rule_id: rule.id,
-                name: rule.name.clone(),
-                context_type: context_type_json(&rule.context_type),
-                valid_until: rule.valid_until,
-                read_at_ledger: read_at,
-                signers,
-            },
+            snapshot: rule_snapshot(&rule, read_at, signers),
             payload: request.payload,
             expiry: Expiry::Ledger(request.signature_expiration_ledger),
             created_at_ledger: Some(i64::from(latest)),

@@ -56,6 +56,45 @@ describe('login', () => {
   });
 });
 
+describe('session recovery', () => {
+  it('logs out and logs in once when the stored cookie is stale', async () => {
+    const verified = {
+      network: '31337',
+      signer_id: WALLET,
+      signer_kind: 'ecdsa',
+      signers: [{ signer_id: WALLET, signer_kind: 'ecdsa' }],
+      expires_at: 500,
+    };
+    const replies = [
+      respond(200, challengeBody()),
+      respond(409, { code: 'session_changed', message: 'The session changed.', meta: { retryable: true } }),
+      respond(200, { success: true }, { 'set-cookie': 'guardian_evm_session_31337=; Max-Age=0; Path=/' }),
+      respond(200, challengeBody()),
+      respond(200, verified, { 'set-cookie': 'guardian_evm_session_31337=fresh; HttpOnly; Path=/' }),
+    ];
+    const paths: string[] = [];
+    const fetch = vi.fn(async (url: string) => {
+      paths.push(new URL(url).pathname);
+      return replies.shift()!;
+    });
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    const wallet = signer();
+    const session = await client.login(wallet, 31337);
+    expect(session.signerId).toBe(WALLET);
+    expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify', '/evm/auth/logout', '/evm/auth/challenge', '/evm/auth/verify']);
+    expect(wallet.calls).toBe(2);
+  });
+
+  it('gives up after one recovery attempt', async () => {
+    const changed = () => respond(409, { code: 'session_changed', message: 'The session changed.', meta: { retryable: true } });
+    const replies = [respond(200, challengeBody()), changed(), respond(200, { success: true }), respond(200, challengeBody()), changed()];
+    const fetch = vi.fn(async () => replies.shift()!);
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    await expect(client.login(signer(), 31337)).rejects.toMatchObject({ code: 'session_changed' });
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('errors', () => {
   it('exposes code, message and meta, normalizing the pause code', async () => {
     const fetch = vi.fn(async () =>

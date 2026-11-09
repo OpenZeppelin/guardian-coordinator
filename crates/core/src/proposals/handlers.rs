@@ -4,6 +4,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use coordinator_network_api::access::{
+    acting_signer, require_member, require_proposer, require_session_member,
+};
 use coordinator_network_api::{
     AccountTarget, Actor, CommonError, Liveness, Proposals, SnapshotView, Stored, StoredProposal,
 };
@@ -58,15 +61,7 @@ struct Authenticated {
 
 impl Authenticated {
     fn actor(&self, signer_id: &str) -> Result<Actor, ApiError> {
-        self.session
-            .signers
-            .iter()
-            .find(|s| s.signer_id == signer_id)
-            .map(|signer| Actor {
-                signer_id: signer.signer_id.clone(),
-                signer_kind: signer.signer_kind.clone(),
-            })
-            .ok_or_else(|| CommonError::AuthenticationFailed.into())
+        Ok(acting_signer(Some(&self.session.signers), signer_id)?)
     }
 
     fn guard<N: Proposals>(&self, actor: &Actor) -> SessionGuard {
@@ -134,19 +129,16 @@ fn decode<N: Proposals>(raw: RawProposal) -> Result<Stored<N>, CommonError> {
     })
 }
 
-fn is_member<N: Proposals>(proposal: &Stored<N>, signer_id: &str, kind: &str) -> bool {
-    proposal
-        .snapshot
-        .members()
-        .iter()
-        .any(|m| m.signer_id == signer_id && m.kind == kind)
+fn require_actor_member<N: Proposals>(proposal: &Stored<N>, actor: &Actor) -> Result<(), ApiError> {
+    Ok(require_member(&proposal.snapshot.members(), actor)?)
 }
 
-fn session_is_member<N: Proposals>(proposal: &Stored<N>, session: &SessionRecord) -> bool {
-    session
-        .signers
-        .iter()
-        .any(|s| is_member::<N>(proposal, &s.signer_id, &s.signer_kind))
+fn require_session_member_of<N: Proposals>(
+    proposal: &Stored<N>,
+    session: &SessionRecord,
+) -> Result<(), ApiError> {
+    require_session_member(&proposal.snapshot.members(), &session.signers)?;
+    Ok(())
 }
 
 async fn load_active<N: Proposals>(
@@ -251,9 +243,7 @@ async fn create<N: Proposals>(
         CreateOutcome::Created(raw) => decode::<N>(raw)?,
         CreateOutcome::Existing(raw) => {
             let existing = decode::<N>(raw)?;
-            if !is_member::<N>(&existing, &actor.signer_id, &actor.signer_kind) {
-                return Err(CommonError::SignerNotAuthorized.into());
-            }
+            require_actor_member::<N>(&existing, &actor)?;
             existing
         }
     };
@@ -293,11 +283,13 @@ async fn list<N: Proposals>(
     let mut visible = Vec::new();
     for (proposal, liveness) in stored.iter().zip(&observation.states) {
         match liveness {
-            Liveness::Active if session_is_member::<N>(proposal, &session) => visible.push(
-                state
-                    .network
-                    .proposal_view(proposal, observation.observed_ledger),
-            ),
+            Liveness::Active if require_session_member_of::<N>(proposal, &session).is_ok() => {
+                visible.push(
+                    state
+                        .network
+                        .proposal_view(proposal, observation.observed_ledger),
+                )
+            }
             Liveness::Active | Liveness::Absent => {}
             Liveness::Expired | Liveness::Consumed => inactive.push(proposal.instance_id),
         }
@@ -319,9 +311,7 @@ async fn get_one<N: Proposals>(
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
-    if !session_is_member::<N>(&proposal, &session) {
-        return Err(CommonError::SignerNotAuthorized.into());
-    }
+    require_session_member_of::<N>(&proposal, &session)?;
     Ok(typed(state.network.proposal_view(&proposal, observed)))
 }
 
@@ -338,9 +328,7 @@ async fn executable<N: Proposals>(
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
-    if !session_is_member::<N>(&proposal, &session) {
-        return Err(CommonError::SignerNotAuthorized.into());
-    }
+    require_session_member_of::<N>(&proposal, &session)?;
     Ok(typed(state.network.bundle(&proposal)))
 }
 
@@ -358,9 +346,7 @@ async fn approve<N: Proposals>(
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
-    if !is_member::<N>(&proposal, &actor.signer_id, &actor.signer_kind) {
-        return Err(CommonError::SignerNotAuthorized.into());
-    }
+    require_actor_member::<N>(&proposal, &actor)?;
     if proposal
         .signatures
         .iter()
@@ -397,9 +383,7 @@ async fn cancel<N: Proposals>(
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
-    if proposal.proposer != actor.signer_id {
-        return Err(CommonError::AuthorizationFailed.into());
-    }
+    require_proposer(&proposal.proposer, &actor)?;
     state
         .proposals
         .cancel(&guard, &account.account_id, proposal.instance_id)

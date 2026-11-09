@@ -10,8 +10,8 @@ stale). Each item names whether it needs agreement before production.
 
 | Change | Source | Needs agreement |
 |---|---|---|
-| `409 session_changed` (retryable) when verify or logout presents a session cookie that is unknown, expired, revoked or replaced, including a change between lookup and commit. No `Set-Cookie` is sent, so a losing request cannot replace the winning cookie. A refused join leaves its challenge usable for a retry with the current cookie | RFC 0003 4.3; amends Stellar SESS-6, SESS-11, SESS-16 | yes, Q1 |
-| Logout with no cookie returns 200 and clears the cookie; with a stale cookie it returns `session_changed` and clears nothing | RFC 0003 4.3; amends SESS-11 | yes, Q1 |
+| `409 session_changed` (retryable) when verify presents a session cookie that is unknown, expired, revoked or replaced, including a change between lookup and commit. No `Set-Cookie` is sent, so a losing request cannot replace the winning cookie. A refused join leaves its challenge usable for a retry with the current cookie | RFC 0003 4.3; amends Stellar SESS-6, SESS-16 | yes, Q1 |
+| Logout always returns 200 and clears the cookie. It revokes the session, or removes the named signer, only when the cookie is still current; with no cookie or a stale one it changes no session. A client whose verify keeps returning `session_changed` logs out and logs in again | RFC 0003 4.3; SESS-11 extended to stale cookies | yes, Q1 |
 | `404 not_found` (JSON) for a path that is no operation | not defined by the Stellar spec | yes |
 | `409 account_settings_conflict` when an account is registered again with different settings (for EVM, another validator); the stored settings, `created_at` and pause are kept | RFC 0003 5.2 | yes |
 | `409 pending_proposals_limit` on create when the operator sets `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`; returning an existing proposal does not count against it | Stellar PROP-17, RFC 0003 4.4 | no |

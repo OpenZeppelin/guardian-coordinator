@@ -7,11 +7,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use crate::storage::PgPool;
 use crate::storage::schema::{challenges, session_signers, sessions};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionSigner {
-    pub signer_id: String,
-    pub signer_kind: String,
-}
+pub use coordinator_network_api::Actor as SessionSigner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {
@@ -64,7 +60,16 @@ pub enum LogoutOutcome {
     Revoked,
     SignerRemoved,
     Unchanged,
-    UnknownToken,
+    NoUsableSession,
+}
+
+impl LogoutOutcome {
+    pub fn clears_cookie(&self) -> bool {
+        match self {
+            LogoutOutcome::Revoked | LogoutOutcome::NoUsableSession => true,
+            LogoutOutcome::SignerRemoved | LogoutOutcome::Unchanged => false,
+        }
+    }
 }
 
 struct TxError(CommonError);
@@ -374,10 +379,10 @@ impl AuthStore {
                     .optional()?;
                 let now = Utc::now();
                 let Some((session_id, expires_at, None)) = locked else {
-                    return Ok(LogoutOutcome::UnknownToken);
+                    return Ok(LogoutOutcome::NoUsableSession);
                 };
                 if expires_at <= now {
-                    return Ok(LogoutOutcome::UnknownToken);
+                    return Ok(LogoutOutcome::NoUsableSession);
                 }
                 if let Some(signer_id) = signer_id {
                     let removed = diesel::delete(

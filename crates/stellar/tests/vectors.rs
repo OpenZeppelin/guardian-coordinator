@@ -1,24 +1,32 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use coordinator_network_api::Liveness;
-use coordinator_network_api::{COMMON_ERROR_CODES, WireError};
+use coordinator_network_api::access::{
+    acting_signer, authorized_as, require_member, require_proposer, require_session_member,
+};
+use coordinator_network_api::{Actor, COMMON_ERROR_CODES, Liveness, Member, WireError};
 use coordinator_stellar::auth::{
     SessionChallenge, check_verifier, decode_proof, sep53_hash, verify_proof,
     webauthn_session_challenge,
 };
+use coordinator_stellar::chain::instance_executable;
 use coordinator_stellar::encoding::{decode_canonical_base64, decode_lower_hex, decode_xdr};
 use coordinator_stellar::expiry::{check_create_window, check_rule_valid, is_expired, liveness};
+use coordinator_stellar::flows::{
+    CreateRequest, account_code, rule_from_simulation, rule_snapshot, snapshot_signers,
+};
 use coordinator_stellar::ids::{
     AccountId, ContractAddress, NetworkName, SignerId, SignerKind, VerifierAllowlists,
-    VerifierInstance, classify, network_id,
+    VerifierInstance, account_key, classify, network_id,
 };
 use coordinator_stellar::ledger;
 use coordinator_stellar::proposal::{proposal_id, proposal_id_preimage};
+use coordinator_stellar::rpc::{Simulation, passphrase_matches};
 use coordinator_stellar::signature::verify_approval;
 use coordinator_stellar::{STELLAR_ERROR_CODES, StellarError};
 use serde_json::{Value, json};
-use stellar_xdr::ScVal;
+use sha2::{Digest, Sha256};
+use stellar_xdr::{LedgerEntryData, ScVal};
 
 fn vectors() -> &'static Value {
     static VECTORS: OnceLock<Value> = OnceLock::new();
@@ -105,6 +113,127 @@ fn challenge(value: &Value) -> SessionChallenge {
     }
 }
 
+const SESSION_STAGE_ERROR: &str = "stellar_session_signer_limit";
+
+const PINNED_CASES: &[(&str, usize)] = &[
+    ("networks", 19),
+    ("strkeys", 25),
+    ("create_requests", 27),
+    ("auth_digests", 12),
+    ("signers", 50),
+    ("auth_payloads", 16),
+    ("ledger_keys", 13),
+    ("signin", 91),
+    ("signatures", 87),
+    ("classic_accounts", 8),
+    ("expiry", 20),
+    ("proposal_ids", 5),
+    ("account_ids", 14),
+    ("live", 35),
+];
+
+const RUN_HERE: &[(&str, Option<&str>)] = &[
+    ("networks", None),
+    ("strkeys", None),
+    ("create_requests", None),
+    ("signers", None),
+    ("ledger_keys", None),
+    ("signin", Some("message")),
+    ("signin", Some("sep53")),
+    ("signin", Some("verify")),
+    ("signin", Some("acting_signer")),
+    ("signin", Some("membership")),
+    ("signatures", None),
+    ("expiry", None),
+    ("proposal_ids", None),
+    ("account_ids", None),
+    ("live", None),
+];
+
+const RUN_WITH_POSTGRES: &[(&str, Option<&str>)] = &[("signin", Some("logout"))];
+
+const NOT_RUN: &[(&str, &str)] = &[
+    ("signin/webauthn-", "WebAuthn signers are not built"),
+    ("signatures/webauthn-", "WebAuthn signers are not built"),
+    ("signin/delegated-", "delegated signers are not built"),
+    ("signatures/delegated-", "delegated signers are not built"),
+    ("classic_accounts/", "delegated signers are not built"),
+    (
+        "signin/session-join-second-signer",
+        "the WebAuthn proof is not built; the join itself runs in crates/core/tests/postgres_session_vectors.rs",
+    ),
+    (
+        "signin/session-join-delegated-signer",
+        "the delegated proof is not built; the join itself runs in crates/core/tests/postgres_session_vectors.rs",
+    ),
+    (
+        "signin/session-join-at-limit-account-missing",
+        "the delegated account check is not built",
+    ),
+    (
+        "signin/client-",
+        "checks a client makes on a challenge; the Stellar TS client is not built",
+    ),
+    (
+        "auth_digests/",
+        "the client computes the digest; the coordinator stores the entry without decoding it (PROP-3)",
+    ),
+    (
+        "auth_payloads/",
+        "the client assembles the AuthPayload at submission from the bundle",
+    ),
+    (
+        "live/state-archival-settings",
+        "the coordinator does not read the archival settings; the lifetime limit is configured",
+    ),
+    (
+        "live/real-entry-",
+        "decoding a submitted entry is client work; the coordinator does not decode entries",
+    ),
+    (
+        "live/onchain-verifier-crosscheck",
+        "evidence from the vector generator against deployed verifiers",
+    ),
+    (
+        "live/host-order-crosscheck",
+        "evidence from the vector generator for AuthPayload ordering",
+    ),
+    (
+        "live/local-webauthn-proof-refused-on-chain",
+        "evidence from the vector generator; WebAuthn signers are not built",
+    ),
+    (
+        "live/nonce-consumed-classic-account",
+        "delegated signers are not built",
+    ),
+    (
+        "live/local-nonce-consumed-",
+        "recorded on the generator's local network; tests/local_network.rs checks consumption on ours",
+    ),
+];
+
+fn not_run(id: &str) -> Option<&'static str> {
+    NOT_RUN
+        .iter()
+        .find(|(prefix, _)| id.starts_with(prefix))
+        .map(|(_, reason)| *reason)
+}
+
+fn group_cases(group: &str) -> impl Iterator<Item = &'static Value> {
+    let cases = &vectors()[group];
+    cases["cases"]
+        .as_array()
+        .or_else(|| cases.as_array())
+        .unwrap()
+        .iter()
+}
+
+fn runnable(group: &str, check: Option<&'static str>) -> impl Iterator<Item = &'static Value> {
+    group_cases(group).filter(move |c| {
+        check.is_none_or(|check| c["check"] == check) && not_run(s(&c["id"])).is_none()
+    })
+}
+
 #[test]
 fn every_error_code_in_the_vectors_is_registered() {
     fn collect(value: &Value, out: &mut BTreeSet<String>) {
@@ -160,13 +289,18 @@ fn network_ids_and_names() {
 }
 
 #[test]
-fn contract_strkeys() {
+fn strkeys() {
     let mut checked = 0;
-    for case in cases("strkeys").filter(|c| c["input"]["type"] == "contract") {
-        let parsed = ContractAddress::parse(s(&case["input"]["strkey"]));
+    for case in cases("strkeys") {
+        let raw = s(&case["input"]["strkey"]);
+        let parsed = match s(&case["input"]["type"]) {
+            "contract" => ContractAddress::parse(raw).map(|address| address.0),
+            "account" => account_key(raw),
+            other => panic!("{}: unknown strkey type {other}", case["id"]),
+        };
         match case["expected"]["valid"].as_bool().unwrap() {
             true => assert_eq!(
-                hex::encode(parsed.unwrap().0),
+                hex::encode(parsed.unwrap()),
                 s(&case["expected"]["payload"]),
                 "{}",
                 case["id"]
@@ -175,7 +309,7 @@ fn contract_strkeys() {
         }
         checked += 1;
     }
-    assert!(checked > 0);
+    assert_eq!(checked, 25);
 }
 
 #[test]
@@ -316,9 +450,7 @@ fn session_messages() {
 fn ed25519_login_proofs() {
     let allowlists = default_allowlists();
     let mut checked = 0;
-    for case in cases_with("signin", "verify")
-        .filter(|c| s(&c["id"]).starts_with("signin/ed25519") && c["input"]["session"].is_null())
-    {
+    for case in runnable("signin", Some("verify")) {
         let input = &case["input"];
         let request = &input["request"];
         let stored = challenge(&input["stored_challenge"]);
@@ -341,25 +473,28 @@ fn ed25519_login_proofs() {
                 &allowlists,
             )
         });
-        if case["expected"].get("error").is_some() {
-            assert_error(case, result);
-        } else {
-            assert_eq!(
+        match case["expected"]["error"]["code"].as_str() {
+            Some(SESSION_STAGE_ERROR) => {
+                assert!(result.is_ok(), "{}: the proof is valid", case["id"])
+            }
+            Some(_) => assert_error(case, result),
+            None => assert_eq!(
                 result.unwrap().as_str(),
                 s(&case["expected"]["signer_kind"]),
                 "{}",
                 case["id"]
-            );
+            ),
         }
         checked += 1;
     }
-    assert_eq!(checked, 16);
+    assert_eq!(checked, runnable("signin", Some("verify")).count());
+    assert_eq!(checked, 22);
 }
 
 #[test]
 fn ed25519_approvals() {
     let mut checked = 0;
-    for case in cases("signatures").filter(|c| s(&c["id"]).starts_with("signatures/ed25519")) {
+    for case in runnable("signatures", None) {
         let input = &case["input"];
         let acting = SignerId::parse(s(&input["acting_signer"]["signer_id"])).unwrap();
         let SignerId::External { key_data, .. } = &acting else {
@@ -389,6 +524,7 @@ fn ed25519_approvals() {
         checked += 1;
     }
     assert_eq!(checked, 14);
+    assert_eq!(checked, runnable("signatures", None).count());
 }
 
 #[test]
@@ -557,4 +693,387 @@ fn lifecycle_matches_the_spec_except_recorded_deviations() {
         checked += 1;
     }
     assert_eq!(checked, 7);
+}
+
+#[test]
+fn every_case_runs_or_is_listed_as_not_run() {
+    for (group, pinned) in PINNED_CASES {
+        assert_eq!(
+            group_cases(group).count(),
+            *pinned,
+            "{group}: the vector file changed its case count; update the tests and PINNED_CASES"
+        );
+    }
+    let groups: BTreeSet<&str> = vectors()
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, v)| v.is_array() || v.get("cases").is_some_and(Value::is_array))
+        .map(|(k, _)| k.as_str())
+        .filter(|k| !["conventions"].contains(k))
+        .collect();
+    let pinned: BTreeSet<&str> = PINNED_CASES.iter().map(|(g, _)| *g).collect();
+    assert_eq!(groups, pinned, "a vector group is not pinned");
+
+    let handled = |group: &str, check: &Value| {
+        RUN_HERE
+            .iter()
+            .chain(RUN_WITH_POSTGRES)
+            .any(|(g, c)| *g == group && c.is_none_or(|c| check == c))
+    };
+    for group in &pinned {
+        for case in group_cases(group) {
+            let id = s(&case["id"]);
+            assert!(
+                not_run(id).is_some() || handled(group, &case["check"]),
+                "{id}: no test runs this case; run it or list it in NOT_RUN with a reason"
+            );
+        }
+    }
+    for (prefix, _) in NOT_RUN {
+        assert!(
+            pinned
+                .iter()
+                .any(|g| group_cases(g).any(|c| s(&c["id"]).starts_with(prefix))),
+            "NOT_RUN entry {prefix} matches no case"
+        );
+    }
+}
+
+#[test]
+fn rpc_passphrase_checks() {
+    let mut checked = 0;
+    for case in cases_with("networks", "passphrase_check") {
+        let input = &case["input"];
+        let matches = passphrase_matches(
+            s(&input["configured_passphrase"]),
+            s(&input["rpc_passphrase"]),
+        );
+        assert_eq!(matches, case["expected"]["match"], "{}", case["id"]);
+        assert_eq!(matches, case["expected"]["url_usable"], "{}", case["id"]);
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
+}
+
+#[test]
+fn create_request_syntax() {
+    let network = s(&vectors()["defaults"]["network"]);
+    let mut checked = 0;
+    for case in runnable("create_requests", None) {
+        let request = &case["input"]["request"];
+        let result = serde_json::from_value::<CreateRequest>(request.clone())
+            .map_err(|e| StellarError::invalid_input(e.to_string()))
+            .and_then(|request| {
+                let account = AccountId::parse(&request.account_id, |name| name == network)?;
+                let checked = request.check()?;
+                Ok((request, account, checked))
+            });
+        let expected = &case["expected"];
+        if expected.get("error").is_some() {
+            assert_error(case, result.map(|(_, account, _)| account.to_string()));
+        } else {
+            assert_eq!(expected["accepted"], true, "{}", case["id"]);
+            let (request, account, checked) = result
+                .unwrap_or_else(|e| panic!("{}: refused with {}", case["id"], error_json(&e)));
+            let stored = json!({
+                "account_id": account.to_string(),
+                "account_address": account.address.to_strkey(),
+                "context_rule_id": request.context_rule_id,
+                "nonce": checked.nonce.to_string(),
+                "signature_expiration_ledger": request.signature_expiration_ledger,
+                "auth_digest": hex::encode(checked.digest),
+                "auth_entry_bytes": checked.entry.len(),
+                "auth_entry_sha256": hex::encode(Sha256::digest(&checked.entry)),
+            });
+            assert_eq!(stored, expected["stored"], "{}", case["id"]);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 27);
+}
+
+fn session_signers(session: &Value) -> Option<Vec<Actor>> {
+    session["signers"].as_array().map(|signers| {
+        signers
+            .iter()
+            .map(|signer| Actor {
+                signer_id: s(&signer["signer_id"]).to_owned(),
+                signer_kind: s(&signer["signer_kind"]).to_owned(),
+            })
+            .collect()
+    })
+}
+
+fn acting(session: Option<&[Actor]>, raw: &Value) -> Result<Actor, StellarError> {
+    let raw = raw
+        .as_str()
+        .ok_or_else(|| StellarError::invalid_input("signer_id is required"))?;
+    let signer_id = SignerId::parse(raw)?.to_string();
+    Ok(acting_signer(session, &signer_id)?)
+}
+
+#[test]
+fn acting_signers() {
+    let mut checked = 0;
+    for case in runnable("signin", Some("acting_signer")) {
+        let input = &case["input"];
+        let session = session_signers(&input["session"]);
+        let result = acting(session.as_deref(), &input["signer_id"]);
+        match case["expected"].get("error") {
+            Some(_) => assert_error(case, result),
+            None => {
+                let actor = result.unwrap();
+                assert_eq!(
+                    json!({"signer_id": actor.signer_id, "signer_kind": actor.signer_kind}),
+                    case["expected"]["acting_signer"],
+                    "{}",
+                    case["id"]
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 9);
+}
+
+#[test]
+fn proposal_membership() {
+    let mut checked = 0;
+    for case in runnable("signin", Some("membership")) {
+        let input = &case["input"];
+        let session = session_signers(&input["session"]).unwrap();
+        let proposal = &input["proposal"];
+        let members: Vec<Member> = proposal["rule_snapshot"]["signers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| Member {
+                signer_id: s(&m["signer_id"]).to_owned(),
+                kind: s(&m["kind"]).to_owned(),
+            })
+            .collect();
+        let expected = &case["expected"];
+        match s(&input["operation"]) {
+            "list" => assert_eq!(
+                authorized_as(&members, &session).is_some(),
+                expected["visible"],
+                "{}",
+                case["id"]
+            ),
+            operation => {
+                let result = match operation {
+                    "get" => require_session_member(&members, &session)
+                        .cloned()
+                        .map_err(StellarError::from),
+                    "approve" => acting(Some(&session), &input["signer_id"]).and_then(|actor| {
+                        require_member(&members, &actor)?;
+                        Ok(actor)
+                    }),
+                    "cancel" => acting(Some(&session), &input["signer_id"]).and_then(|actor| {
+                        require_proposer(s(&proposal["proposer"]), &actor)?;
+                        Ok(actor)
+                    }),
+                    other => panic!("{}: unknown operation {other}", case["id"]),
+                };
+                match expected.get("error") {
+                    Some(_) => assert_error(case, result),
+                    None => assert_eq!(
+                        result.unwrap().signer_id,
+                        s(&expected["authorized_as"]),
+                        "{}",
+                        case["id"]
+                    ),
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 10);
+}
+
+fn xdr<T: stellar_xdr::ReadXdr>(value: &Value) -> T {
+    decode_xdr(&decode_canonical_base64(s(value)).unwrap()).unwrap()
+}
+
+fn live_instance(case: &Value) {
+    let instance = instance_executable(&xdr::<LedgerEntryData>(&case["input"]["entry_xdr"]));
+    let expected = &case["expected"];
+    assert_eq!(expected["present"], true, "{}", case["id"]);
+    match instance.unwrap() {
+        VerifierInstance::Wasm(hash) => {
+            assert_eq!(expected["executable"], "wasm", "{}", case["id"]);
+            assert_eq!(
+                hex::encode(hash),
+                s(&expected["wasm_hash"]),
+                "{}",
+                case["id"]
+            );
+        }
+        VerifierInstance::NotWasm => assert_ne!(expected["executable"], "wasm", "{}", case["id"]),
+    }
+}
+
+fn live_account_code(case: &Value) {
+    let input = &case["input"];
+    let address = ContractAddress::parse(s(&input["account_address"])).unwrap();
+    assert_eq!(
+        ledger::to_base64(&ledger::contract_instance(&address)),
+        s(&input["ledger_key_xdr"]),
+        "{}",
+        case["id"]
+    );
+    let data = (!input["entry_xdr"].is_null()).then(|| xdr::<LedgerEntryData>(&input["entry_xdr"]));
+    let result = account_code(data.as_ref());
+    match case["expected"].get("error") {
+        Some(_) => assert_error(case, result),
+        None => {
+            assert_eq!(case["expected"]["code_check"], "passed", "{}", case["id"]);
+            assert_eq!(
+                hex::encode(result.unwrap()),
+                s(&case["expected"]["wasm_hash"]),
+                "{}",
+                case["id"]
+            );
+        }
+    }
+}
+
+fn live_rules(case: &Value) {
+    let input = &case["input"];
+    let instances: BTreeMap<ContractAddress, VerifierInstance> = input["verifier_instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                ContractAddress::parse(s(&v["contract"])).unwrap(),
+                instance_executable(&xdr::<LedgerEntryData>(&v["entry_xdr"])).unwrap(),
+            )
+        })
+        .collect();
+    let allowlists = allowlists(&input["allowlists"]);
+    let rules: Vec<Value> = input["get_context_rule"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|read| {
+            let rule_id = u32_of(&read["rule_id"]);
+            let simulation = Simulation::Returned {
+                value: xdr::<ScVal>(&read["result_xdr"]),
+                latest_ledger: u32_of(&read["latest_ledger"]),
+            };
+            let (rule, read_at) = rule_from_simulation(rule_id, simulation)
+                .unwrap()
+                .expect("the recorded rule exists");
+            let signers = snapshot_signers(&rule, &instances, &allowlists);
+            serde_json::to_value(rule_snapshot(&rule, read_at, signers)).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        Value::from(rules),
+        case["expected"]["rules"],
+        "{}",
+        case["id"]
+    );
+
+    let missing = Simulation::Failed {
+        error: s(&input["get_context_rule_999"]["error"]).to_owned(),
+        latest_ledger: 0,
+    };
+    assert_eq!(
+        rule_from_simulation(999, missing).unwrap(),
+        None,
+        "{}",
+        case["id"]
+    );
+    assert_eq!(
+        error_json(&StellarError::RuleNotFound {
+            context_rule_id: 999
+        }),
+        case["expected"]["rule_999"],
+        "{}",
+        case["id"]
+    );
+}
+
+fn live_nonce(case: &Value) {
+    let input = &case["input"];
+    let address = ContractAddress::parse(s(&input["address"])).unwrap();
+    let nonce: i64 = s(&input["nonce"]).parse().unwrap();
+    assert_eq!(
+        ledger::to_base64(&ledger::entry_nonce(address.to_sc_address(), nonce)),
+        s(&input["nonce_ledger_key_xdr"]),
+        "{}",
+        case["id"]
+    );
+    let reads = &input["get_ledger_entries"];
+    let latest = u32_of(&reads["latest_ledger"]);
+    let expiration = u32_of(&input["signature_expiration_ledger"]);
+    let present = reads.get("entry_xdr").is_some_and(|v| !v.is_null())
+        || reads["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|e| e["key"] == input["nonce_ledger_key_xdr"])
+        });
+    let expected = &case["expected"];
+    if expected["consumed"] == true {
+        assert!(present, "{}", case["id"]);
+        assert_eq!(
+            error_json(&StellarError::NonceConsumed {
+                address: address.to_strkey(),
+                nonce
+            }),
+            expected["create"],
+            "{}",
+            case["id"]
+        );
+    } else {
+        assert_eq!(expected["expired"], true, "{}", case["id"]);
+        assert!(!present, "{}", case["id"]);
+        assert!(is_expired(latest, expiration), "{}", case["id"]);
+        assert_error(
+            &json!({"id": case["id"], "expected": {"error": expected["create"]}}),
+            check_create_window(latest, expiration, 121_680),
+        );
+        assert_eq!(
+            liveness(latest, expiration, Some(i64::from(latest)), true, false),
+            Liveness::Expired,
+            "{}",
+            case["id"]
+        );
+    }
+}
+
+#[test]
+fn live_recorded_state() {
+    let configured = s(&vectors()["defaults"]["network_passphrase"]);
+    let mut checked = 0;
+    for case in runnable("live", None) {
+        let id = s(&case["id"]);
+        match id {
+            "live/network" => {
+                let served = s(&case["input"]["get_network"]["passphrase"]);
+                assert_eq!(
+                    passphrase_matches(configured, served),
+                    case["expected"]["passphrase_matches_configuration"],
+                    "{id}"
+                );
+                assert_eq!(
+                    hex::encode(network_id(served)),
+                    s(&case["expected"]["network_id"]),
+                    "{id}"
+                );
+            }
+            _ if id.starts_with("live/instance-") => live_instance(case),
+            _ if id.starts_with("live/account-code-") => live_account_code(case),
+            _ if id.starts_with("live/rules-") => live_rules(case),
+            "live/nonce-consumed-smart-account" | "live/expired-entry-nonce-evicted" => {
+                live_nonce(case)
+            }
+            other => panic!("{other}: no test reads this live case; run it or add it to NOT_RUN"),
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 22);
 }

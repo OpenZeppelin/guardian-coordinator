@@ -256,16 +256,6 @@
               }
             }
           },
-          "409": {
-            "description": "Conflict: already signed, session changed, paused, or nonce consumed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "413": {
             "description": "Request body or payload too large.",
             "content": {

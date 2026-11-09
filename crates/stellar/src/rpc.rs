@@ -70,6 +70,10 @@ pub enum Simulation {
     Failed { error: String, latest_ledger: u32 },
 }
 
+pub fn passphrase_matches(configured: &str, served: &str) -> bool {
+    configured == served
+}
+
 impl SorobanRpc {
     pub fn new(config: RpcConfig) -> Result<Self, String> {
         let client = reqwest::Client::builder()
@@ -124,7 +128,10 @@ impl SorobanRpc {
             Identity::Unchecked => {}
         }
         let result = self.post(endpoint, "getNetwork", json!({})).await?;
-        if result["passphrase"].as_str() == Some(self.passphrase.as_str()) {
+        if result["passphrase"]
+            .as_str()
+            .is_some_and(|served| passphrase_matches(&self.passphrase, served))
+        {
             *identity = Identity::Matches;
             Ok(())
         } else {

@@ -141,6 +141,18 @@ export class CoordinatorEvmClient {
   }
 
   async login(signer: EvmSigner, chainId: number): Promise<EvmSession> {
+    try {
+      return await this.loginOnce(signer, chainId);
+    } catch (error) {
+      if (!(error instanceof CoordinatorHttpError) || error.code !== 'session_changed') {
+        throw error;
+      }
+      await this.logout(chainId);
+      return this.loginOnce(signer, chainId);
+    }
+  }
+
+  private async loginOnce(signer: EvmSigner, chainId: number): Promise<EvmSession> {
     const network = requireChainId(chainId);
     const signerId = normalizeAddress(signer.address, 'signer.address');
     const challenge = await this.challenge(chainId, signerId);

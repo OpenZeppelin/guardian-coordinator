@@ -1,5 +1,6 @@
 mod common;
 
+use common::stellar::account_id;
 use common::*;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -109,20 +110,6 @@ async fn a_second_signer_joins_and_the_old_token_stops_working() {
         "re-verifying a held signer keeps the token"
     );
 
-    let stale = post(
-        &base,
-        "/stellar/auth/logout",
-        json!({"network": NETWORK}),
-        Some(&t0),
-    )
-    .await;
-    assert_eq!(stale.status, StatusCode::CONFLICT);
-    assert_eq!(stale.body["code"], "session_changed");
-    assert!(
-        stale.set_cookie.is_none(),
-        "a stale logout must not clear the newer cookie"
-    );
-
     let removed = post(
         &base,
         "/stellar/auth/logout",
@@ -142,6 +129,58 @@ async fn a_second_signer_joins_and_the_old_token_stops_working() {
     .await;
     assert_eq!(revoked.status, StatusCode::OK);
     assert!(revoked.set_cookie.unwrap().contains("Max-Age=0"));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_browser_left_with_a_stale_cookie_recovers_by_logging_out() {
+    let base = start().await;
+    let (a, b) = (key(0x44), key(0x45));
+    let t0 = token_of(&login(&base, &a, None).await.set_cookie.unwrap());
+    let t1 = token_of(&login(&base, &b, Some(&t0)).await.set_cookie.unwrap());
+
+    let refused = login(&base, &a, Some(&t0)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.body["code"], "session_changed");
+    assert!(refused.set_cookie.is_none());
+
+    for body in [
+        json!({"network": NETWORK, "signer_id": a.signer_id}),
+        json!({"network": NETWORK}),
+    ] {
+        let stale = post(&base, "/stellar/auth/logout", body, Some(&t0)).await;
+        assert_eq!(stale.status, StatusCode::OK, "{}", stale.body);
+        assert!(
+            stale.set_cookie.unwrap().contains("Max-Age=0"),
+            "a logout with a stale cookie clears it"
+        );
+    }
+
+    let current = get(
+        &base,
+        &format!("/stellar/proposals?account_id={}", account_id()),
+        &t1,
+    )
+    .await;
+    assert_ne!(
+        current.status,
+        StatusCode::UNAUTHORIZED,
+        "a stale logout leaves the current session alone"
+    );
+
+    let fresh = login(&base, &a, None).await;
+    assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
+    assert!(fresh.set_cookie.is_some());
+
+    let again = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK}),
+        None,
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert!(again.set_cookie.unwrap().contains("Max-Age=0"));
 }
 
 #[tokio::test]

@@ -40,6 +40,11 @@ closes that race; the count check inside the transaction is a second guard.
 | `MutationCommit` | `crates/core/src/auth/guard.rs` `lock_session_share`, called by `ProposalStore::{create, append_signature, cancel, register}` |
 | `Revoke`, `RemoveSigner` | `crates/core/src/auth/store.rs` `AuthStore::logout` |
 
+Logout with a cookie that is no longer current is not modeled: it changes no
+session state and only clears the browser's cookie (RFC 0003 section 4.3), so
+none of the invariants can observe it. The risk it carries, a late logout
+response clearing a newer cookie, is the cross-tab ordering below.
+
 The model has one session and two joiners. It does not model several browsers
 sharing a session, expiry, or the order in which a browser's tabs send requests
 (RFC 0003 section 4.3, cookie ordering), which is client work.

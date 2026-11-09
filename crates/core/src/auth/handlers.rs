@@ -13,9 +13,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::cookie::{clear_cookie, cookie_name, read_cookie, set_cookie};
-use super::store::{
-    AuthStore, IssueLimits, LoginCommit, LoginOutcome, LoginRefused, LogoutOutcome,
-};
+use super::store::{AuthStore, IssueLimits, LoginCommit, LoginOutcome, LoginRefused};
 use super::{CHALLENGE_TTL_SECS, SessionConfig};
 use crate::error::ApiError;
 use crate::extract::ApiJson;
@@ -293,12 +291,8 @@ async fn logout<N: Network>(
         )
         .await?;
     let mut response = Json(SuccessResponse { success: true }).into_response();
-    match outcome {
-        LogoutOutcome::UnknownToken => return Err(CommonError::SessionChanged.into()),
-        LogoutOutcome::Revoked => {
-            response.headers_mut().insert(header::SET_COOKIE, clear());
-        }
-        LogoutOutcome::SignerRemoved | LogoutOutcome::Unchanged => {}
+    if outcome.clears_cookie() {
+        response.headers_mut().insert(header::SET_COOKIE, clear());
     }
     Ok(no_store(response))
 }

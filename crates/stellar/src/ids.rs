@@ -50,6 +50,13 @@ fn canonical_strkey(raw: &str) -> Option<Strkey> {
     (key.to_string() == raw).then_some(key)
 }
 
+pub fn account_key(raw: &str) -> Option<[u8; 32]> {
+    match canonical_strkey(raw)? {
+        Strkey::PublicKeyEd25519(ed25519::PublicKey(key)) => Some(key),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContractAddress(pub [u8; 32]);
 

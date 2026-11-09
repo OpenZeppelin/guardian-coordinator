@@ -117,7 +117,7 @@ reason and the test that forced it.
 
 | 2026-10-22 | Login is split across the interface as `check_network`, `parse_login_signer`, `decode_login_proof`, `verify_login_proof` (pure) and `check_login_signer` (the chain read), so core runs the spec's SESS-6 check order itself and calls the network only for family-specific steps | SESS-6 orders syntax, proof structure, challenge lookup, proof, chain checks, session and consumption; the network cannot own the middle steps | `crates/network-api/src/network.rs` |
 | 2026-10-22 | The interface returns `&'static str` signer kinds and takes a `session_signer_limit` hook, because the limit code (`stellar_session_signer_limit`) is family-specific while core enforces the limit | Stellar Table 4-3 | `crates/stellar/src/family.rs` |
-| 2026-10-22 | New common code `session_changed` (409, retryable): a verify or logout presenting a token that is unknown, expired, revoked or replaced, including a change between lookup and commit; no `Set-Cookie`. Challenge consumption and the session change commit in one transaction, so a refused join leaves the challenge usable | RFC 4.3 (amends Stellar SESS-6, SESS-11, SESS-16; Q1) | `a_second_signer_joins_and_the_old_token_stops_working`, `concurrent_joins_never_replace_the_winning_cookie` |
+| 2026-10-22 | New common code `session_changed` (409, retryable): a verify (and, until 2026-11-09, a logout) presenting a token that is unknown, expired, revoked or replaced, including a change between lookup and commit; no `Set-Cookie`. Challenge consumption and the session change commit in one transaction, so a refused join leaves the challenge usable | RFC 4.3 (amends Stellar SESS-6, SESS-11, SESS-16; Q1) | `a_second_signer_joins_and_the_old_token_stops_working`, `concurrent_joins_never_replace_the_winning_cookie` |
 | 2026-10-22 | Gate 0 does not yet apply the per-endpoint rate limits of LIM-17 or the hourly passphrase recheck of NET-6; challenge bounds per client and in total (LIM-13) are applied | time box | `crates/core/src/auth/store.rs` |
 
 | 2026-10-22 | The proposal side is a second trait, `Proposals: Network`, so a family's login can be built before its proposals | keeps each piece small and testable | `crates/network-api/src/proposals.rs` |
@@ -208,6 +208,16 @@ Also covered: an approval cannot attach to a deleted and recreated proposal
 (`an_approval_cannot_attach_to_a_recreated_instance`), and pause and proposer
 ownership are rechecked inside the transaction
 (`pause_and_ownership_are_checked_inside_the_transaction`).
+
+### Corrections from review (2026-11-09)
+
+A review of the published prototype (guardian-coordinator issue #1) found two
+problems; both are fixed (RFC 0003 section 10.8).
+
+| Finding | Earlier claim it corrects | Fix | Test |
+|---|---|---|---|
+| A browser that missed a verify or logout response kept a stale `HttpOnly` cookie; verify and logout both refused it with `session_changed` and nothing cleared it, so the browser was locked out of that network for up to 8 hours. The "explicit reset" of RFC 4.3 did not exist | "the client explicitly resets the session" (RFC 4.3) | logout always returns 200 and clears the cookie, and changes a session only when the cookie is current; the TS client logs out and logs in once on `session_changed` | `a_browser_left_with_a_stale_cookie_recovers_by_logging_out`; client `session recovery` tests |
+| About 180 of the spec's 422 vector cases ran: create requests, multi-signer sessions, logout, membership, passphrase checks and the recorded rule reads did not | "passes the Accounts UI team's test vectors" (summary) | 262 cases run in `crates/stellar/tests/vectors.rs`, logout and session-join cases in `crates/core/tests/postgres_session_vectors.rs`; the other 160 are in `NOT_RUN` with reasons; per-group counts are pinned | `every_case_runs_or_is_listed_as_not_run` |
 
 ### What the prototype does not have
 
