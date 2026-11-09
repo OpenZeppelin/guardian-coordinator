@@ -26,6 +26,8 @@ scripts/test-stellar-local.sh  # RPC client against a local Stellar network
 scripts/test-e2e.sh            # HTTP flows against Postgres, local Stellar and Anvil
 models/session-auth/check.sh   # TLA+ model of session join, rotation and revocation
 scripts/test-evm-client.sh     # EVM TypeScript client against the server on Anvil
+scripts/test-stellar-client.sh # Stellar TypeScript client against the server on local Stellar, in Node and Chromium
+npm ci && npm run typecheck && npm run build && npm test   # TypeScript packages (npm workspace at the root)
 scripts/test-testnet-stellar.sh   # passkey and delegated scenarios on Stellar testnet; needs STELLAR_TESTNET_SOURCE_SECRET
 ```
 
@@ -50,6 +52,8 @@ Stellar networks and EVM chains, and
 | `crates/stellar` | Stellar (Soroban) family |
 | `crates/evm` | EVM family |
 | `crates/server` | the `guardian-coordinator` binary |
+| `packages/client-core` | request, cookie, error and lock code shared by the TypeScript clients; bundled into each, never published |
 | `packages/evm-client` | TypeScript client for the EVM family |
+| `packages/stellar-client` | TypeScript client for the Stellar family |
 | `speckit/` | constitution and feature specs |
 | `PROVENANCE.md` | code copied from Guardian |

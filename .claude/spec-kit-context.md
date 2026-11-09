@@ -3,7 +3,7 @@
 Auto-generated from the active feature plan.
 
 **Updated**: 2026-11-09  
-**Active Feature**: Stellar Delegated Signers (`002-stellar-delegated-signers`)
+**Active Feature**: Stellar Ts Client (`003-stellar-ts-client`)
 
 ## Active Technologies
 
@@ -16,7 +16,7 @@ Auto-generated from the active feature plan.
 ```text
 crates/{core,network-api,stellar,evm,server}
 packages/
-speckit/features/002-stellar-delegated-signers
+speckit/features/003-stellar-ts-client
 ```
 
 ## Validation Commands
@@ -35,4 +35,4 @@ speckit/features/002-stellar-delegated-signers
 - Constitution v1.0.0: product boundary, network isolation, explicit lifecycles, explicit auth and stable errors, evidence-driven delivery.
 - Feature workspaces live under `speckit/features/`.
 - Branch creation is manual; scripts only record the suggested feature branch.
-- Active plan summary: The Stellar family will accept classic-account (`G…`) signers:
+- Active plan summary: A new package, `packages/stellar-client`, implements the CLIENT-2 API for the

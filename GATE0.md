@@ -225,7 +225,7 @@ problems; both are fixed (RFC 0003 section 10.8).
   10.9) and delegated signers with SEP-53 login (feature 002, section 10.10)
   were added on 2026-11-09.
 - Operator surface: operator login, pause and unpause endpoints, dashboard.
-- Client: the TypeScript client package, and browser or Node cookie ordering.
+- Client: the Stellar TypeScript client is built (feature 003, `packages/stellar-client`), with cross-tab ordering tested in Chromium. The EVM client does not yet take the cross-tab lock and still logs in again by itself on `session_changed`.
 - Limits and lifecycle: per-endpoint rate limits (LIM-17), the background
   expiry sweep (LIFE-6), pagination, the pending-proposal limit.
 - Network checks: the hourly passphrase recheck (NET-6), the `maxEntryTTL`

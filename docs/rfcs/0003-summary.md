@@ -68,9 +68,10 @@ decision. In about two days of AI-assisted work:
   account contracts, for Ed25519, passkey and wallet signers: login, registering an account,
   creating and approving proposals, getting the signatures for submission,
   cancel and expiry. Every Accounts UI test vector case for a built feature
-  runs in the tests (373 of 422, with passkey and wallet signers added); the
-  other 49 are checks the client makes, evidence recorded by the vector
-  generator, and one archival-settings read the coordinator does not make.
+  runs in the tests (384 of 422, with passkey and wallet signers and the
+  TypeScript client added); the other 38 are submission steps the app performs,
+  evidence recorded by the vector generator, and one archival-settings read the
+  coordinator does not make.
   Each is listed with its reason.
 - **EVM flows run** through the same core, with a TypeScript client tested
   against a local EVM chain using mock contracts. Adding EVM needed two small,
@@ -78,8 +79,9 @@ decision. In about two days of AI-assisted work:
   core. Validation against real deployed contracts remains release work.
 - **Concurrency tests cover** preserving simultaneous approvals, competing
   joins to an existing session, and mutations racing with revocation. A formal
-  model (TLA+) checks selected session rules. Initial logins and cookie ordering
-  across browser tabs still need client integration tests.
+  model (TLA+) checks selected session rules. The Stellar TypeScript client
+  orders logins and logouts across browser tabs; in Chromium, two tabs logging
+  in at once kept both signers in 20 of 20 runs.
 - **Outage tests show** that when one network's RPC is unavailable, the other
   keeps serving and failed reads do not delete proposals.
 

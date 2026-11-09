@@ -1,0 +1,26 @@
+{
+  "name": "@openzeppelin/guardian-coordinator-client-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared request, cookie, error and lock code of the Guardian Coordinator TypeScript clients; bundled into each client, never published",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "AGPL-3.0-only"
+}

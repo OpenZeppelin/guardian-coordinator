@@ -158,6 +158,18 @@ const RUN_HERE: &[(&str, Option<&str>)] = &[
 
 const RUN_WITH_POSTGRES: &[(&str, Option<&str>)] = &[("signin", Some("logout"))];
 
+const RUN_IN_CLIENT: &[(&str, &str, &str)] = &[(
+    "signin/client-",
+    include_str!("../../../packages/stellar-client/test/vectors.test.ts"),
+    "describe('client challenge checks'",
+)];
+
+fn run_in_client(id: &str) -> bool {
+    RUN_IN_CLIENT
+        .iter()
+        .any(|(prefix, _, _)| id.starts_with(prefix))
+}
+
 const RUN_ELSEWHERE: &[(&str, &str, &str)] = &[
     (
         "live/onchain-verifier-crosscheck",
@@ -172,16 +184,12 @@ const RUN_ELSEWHERE: &[(&str, &str, &str)] = &[
 ];
 const NOT_RUN: &[(&str, &str)] = &[
     (
-        "signin/client-",
-        "checks a client makes on a challenge; the Stellar TS client is not built",
-    ),
-    (
         "auth_digests/",
-        "the client computes the digest; the coordinator stores the entry without decoding it (PROP-3)",
+        "app work: the app computes the digest; the coordinator stores the entry without decoding it (PROP-3)",
     ),
     (
         "auth_payloads/",
-        "the client assembles the AuthPayload at submission from the bundle",
+        "app work: the app assembles the AuthPayload at submission from the bundle",
     ),
     (
         "live/state-archival-settings",
@@ -189,7 +197,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ),
     (
         "live/real-entry-",
-        "decoding a submitted entry is client work; the coordinator does not decode entries",
+        "app work: the app decodes a submitted entry; the coordinator does not decode entries",
     ),
     (
         "live/host-order-crosscheck",
@@ -890,7 +898,7 @@ fn every_case_runs_or_is_listed_as_not_run() {
         for case in group_cases(group) {
             let id = s(&case["id"]);
             assert!(
-                not_run(id).is_some() || handled(group, &case["check"]),
+                not_run(id).is_some() || run_in_client(id) || handled(group, &case["check"]),
                 "{id}: no test runs this case; run it or list it in NOT_RUN with a reason"
             );
         }
@@ -903,6 +911,18 @@ fn every_case_runs_or_is_listed_as_not_run() {
         assert!(
             source.contains(test),
             "{id} is handled by {test}, which no longer exists"
+        );
+    }
+    for (prefix, source, test) in RUN_IN_CLIENT {
+        assert!(
+            pinned
+                .iter()
+                .any(|g| group_cases(g).any(|c| s(&c["id"]).starts_with(prefix))),
+            "RUN_IN_CLIENT entry {prefix} matches no case"
+        );
+        assert!(
+            source.contains(test),
+            "{prefix} is handled by {test} in the Stellar client, which no longer exists"
         );
     }
     for (prefix, _) in NOT_RUN {

@@ -78,7 +78,10 @@ wallet_only_account="$(deploy "${contracts}/account.wasm" -- \
   --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":1}}]}}")"
 as14_account="$(deploy "${contracts}/account.wasm" -- \
   --signers "[${a_signer},{\"Delegated\":\"${passkey_account}\"}]" --policies '{}')"
-for funded in "${delegated_account}" "${wallet_only_account}" "${mutable_account}"; do
+mixed_account="$(deploy "${contracts}/account.wasm" -- \
+  --signers "[${a_signer},{\"External\":[\"${webauthn_verifier}\",\"${passkey_key_data}\"]},{\"Delegated\":\"${wallet}\"}]" \
+  --policies '{}')"
+for funded in "${delegated_account}" "${wallet_only_account}" "${mutable_account}" "${mixed_account}"; do
   stellar contract invoke --id "${native}" --source coordinator-deployer --network coordinator-local -- \
     transfer --from "${deployer}" --to "${funded}" --amount 1000000000 >/dev/null
 done
@@ -106,5 +109,6 @@ STELLAR_LOCAL_MUTABLE_ACCOUNT=${mutable_account}
 STELLAR_LOCAL_PAUSE_ACCOUNT=${pause_account}
 STELLAR_LOCAL_WALLET_ONLY_ACCOUNT=${wallet_only_account}
 STELLAR_LOCAL_AS14_ACCOUNT=${as14_account}
+STELLAR_LOCAL_MIXED_ACCOUNT=${mixed_account}
 ENV
 grep -v SECRET "${out}"

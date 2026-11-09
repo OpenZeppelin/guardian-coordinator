@@ -295,6 +295,19 @@ async fn delegated_fixture_reads_back() {
             vec![a.clone(), delegated("STELLAR_LOCAL_PASSKEY_ACCOUNT")],
             0,
         ),
+        (
+            "STELLAR_LOCAL_MIXED_ACCOUNT",
+            vec![
+                a.clone(),
+                SignerId::External {
+                    verifier: contract("STELLAR_LOCAL_WEBAUTHN_VERIFIER"),
+                    key_data: hex::decode(env("STELLAR_LOCAL_PASSKEY_KEY_DATA")).unwrap(),
+                }
+                .to_string(),
+                delegated("STELLAR_LOCAL_WALLET_ADDRESS"),
+            ],
+            0,
+        ),
     ];
     for (name, signers, policies) in cases {
         let rule = rule_zero(&rpc, &contract(name)).await;

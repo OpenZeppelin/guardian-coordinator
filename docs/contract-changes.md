@@ -38,6 +38,18 @@ stale). Each item names whether it needs agreement before production.
 | No per-endpoint rate limits (LIM-17) yet | Gate 0 scope | no (temporary) |
 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (LIFE-13 says delete) | RFC 0003 6.3 | yes, Q15 |
 
+## Stellar TypeScript client, against CLIENT-1 to CLIENT-14
+
+| Change | Source | Needs agreement |
+|---|---|---|
+| Package name `@openzeppelin/guardian-coordinator-stellar-client` (the spec's name is an example); private until the coordinator is published | CLIENT-1 | no |
+| `GuardianStatus` has `domains.stellar` (optional) and none of Guardian's `environment` or `sessions`, matching the coordinator's status | CLIENT-3, STATUS-4 | covered by the status row above |
+| `GUARDIAN_STELLAR_ERROR_CODES` lists the coordinator's Stellar registry plus `account_released`, which the coordinator never returns | CLIENT-8 | no |
+| Verify and logout are serialized per network across tabs with the Web Lock `guardian-coordinator:stellar:<network>`; without Web Locks only within a page | RFC 0003 4.3 | no |
+| On `session_changed` the client throws; the app logs out and logs in again. The EVM client still does this itself | CLIENT-10, RFC 0003 4.3 | no |
+| Changes to the EVM client from moving onto the shared core: redirects are refused; a failure while reading a response body throws `CoordinatorClientError` (`timeout` or `network_error`) instead of the raw error; an error body of `null` gives a normal `CoordinatorHttpError` instead of a `TypeError`; an array `meta` becomes `{}`; the package ships one bundled `index.d.ts` and no `src`. Public names are unchanged | shared client core | no |
+| Response checks the spec leaves open: `logout` and `cancel` require `{"success": true}`; a delegated bundle signature must carry `delegated_auth_entry_xdr` and an empty `auth_payload_value`, and other kinds must not | CLIENT-5 | no |
+
 ## EVM, against Guardian's current `/evm` API
 
 The coordinator's EVM family is a new contract, not a drop-in for Guardian's.

@@ -1,3 +1,5 @@
+import { Transport } from '@openzeppelin/guardian-coordinator-client-core';
+
 import { CoordinatorClientError, CoordinatorHttpError } from './errors.js';
 import type {
   CreateEvmProposalRequest,
@@ -117,15 +119,20 @@ function parseProposal(body: unknown): EvmProposal {
 export class CoordinatorEvmClient {
   readonly coordinatorUrl: string;
   private readonly expectedDeploymentId: string | null;
-  private readonly timeoutMs: number;
-  private readonly fetchImpl: typeof globalThis.fetch;
-  private readonly cookies = new Map<string, string>();
+  private readonly transport: Transport;
 
   constructor(options: CoordinatorEvmClientOptions) {
-    this.coordinatorUrl = options.coordinatorUrl.replace(/\/$/, '');
+    this.transport = new Transport({
+      baseUrl: options.coordinatorUrl,
+      timeoutMs: options.timeoutMs ?? 10_000,
+      fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
+      errors: {
+        http: (status, statusText, body) => new CoordinatorHttpError(status, statusText, body),
+        client: (code, message) => new CoordinatorClientError(code, message),
+      },
+    });
+    this.coordinatorUrl = this.transport.baseUrl;
     this.expectedDeploymentId = options.expectedDeploymentId;
-    this.timeoutMs = options.timeoutMs ?? 10_000;
-    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
   accountId(chainId: number, accountAddress: string): string {
@@ -296,52 +303,8 @@ export class CoordinatorEvmClient {
     }
   }
 
-  private async request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
-    const headers: Record<string, string> = {};
-    if (body !== undefined) headers['content-type'] = 'application/json';
-    if (this.cookies.size > 0) {
-      headers.cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-    }
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.coordinatorUrl}${path}`, {
-        method,
-        headers,
-        credentials: 'include',
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const timeout = error instanceof DOMException && error.name === 'TimeoutError';
-      throw new CoordinatorClientError(timeout ? 'timeout' : 'network_error', String(error));
-    }
-    this.storeCookies(response);
-    const text = await response.text();
-    if (!response.ok) {
-      throw new CoordinatorHttpError(response.status, response.statusText, text);
-    }
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      invalid('response is not JSON');
-    }
-  }
-
-  private storeCookies(response: Response): void {
-    const lines =
-      typeof response.headers.getSetCookie === 'function'
-        ? response.headers.getSetCookie()
-        : (response.headers.get('set-cookie') ?? '').split(/,(?=[^;]+=)/).filter(Boolean);
-    for (const line of lines) {
-      const [pair, ...attributes] = line.split(';').map((part) => part.trim());
-      const separator = pair.indexOf('=');
-      if (separator <= 0) continue;
-      const name = pair.slice(0, separator);
-      const value = pair.slice(separator + 1);
-      const cleared = value === '' || attributes.some((a) => /^max-age=0$/i.test(a));
-      if (cleared) this.cookies.delete(name);
-      else this.cookies.set(name, value);
-    }
+  private request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
+    return this.transport.request(method, path, body);
   }
 }
 

@@ -1,3 +1,5 @@
+import { parseErrorBody } from '@openzeppelin/guardian-coordinator-client-core';
+
 export const COORDINATOR_EVM_ERROR_CODES = [
   'invalid_input',
   'not_found',
@@ -42,26 +44,15 @@ export class CoordinatorHttpError extends Error {
   readonly body: string;
 
   constructor(status: number, statusText: string, body: string) {
-    let parsed: { code?: unknown; message?: unknown; meta?: unknown } = {};
-    try {
-      parsed = JSON.parse(body) as typeof parsed;
-    } catch {
-      parsed = {};
-    }
-    const rawCode = typeof parsed.code === 'string' ? parsed.code : null;
-    const message =
-      typeof parsed.message === 'string' ? parsed.message : `Coordinator returned HTTP ${status}`;
-    super(message);
+    const fields = parseErrorBody(status, statusText, body, normalizeErrorCode, `Coordinator returned HTTP ${status}`);
+    super(fields.message);
     this.name = 'CoordinatorHttpError';
-    this.status = status;
-    this.statusText = statusText;
-    this.rawCode = rawCode;
-    this.code = rawCode === null ? null : normalizeErrorCode(rawCode);
-    this.meta =
-      parsed.meta !== null && typeof parsed.meta === 'object'
-        ? (parsed.meta as Record<string, unknown>)
-        : {};
-    this.body = body;
+    this.status = fields.status;
+    this.statusText = fields.statusText;
+    this.rawCode = fields.rawCode;
+    this.code = fields.code;
+    this.meta = fields.meta;
+    this.body = fields.body;
   }
 }
 

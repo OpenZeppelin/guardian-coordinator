@@ -1261,6 +1261,50 @@ The testnet workflow (`.github/workflows/testnet-stellar.yml`, renamed from
 `testnet-webauthn.yml`) now also runs the delegated scenarios, with
 friendbot-funded wallets created per run. It has not run yet.
 
+### 10.11 Stellar TypeScript client (feature 003)
+
+`packages/stellar-client` implements the client API of the Accounts UI spec
+(CLIENT-1 to CLIENT-14) for the Stellar family:
+
+- `GuardianStellarClient` with login per CLIENT-6, the proposal operations, and
+  validation of every request and response;
+- the byte-exact helpers (account, signer and proposal ids, the session message,
+  the SEP-53 hash, the WebAuthn challenge, sig data and DER conversion).
+
+Its one runtime dependency is `@noble/hashes`. It uses no Stellar SDK objects.
+The request, cookie-jar, error-parsing and lock code moved into a private
+package, `packages/client-core`, that both TypeScript clients bundle into their
+builds. The EVM client keeps its names and behavior.
+
+Decisions:
+
+- On `session_changed` the client throws and does not retry (CLIENT-10). The app
+  recovers with logout and login, the explicit reset of section 4.3. The EVM
+  client still recovers by itself; aligning it is a follow-up.
+- The auth digest, the `AuthPayload` and delegated entries stay with the app
+  (APP-7, APP-14, APP-19). The client ships only the signer interface, no
+  wallet or passkey implementations.
+- Verify and logout run one at a time per family and network across tabs, under
+  the Web Lock `guardian-coordinator:stellar:<network>`. The lock covers only
+  those requests, never the signer prompt. Without the Web Locks API, ordering
+  holds within one page.
+
+Evidence:
+
+- Vectors: the 11 `signin/client-` cases run in the client's tests, and the Rust
+  coverage test checks that the TypeScript test exists. 384 of the 422 cases now
+  run; the 38 not run are app submission work (33), generator evidence (4) and
+  the NET-14 archival read (1). The client's test support also reproduces all 12
+  `auth_digests/` cases and the §7.10 V2 entry.
+- Local network, from Node: login with all three kinds into one session. One
+  proposal on an account with an Ed25519 key, a passkey and a wallet collects all
+  three signatures. The bundle has the right shape. Cancel removes the proposal.
+- Chromium: two tabs logging in at once end with both signers in one session in
+  20 of 20 runs; without the lock the first run already loses a signer. A logout
+  racing a login leaves both tabs seeing the same session. A virtual
+  authenticator's passkey, with the browser's own client data and DER
+  signatures, logs in and approves.
+
 ## 11. Future convergence with Guardian (non-goal)
 
 A merge back into Guardian is not planned: the interface is designed for
@@ -1400,6 +1444,7 @@ existing requirements:
 | WebAuthn signers built (feature 001) | section 10.9; `decode_login_proof` receives the network; not-built list updated |
 | CI added | `.github/workflows/ci.yml` runs every suite; not-built list updated |
 | Delegated signers built (feature 002) | section 10.10 with the CHAIN-11 SHOULD deviation; testnet workflow renamed; not-built list updated |
+| Stellar TypeScript client built (feature 003) | section 10.11; shared client core; cross-tab ordering tested in Chromium |
 
 ### Revision 4 changes
 
