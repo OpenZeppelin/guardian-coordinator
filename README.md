@@ -29,13 +29,14 @@ scripts/test-evm-client.sh     # EVM TypeScript client against the server on Anv
 scripts/test-stellar-client.sh # Stellar TypeScript client against the server on local Stellar, in Node and Chromium
 npm ci && npm run typecheck && npm run build && npm test   # TypeScript packages (npm workspace at the root)
 scripts/test-testnet-stellar.sh   # passkey and delegated scenarios on Stellar testnet; needs STELLAR_TESTNET_SOURCE_SECRET
+scripts/test-evm-real.sh          # EVM flow against the deployed OpenZeppelin account contracts on a local fork of Sepolia; needs a Sepolia RPC (EVM_SEPOLIA_RPC_URL, a public one by default)
 ```
 
 `crates/server/tests/acceptance_map.rs` maps every step of the Stellar spec's
 acceptance scenarios (AS-1 to AS-24) to the test that covers it; `cargo test`
 fails when a step has no test.
 
-CI (`.github/workflows/ci.yml`) runs all of these except the testnet script on
+CI (`.github/workflows/ci.yml`) runs all of these except the testnet script and the Sepolia fork script on
 every pull request and push to `main`, with the Stellar CLI, Foundry, the quickstart image and
 tla2tools pinned to the versions used locally. The testnet script runs from
 the manual `Testnet Stellar` workflow.

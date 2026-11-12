@@ -85,3 +85,5 @@ The coordinator's EVM family is a new contract, not a drop-in for Guardian's.
 | Proposal object | `chain_id`, flat `signatures[{signer, signature}]` | `network`, `signer_snapshot{multisig_validator_address, threshold, signers[{signer_id, kind}]}`, `signatures[{signer_id, kind, value, signed_at}]` |
 | Errors | `{code, message, meta}` except framework rejections | `{code, message, meta}` for every non-2xx (EVM-4) |
 | Cookie | no `Secure` | `Secure` and `__Host-` by default (EVM-6) |
+| Address and hash spelling | trimmed and lowercased, so checksummed (mixed-case) input is accepted | only `0x` followed by lowercase hex is accepted, in requests, ids and the config `entrypoint`; anything else is `400 invalid_input` (or a startup error for the config). The TypeScript client lowercases addresses before sending |
+| Create for an id whose stored proposal has expired | the expired proposal is deleted and a new one is created | the same: the expired proposal and its signatures are deleted in the create transaction and a new proposal is stored |

@@ -188,6 +188,12 @@ pub async fn approve(base: &str, wallet: &Wallet, token: &str, id: &str, hash: &
     .await
 }
 
+static FINALITY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn finality_window() -> tokio::sync::MutexGuard<'static, ()> {
+    FINALITY.lock().await
+}
+
 pub async fn set_entrypoint_nonce(key: u64, nonce: u128) {
     let selector = &coordinator_evm::crypto::keccak(b"setNonce(address,uint192,uint256)")[..4];
     let mut data = selector.to_vec();
@@ -212,6 +218,57 @@ pub async fn set_entrypoint_nonce(key: u64, nonce: u128) {
         .await
         .unwrap();
     assert!(reply.get("result").is_some(), "setNonce failed: {reply}");
+}
+
+pub async fn set_entrypoint_nonce_words(key: [u8; 32], nonce: [u8; 32]) {
+    let selector = &coordinator_evm::crypto::keccak(b"setNonce(address,uint192,uint256)")[..4];
+    let mut data = selector.to_vec();
+    data.extend(word_address(
+        &hex::decode(&account()[2..]).unwrap().try_into().unwrap(),
+    ));
+    data.extend(key);
+    data.extend(nonce);
+    let reply: Value = reqwest::Client::new()
+        .post(env("EVM_LOCAL_RPC_URL"))
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "eth_sendTransaction", "params": [{
+                "from": ANVIL_SENDER,
+                "to": env("EVM_LOCAL_ENTRYPOINT"),
+                "data": format!("0x{}", hex::encode(data)),
+            }]}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(reply.get("result").is_some(), "setNonce failed: {reply}");
+}
+
+pub async fn create_with(
+    base: &str,
+    wallet: &Wallet,
+    token: &str,
+    hash: &[u8; 32],
+    nonce: &str,
+    ttl_seconds: u64,
+) -> Reply {
+    post(
+        base,
+        "/evm/proposals",
+        json!({
+            "account_id": account_id(),
+            "signer_id": wallet.address,
+            "user_op_hash": format!("0x{}", hex::encode(hash)),
+            "nonce": nonce,
+            "ttl_seconds": ttl_seconds,
+            "payload": "{\"user_operation\":\"opaque\"}",
+            "signature": {"kind": "ecdsa", "value": sign(wallet, hash)},
+        }),
+        Some(token),
+    )
+    .await
 }
 
 pub fn signers_of(proposal: &Value) -> Vec<String> {

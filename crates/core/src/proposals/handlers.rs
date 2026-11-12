@@ -282,6 +282,10 @@ async fn create<N: Proposals>(
         .await?;
     let proposal = match outcome {
         CreateOutcome::Created(raw) => decode::<N>(raw)?,
+        CreateOutcome::Replaced(raw) => {
+            telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Expired, 1);
+            decode::<N>(raw)?
+        }
         CreateOutcome::Existing(raw) => {
             let existing = decode::<N>(raw)?;
             require_actor_member::<N>(&existing, &actor)?;
@@ -306,7 +310,18 @@ async fn list<N: Proposals>(
         .list(&account.account_id)
         .await?
         .into_iter()
-        .filter_map(|raw| decode::<N>(raw).ok())
+        .filter_map(|raw| {
+            let proposal_id = raw.proposal_id.clone();
+            decode::<N>(raw)
+                .inspect_err(|_| {
+                    tracing::error!(
+                        family = N::FAMILY,
+                        %proposal_id,
+                        "a stored proposal cannot be decoded and is left out of the list"
+                    );
+                })
+                .ok()
+        })
         .collect();
     let refs: Vec<&Stored<N>> = stored.iter().collect();
     let observation = if refs.is_empty() {

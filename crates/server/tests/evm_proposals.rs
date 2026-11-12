@@ -3,7 +3,7 @@ mod common;
 use common::evm::*;
 use common::{env, start};
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[tokio::test]
 #[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
@@ -117,6 +117,7 @@ async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
     let nonce = base_nonce + 50;
     let created = create(&base, &a, &ta, &hash, nonce).await;
     let id = created.body["proposal_id"].as_str().unwrap().to_owned();
+    let window = finality_window().await;
     set_entrypoint_nonce(key_of(nonce), nonce + 1).await;
     let pending = get(
         &base,
@@ -131,6 +132,7 @@ async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
         pending.body
     );
     mine(3).await;
+    drop(window);
     let gone = get(
         &base,
         &format!("/evm/proposals/{id}?account_id={}", account_id()),
@@ -188,16 +190,20 @@ async fn evm_wide_nonces_use_their_key_and_overflow_is_refused() {
         account_id()
     );
 
+    let window = finality_window().await;
     set_entrypoint_nonce(key + 1, nonce + 1).await;
     mine(3).await;
+    drop(window);
     assert_eq!(
         get(&base, &path, &token).await.status,
         StatusCode::OK,
         "another key does not consume it"
     );
 
+    let window = finality_window().await;
     set_entrypoint_nonce(key, nonce + 1).await;
     mine(3).await;
+    drop(window);
     assert_eq!(
         get(&base, &path, &token).await.body["code"],
         "proposal_not_found"
@@ -207,4 +213,306 @@ async fn evm_wide_nonces_use_their_key_and_overflow_is_refused() {
     let refused = create(&base, &a, &token, &fresh_hash(501), too_big).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.body["code"], "invalid_input");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_create_after_expiry_starts_a_new_proposal() {
+    let base = start().await;
+    let (a, b) = (wallet(0x44), wallet(0x45));
+    let token = session(&base, &a).await;
+    let token_b = session(&base, &b).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+    let hash = fresh_hash(601);
+    let nonce = fresh_nonce(0);
+    let create_with = |ttl_seconds: u64| {
+        post(
+            &base,
+            "/evm/proposals",
+            json!({
+                "account_id": account_id(),
+                "signer_id": a.address,
+                "user_op_hash": format!("0x{}", hex::encode(hash)),
+                "nonce": nonce.to_string(),
+                "ttl_seconds": ttl_seconds,
+                "payload": "{\"user_operation\":\"opaque\"}",
+                "signature": {"kind": "ecdsa", "value": sign(&a, &hash)},
+            }),
+            Some(&token),
+        )
+    };
+    let first = create_with(1).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let id = first.body["proposal_id"].as_str().unwrap().to_owned();
+    let approved = approve(&base, &b, &token_b, &id, &hash).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let again = create_with(3_600).await;
+    assert_eq!(again.body["created_at"], first.body["created_at"]);
+    assert_eq!(signers_of(&again.body).len(), 2, "still the first proposal");
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    let renewed = create_with(3_600).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+    assert_eq!(renewed.body["proposal_id"], id.as_str());
+    assert_ne!(renewed.body["created_at"], first.body["created_at"]);
+    assert_eq!(
+        signers_of(&renewed.body),
+        vec![a.address.clone()],
+        "the expired proposal's approvals are not carried over"
+    );
+    let stored = get(
+        &base,
+        &format!("/evm/proposals/{id}?account_id={}", account_id()),
+        &token,
+    )
+    .await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+    assert_eq!(stored.body["created_at"], renewed.body["created_at"]);
+}
+
+fn refused(reply: &common::Reply, status: StatusCode, code: &str) {
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert_eq!(reply.body["code"], code, "{}", reply.body);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_create_and_approve_refusals() {
+    let base = start().await;
+    let (a, b, d, outsider) = (wallet(0x44), wallet(0x45), wallet(0x47), wallet(0x46));
+    let token = session(&base, &a).await;
+    let token_b = session(&base, &b).await;
+    let token_outsider = session(&base, &outsider).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+
+    let hash = fresh_hash(701);
+    for ttl_seconds in [0, 608_401] {
+        let reply = create_with(
+            &base,
+            &a,
+            &token,
+            &hash,
+            &fresh_nonce(0).to_string(),
+            ttl_seconds,
+        )
+        .await;
+        refused(&reply, StatusCode::BAD_REQUEST, "invalid_evm_proposal");
+        assert_eq!(reply.body["meta"]["reason"], "ttl_seconds", "{ttl_seconds}");
+    }
+    let created = create_with(
+        &base,
+        &a,
+        &token,
+        &hash,
+        &fresh_nonce(0).to_string(),
+        608_400,
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let id = created.body["proposal_id"].as_str().unwrap().to_owned();
+    let approve_path = format!("/evm/proposals/{id}/approve");
+    let approval = |signer: &Wallet, signature: String| {
+        json!({
+            "account_id": account_id(),
+            "signer_id": signer.address,
+            "signature": {"kind": "ecdsa", "value": signature},
+        })
+    };
+
+    let by_another_key = post(
+        &base,
+        &approve_path,
+        approval(&b, sign(&d, &hash)),
+        Some(&token_b),
+    )
+    .await;
+    refused(
+        &by_another_key,
+        StatusCode::BAD_REQUEST,
+        "invalid_proposal_signature",
+    );
+    let over_another_hash = post(
+        &base,
+        &approve_path,
+        approval(&b, sign(&b, &fresh_hash(702))),
+        Some(&token_b),
+    )
+    .await;
+    refused(
+        &over_another_hash,
+        StatusCode::BAD_REQUEST,
+        "invalid_proposal_signature",
+    );
+    let not_a_member = post(
+        &base,
+        &approve_path,
+        approval(&outsider, sign(&outsider, &hash)),
+        Some(&token_outsider),
+    )
+    .await;
+    refused(
+        &not_a_member,
+        StatusCode::FORBIDDEN,
+        "signer_not_authorized",
+    );
+    let hidden = get(
+        &base,
+        &format!("/evm/proposals/{id}?account_id={}", account_id()),
+        &token_outsider,
+    )
+    .await;
+    refused(&hidden, StatusCode::FORBIDDEN, "signer_not_authorized");
+    let listed_ids = |reply: &common::Reply| -> Vec<String> {
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.body["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["proposal_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let list_path = format!("/evm/proposals?account_id={}", account_id());
+    assert!(
+        !listed_ids(&get(&base, &list_path, &token_outsider).await).contains(&id),
+        "a list leaves out proposals the caller is not a member of, without failing"
+    );
+    assert!(listed_ids(&get(&base, &list_path, &token_b).await).contains(&id));
+    let stored = get(
+        &base,
+        &format!("/evm/proposals/{id}?account_id={}", account_id()),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        signers_of(&stored.body),
+        vec![a.address.clone()],
+        "no refused approval was stored"
+    );
+    let good = post(
+        &base,
+        &approve_path,
+        approval(&b, sign(&b, &hash)),
+        Some(&token_b),
+    )
+    .await;
+    assert_eq!(good.status, StatusCode::OK, "{}", good.body);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_session_proof_for_another_chain_is_refused() {
+    use coordinator_evm::crypto::SessionMessage;
+
+    let base = start().await;
+    let a = wallet(0x44);
+    let challenge = post(
+        &base,
+        "/evm/auth/challenge",
+        json!({"network": CHAIN, "signer_id": a.address}),
+        None,
+    )
+    .await;
+    assert_eq!(challenge.status, StatusCode::OK, "{}", challenge.body);
+    let message = |chain_id: u64| SessionMessage {
+        chain_id,
+        wallet: hex::decode(&a.address[2..]).unwrap().try_into().unwrap(),
+        deployment: common::DEPLOYMENT.into(),
+        nonce: hex::decode(challenge.body["nonce"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        issued_at: challenge.body["issued_at"].as_u64().unwrap(),
+        expires_at: challenge.body["expires_at"].as_u64().unwrap(),
+    };
+    let proof = |chain_id: u64| {
+        json!({
+            "network": CHAIN,
+            "signer_id": a.address,
+            "nonce": challenge.body["nonce"],
+            "proof": {"kind": "eip712", "value": sign(&a, &message(chain_id).digest())},
+        })
+    };
+    refused(
+        &post(&base, "/evm/auth/verify", proof(1), None).await,
+        StatusCode::UNAUTHORIZED,
+        "authentication_failed",
+    );
+    let own = post(&base, "/evm/auth/verify", proof(31337), None).await;
+    assert_eq!(
+        own.status,
+        StatusCode::OK,
+        "the refused proof left the challenge usable: {}",
+        own.body
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_nonce_keys_above_64_bits_are_kept_apart() {
+    use coordinator_evm::u256::to_decimal;
+
+    let base = start().await;
+    let a = wallet(0x44);
+    let token = session(&base, &a).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+
+    let mut key = [0u8; 24];
+    key.copy_from_slice(&fresh_hash(801)[..24]);
+    key[0] |= 0x40;
+    let mut sibling = key;
+    sibling[0] ^= 0x80;
+    let nonce_word = |key: [u8; 24], sequence: u64| {
+        let mut word = [0u8; 32];
+        word[..24].copy_from_slice(&key);
+        word[24..].copy_from_slice(&sequence.to_be_bytes());
+        word
+    };
+    let key_word = |key: [u8; 24]| {
+        let mut word = [0u8; 32];
+        word[8..].copy_from_slice(&key);
+        word
+    };
+    let nonce = to_decimal(&nonce_word(key, 0));
+    let hash = fresh_hash(802);
+    let created = create_with(&base, &a, &token, &hash, &nonce, 3_600).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(created.body["nonce"], nonce.as_str());
+    let path = format!(
+        "/evm/proposals/{}?account_id={}",
+        created.body["proposal_id"].as_str().unwrap(),
+        account_id()
+    );
+
+    let window = finality_window().await;
+    set_entrypoint_nonce_words(key_word(sibling), nonce_word(sibling, 1)).await;
+    mine(3).await;
+    drop(window);
+    assert_eq!(
+        get(&base, &path, &token).await.status,
+        StatusCode::OK,
+        "a key that differs only above bit 64 does not consume it"
+    );
+
+    let window = finality_window().await;
+    set_entrypoint_nonce_words(key_word(key), nonce_word(key, 1)).await;
+    mine(3).await;
+    drop(window);
+    refused(
+        &get(&base, &path, &token).await,
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
+    );
+    let again = create_with(&base, &a, &token, &hash, &nonce, 3_600).await;
+    refused(&again, StatusCode::BAD_REQUEST, "invalid_evm_proposal");
+    assert_eq!(again.body["meta"]["reason"], "nonce_consumed");
+    let next = create_with(
+        &base,
+        &a,
+        &token,
+        &fresh_hash(803),
+        &to_decimal(&nonce_word(key, 1)),
+        3_600,
+    )
+    .await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
 }

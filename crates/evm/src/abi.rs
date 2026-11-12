@@ -125,6 +125,30 @@ mod tests {
     }
 
     #[test]
+    fn calls_start_with_the_selectors_of_the_deployed_contracts() {
+        let account = [0x11; 20];
+        let selector = |data: Vec<u8>| hex::encode(&data[..4]);
+        assert_eq!(selector(is_validator_installed(&account)), "112d3a7d");
+        assert_eq!(selector(get_signer_count(&account)), "f5be0b18");
+        assert_eq!(selector(get_signers(&account, 0, 3)), "67994686");
+        assert_eq!(selector(threshold(&account)), "c86ec2bf");
+        assert_eq!(selector(get_nonce(&account, [0; 32])), "35567e1a");
+
+        let signers = get_signers(&account, 2, 5);
+        assert_eq!(signers.len(), 4 + 3 * 32);
+        assert_eq!(signers[4..16], [0; 12]);
+        assert_eq!(signers[16..36], account);
+        assert_eq!(signers[4 + 63], 2);
+        assert_eq!(signers[4 + 95], 5);
+
+        let installed = is_validator_installed(&account);
+        assert_eq!(installed[4 + 31], 1, "module type 1 is a validator");
+        assert_eq!(installed[4 + 44..4 + 64], account);
+        assert_eq!(installed[4 + 95], 0x60, "offset of the empty context");
+        assert_eq!(installed[4 + 96..], [0; 32], "an empty bytes value");
+    }
+
+    #[test]
     fn a_well_formed_array_decodes() {
         let data = array(&[&[0x11; 20], &[0x22; 20]]);
         assert_eq!(

@@ -1125,7 +1125,8 @@ deployment, chain and wallet before signing, validates every response, keeps a
 Node cookie jar, and exposes `message` and `meta` on errors (EVM-10). Its
 integration test signs with viem, an independent EIP-712 implementation, against
 the server on Anvil. Not done: a browser smoke example, EVM usage discovery
-(Q10) and the cutover itself.
+(Q10) and the cutover itself. Section 10.17 records the later comparison with
+Guardian and the run against the deployed contracts.
 
 After the port, the two families' client-visible shapes were aligned so one
 client type covers the common part: every proposal and bundle has `proposal_id`,
@@ -1454,6 +1455,32 @@ Evidence:
 - Not done: a testnet run (the runner now also lists the scenarios that deploy
   their own accounts, and has never run), the smoke example (SC-7) and latency
   measurement (SC-6).
+
+### 10.17 EVM compared with Guardian and run against the deployed contracts (2026-11-12)
+
+- An independent comparison of `crates/evm` with Guardian's EVM module found
+  the login digest, signature recovery, the five contract calls and their
+  decoding, nonce handling, the proposal id, membership and approval rules
+  equivalent or stricter. One logic gap was closed: a create for an id whose
+  stored proposal had expired returned the expired proposal; it is now deleted
+  in the create transaction and a new one stored, as Guardian does, and expired
+  proposals no longer count against the per-account limit. The signer limit is
+  1024, as in Guardian (it was 64).
+- The spec's EVM requests (EVM-1 to EVM-11) are met. `domains.evm.networks` is
+  now ordered by chain id, and the EVM client has a README checked against its
+  exports (EVM-10).
+- `scripts/test-evm-real.sh` runs the flow against the contracts the Accounts
+  UI deploys (OpenAccount factory, `ERC7579MultisigValidator`, EntryPoint
+  v0.9) on a local fork of Sepolia: an account is created through the factory,
+  registration reads the real module, signers and threshold, a proposal for a
+  real user operation hash collects two signatures, one signature alone is
+  refused by the EntryPoint (`AA24`), the bundle executes through
+  `handleOps`, and the coordinator drops the proposal once the block is final.
+  The account's nonce key is the validator address, so the key is wider than
+  64 bits. The script needs a Sepolia RPC and is not in CI.
+- Open: a setting for the block tag used for finality on chains without
+  `finalized`, skipping an RPC URL that timed out, an operator reset for an
+  account whose validator changed, and multicall for lifecycle reads.
 
 ## 11. Future convergence with Guardian (non-goal)
 

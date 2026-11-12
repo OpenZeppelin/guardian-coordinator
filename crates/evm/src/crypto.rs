@@ -147,6 +147,38 @@ mod tests {
     }
 
     #[test]
+    fn malleable_and_malformed_signatures_recover_nothing() {
+        let key = SigningKey::from_slice(&[0x44; 32]).unwrap();
+        let wallet = address_of(key.verifying_key());
+        let prehash = [9u8; 32];
+        let (signature, recovery) = key.sign_prehash_recoverable(&prehash).unwrap();
+        let mut low = [0u8; 65];
+        low[..64].copy_from_slice(&signature.to_bytes());
+        low[64] = recovery.to_byte();
+        assert_eq!(recover(&prehash, &low), Some(wallet));
+
+        let (r, s) = signature.split_scalars();
+        let high_s = Signature::from_scalars(r, -*s).unwrap();
+        for v in [0u8, 1, 27, 28] {
+            let mut high = [0u8; 65];
+            high[..64].copy_from_slice(&high_s.to_bytes());
+            high[64] = v;
+            assert_eq!(recover(&prehash, &high), None, "high S with v {v}");
+        }
+        for v in [2u8, 26, 29, 35, 255] {
+            let mut odd = low;
+            odd[64] = v;
+            assert_eq!(recover(&prehash, &odd), None, "v {v}");
+        }
+        let mut zero_r = low;
+        zero_r[..32].fill(0);
+        assert_eq!(recover(&prehash, &zero_r), None);
+        let mut flipped = low;
+        flipped[64] ^= 1;
+        assert_ne!(recover(&prehash, &flipped), Some(wallet));
+    }
+
+    #[test]
     fn address_matches_foundry_for_seed_0x44() {
         let key = SigningKey::from_slice(&[0x44; 32]).unwrap();
         assert_eq!(

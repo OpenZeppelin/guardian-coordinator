@@ -22,7 +22,7 @@ use crate::u256::{U256, nonce_key, parse_decimal};
 pub const ACCOUNT_ID_PREFIX: &str = "evm:";
 pub const MAX_TTL_SECONDS: u64 = 608_400;
 pub const MAX_PAYLOAD_BYTES: usize = 262_144;
-pub const MAX_SIGNERS: usize = 64;
+pub const MAX_SIGNERS: usize = 1024;
 const ADDRESS_BYTES: usize = 20;
 pub const SIGNER_KIND: &str = "ecdsa";
 
@@ -94,13 +94,18 @@ impl EvmFamily {
     }
 
     pub fn status_block(&self, deployment_id: &str, session_ttl_seconds: u64) -> Value {
+        let mut chains: Vec<(&String, u64)> = self
+            .chains
+            .iter()
+            .map(|(name, chain)| (name, chain.config.chain_id))
+            .collect();
+        chains.sort_by_key(|(_, chain_id)| *chain_id);
         json!({
             "deployment_id": deployment_id,
             "session_ttl_seconds": session_ttl_seconds,
-            "networks": self
-                .chains
-                .iter()
-                .map(|(name, c)| json!({"name": name, "chain_id": c.config.chain_id}))
+            "networks": chains
+                .into_iter()
+                .map(|(name, chain_id)| json!({"name": name, "chain_id": chain_id}))
                 .collect::<Vec<_>>()
         })
     }
@@ -735,6 +740,32 @@ mod tests {
 
     use super::*;
     use crate::crypto::address_of;
+
+    #[test]
+    fn status_lists_chains_by_ascending_chain_id() {
+        let chain = |chain_id: u64| {
+            json!({
+                "chain_id": chain_id,
+                "rpc_urls": ["http://localhost:8545"],
+                "entrypoint": "0x433709009b8330fda32311df1c2afa402ed8d009",
+            })
+        };
+        let config = EvmConfig::from_json(
+            &json!({"chains": [chain(11_155_111), chain(84_532), chain(1)]}).to_string(),
+        )
+        .unwrap();
+        let block = EvmFamily::new(config)
+            .unwrap()
+            .status_block("coordinator.local", 28_800);
+        let ids: Vec<u64> = block["networks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|network| network["chain_id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [1, 84_532, 11_155_111]);
+        assert_eq!(block["networks"][1]["name"], "84532");
+    }
 
     #[test]
     fn a_session_of_another_chain_is_an_authentication_failure() {

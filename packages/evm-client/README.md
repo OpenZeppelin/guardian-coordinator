@@ -1,0 +1,182 @@
+# @openzeppelin/guardian-coordinator-evm-client
+
+TypeScript client for the Guardian Coordinator's EVM family. It signs a wallet
+in, registers ERC-4337 smart accounts that use an ERC-7579 multisig validator,
+and creates, lists, approves, cancels and fetches proposals. Every response is
+validated before it reaches the app.
+
+- ESM with type declarations, for browsers and Node 20 or later.
+- No runtime dependencies. The API uses strings, numbers, bigints and plain
+  objects.
+- The package does not build user operations, compute the user operation hash,
+  assemble the validator's signature or submit anything to a chain. The app
+  does those, and the package sends what the app built.
+
+This is a new contract, not a drop-in for `@openzeppelin/guardian-evm-client`:
+routes, request shapes and the signed login message differ
+(`docs/contract-changes.md` in the coordinator repository lists the
+differences).
+
+## Create a client
+
+```ts
+import { CoordinatorEvmClient } from '@openzeppelin/guardian-coordinator-evm-client';
+
+const client = new CoordinatorEvmClient({
+  coordinatorUrl: 'https://coordinator.example.org',
+  expectedDeploymentId: 'coordinator.example.org',
+  timeoutMs: 10_000,
+});
+```
+
+`expectedDeploymentId` is required. Pass `null` to turn the deployment check off
+explicitly. Requests time out after `timeoutMs` (default 10,000) and are never
+retried.
+
+In a browser the session cookie lives in the browser's cookie store. In Node the
+client keeps its own cookie jar, one per client instance.
+
+## Sign in
+
+`login` asks the coordinator for a challenge, checks it, passes the EIP-712
+typed data to the signer, and verifies the signature. Before the signer is
+called, the package checks that the challenge names the requested chain and
+wallet, the expected deployment, the coordinator's session domain
+(`DOMAIN_NAME`, `DOMAIN_VERSION` and the chain id) and the exact session types,
+and that the typed message repeats the challenge. If a check fails it throws
+`challenge_mismatch` and never calls the signer.
+
+A signer is any object with an `address` and a `signTypedData` function. For a
+browser wallet, `eip1193Signer(provider, address)` builds one that calls the
+wallet's typed-data signing method:
+
+```ts
+import { eip1193Signer, type EvmSigner } from '@openzeppelin/guardian-coordinator-evm-client';
+
+const signer: EvmSigner = eip1193Signer(window.ethereum, walletAddress);
+const session = await client.login(signer, 11155111);
+```
+
+With viem, or any library that signs EIP-712 typed data:
+
+```ts
+import type { EvmSigner } from '@openzeppelin/guardian-coordinator-evm-client';
+
+const signer: EvmSigner = {
+  address: account.address.toLowerCase() as EvmSigner['address'],
+  signTypedData: (typedData) => account.signTypedData(typedData),
+};
+```
+
+The session is per chain. Logging in a second wallet on the same chain adds it
+to the same session. `logout(chainId, signerId)` removes one wallet;
+`logout(chainId)` ends the session for all of them.
+
+### When login throws `session_changed`
+
+The coordinator answers verify with `session_changed` when the session changed
+while the login was in flight. The package does not retry or sign again. To
+recover, log out and log in again:
+
+```ts
+import { CoordinatorHttpError } from '@openzeppelin/guardian-coordinator-evm-client';
+
+try {
+  await client.login(signer, chainId);
+} catch (error) {
+  if (error instanceof CoordinatorHttpError && error.code === 'session_changed') {
+    await client.logout(chainId);
+    await client.login(signer, chainId);
+  } else {
+    throw error;
+  }
+}
+```
+
+After this the session holds only that wallet, so log in any other wallet
+again.
+
+### Several tabs
+
+Tabs of one origin share one session cookie per chain. The package runs each
+verify and each logout one at a time per chain, across tabs, with the Web Locks
+API (lock name `guardian-coordinator:evm:<chain id>`). The lock covers only
+those two requests, never the challenge or the wallet prompt. Where the Web
+Locks API is missing, the package orders these requests within the page only.
+
+## Register an account
+
+```ts
+const accountId = client.accountId(11155111, accountAddress);
+const registration = await client.register({
+  chainId: 11155111,
+  accountAddress,
+  multisigValidatorAddress,
+  signerId: signer.address,
+});
+```
+
+The coordinator checks on chain that the validator module is installed on the
+account and reads its signers and threshold; `registration.signers` and
+`registration.threshold` are what it read. The acting wallet must be one of
+those signers. Registering again with another validator fails with
+`account_settings_conflict`.
+
+## Proposals
+
+```ts
+const proposal = await client.createProposal({
+  accountId,
+  signerId: signer.address,
+  userOpHash,
+  nonce: userOperation.nonce,
+  ttlSeconds: 604_800,
+  payload: JSON.stringify(userOperation, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
+  signature: proposerSignatureOfTheHash,
+});
+
+await client.approveProposal(accountId, proposal.proposalId, otherSigner.address, otherSignatureOfTheHash);
+
+const proposals = await client.listProposals(accountId);
+const one = await client.getProposal(accountId, proposal.proposalId);
+const bundle = await client.getExecutableProposal(accountId, proposal.proposalId);
+await client.cancelProposal(accountId, proposal.proposalId, signer.address);
+```
+
+- Every signature is a 65-byte ECDSA signature over `userOpHash`, as `0x` hex.
+  The coordinator accepts a recovery byte of 0, 1, 27 or 28 and returns 27 or
+  28.
+- `nonce` is the user operation's uint256 nonce, as a decimal string or a
+  bigint. `ttlSeconds` is 1 to 608,400.
+- `payload` is opaque to the coordinator: it is stored and returned byte for
+  byte. The package does not check that `userOpHash` is the hash of what the
+  payload describes; the app recomputes the hash before a wallet signs it.
+- The bundle holds every signature collected so far, whatever their number.
+  `proposal.signerSnapshot.threshold` is the validator's threshold when the
+  proposal was created; the app decides when the bundle is enough to submit.
+- A proposal disappears when its time runs out, when it is cancelled, and when
+  its nonce has been used on chain in a finalized block.
+- Addresses are sent in lowercase; the package lowercases the addresses it is
+  given. Only the proposer can cancel.
+
+`challenge(chainId, signerId)` returns a raw challenge for an app that drives
+the login itself.
+
+## Errors
+
+| Class | When | Fields |
+|---|---|---|
+| `CoordinatorHttpError` | the coordinator answered with a non-2xx status | `status`, `statusText`, `code`, `rawCode`, `message`, `meta`, `body` |
+| `CoordinatorClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout` or `network_error` |
+
+`code` on an HTTP error is the wire code in normalized spelling
+(`GUARDIAN_ACCOUNT_PAUSED` becomes `account_paused`), or `null` for a code the
+package does not know; `rawCode` keeps the wire code and `meta` the error's
+details, for example `reason` on `invalid_evm_proposal` or `retry_after_secs`
+on `rate_limit_exceeded`. `COORDINATOR_EVM_ERROR_CODES` lists every known code,
+and `normalizeErrorCode(raw)` maps a wire code to it.
+
+Invalid arguments throw `invalid_argument` before anything is sent. A response
+with a missing or malformed field throws `invalid_response`. Redirects are
+refused (`network_error`). `request_timeout` and `internal_error` mean the
+outcome is unknown: read the proposal before repeating a write.

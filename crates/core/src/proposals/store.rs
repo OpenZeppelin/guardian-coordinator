@@ -59,6 +59,7 @@ pub type RawProposal = StoredProposal<Value, Value>;
 
 pub enum CreateOutcome {
     Created(RawProposal),
+    Replaced(RawProposal),
     Existing(RawProposal),
 }
 
@@ -368,6 +369,23 @@ impl ProposalStore {
                 let now = Utc::now();
                 let session = lock_session_share(conn, guard).await?;
                 lock_active_account(conn, &account.account_id, AccountLock::Update).await?;
+                let now_ms = now.timestamp_millis();
+                let same_id = proposals::table
+                    .filter(proposals::account_id.eq(&account.account_id))
+                    .filter(proposals::proposal_id.eq(&admission.proposal_id));
+                let replaced = match (&admission.expiry, admission.observed_ledger) {
+                    (Expiry::UnixMs(_), _) => {
+                        diesel::delete(same_id.filter(proposals::expires_at_ms.le(now_ms)))
+                            .execute(conn)
+                            .await?
+                    }
+                    (Expiry::Ledger(_), Some(latest)) => {
+                        diesel::delete(same_id.filter(proposals::expires_at_ledger.le(latest)))
+                            .execute(conn)
+                            .await?
+                    }
+                    (Expiry::Ledger(_), None) => 0,
+                } > 0;
                 let existing: Option<ProposalRecord> = proposals::table
                     .inner_join(accounts::table)
                     .filter(proposals::account_id.eq(&account.account_id))
@@ -380,11 +398,27 @@ impl ProposalStore {
                     return Ok(CreateOutcome::Existing(assemble(conn, record).await?));
                 }
                 if let Some(limit) = limit {
-                    let active: i64 = proposals::table
+                    let mut counted = proposals::table
                         .filter(proposals::account_id.eq(&account.account_id))
-                        .count()
-                        .get_result(conn)
-                        .await?;
+                        .into_boxed();
+                    match (&admission.expiry, admission.observed_ledger) {
+                        (Expiry::UnixMs(_), _) => {
+                            counted = counted.filter(
+                                proposals::expires_at_ms
+                                    .is_null()
+                                    .or(proposals::expires_at_ms.gt(now_ms)),
+                            );
+                        }
+                        (Expiry::Ledger(_), Some(latest)) => {
+                            counted = counted.filter(
+                                proposals::expires_at_ledger
+                                    .is_null()
+                                    .or(proposals::expires_at_ledger.gt(latest)),
+                            );
+                        }
+                        (Expiry::Ledger(_), None) => {}
+                    }
+                    let active: i64 = counted.count().get_result(conn).await?;
                     if active >= limit {
                         return Err(TxError(CommonError::PendingProposalsLimit));
                     }
@@ -419,7 +453,11 @@ impl ProposalStore {
                 let created = load_instance(conn, instance_id)
                     .await?
                     .ok_or(TxError(CommonError::ProposalNotFound))?;
-                Ok(CreateOutcome::Created(created))
+                Ok(if replaced {
+                    CreateOutcome::Replaced(created)
+                } else {
+                    CreateOutcome::Created(created)
+                })
             }
             .scope_boxed()
         })
