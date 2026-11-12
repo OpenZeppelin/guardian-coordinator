@@ -5,6 +5,7 @@ use coordinator_stellar::encoding::encode_base64;
 use ed25519_dalek::Signer;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub const ACCOUNT_WASM: &str = "1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a";
 
@@ -17,16 +18,22 @@ pub fn account_id() -> String {
 }
 
 pub fn random_digest() -> [u8; 32] {
-    let mut digest = [0u8; 32];
-    for (i, byte) in digest.iter_mut().enumerate() {
-        *byte = (std::time::SystemTime::now()
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut hasher = Sha256::new();
+    hasher.update(
+        std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .subsec_nanos()
-            .wrapping_mul(i as u32 + 7)
-            >> 3) as u8;
-    }
-    digest
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(
+        COUNTER
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes(),
+    );
+    hasher.finalize().into()
 }
 
 pub fn ed25519(key: &Key, digest: &[u8; 32]) -> Value {

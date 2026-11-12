@@ -83,9 +83,10 @@ async fn seed_session(pool: &PgPool, session: &Value) -> Option<String> {
 
 async fn session_after(store: &AuthStore, network: &str, token: &str) -> Value {
     match store
-        .session_by_token(FAMILY, network, &session_digest(token), Utc::now())
+        .session_by_token(FAMILY, &session_digest(token), Utc::now())
         .await
         .unwrap()
+        .filter(|session| session.network == network)
     {
         None => Value::Null,
         Some(session) => json!({

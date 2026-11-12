@@ -71,6 +71,9 @@ pub trait Network: Send + Sync + 'static {
 
     fn session_signer_limit(&self, limit: usize) -> Self::Error;
 
+    fn session_network_mismatch(&self, session_network: &str, account_network: &str)
+    -> Self::Error;
+
     fn networks(&self) -> Vec<String>;
 
     fn rpc_url_count(&self, network: &str) -> u32;

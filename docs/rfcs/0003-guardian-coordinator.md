@@ -1425,6 +1425,36 @@ Evidence:
   byte-identical to the tested one. Accepted for Gate 0; a release process would
   promote the tested digest.
 
+### 10.16 Stellar acceptance scenarios on the local profile (feature 008)
+
+- The Stellar spec's SC-1 asks for every scenario of its section 9.2 on the
+  local profile in CI. `crates/server/tests/acceptance_map.rs` now lists the 59
+  numbered steps of AS-1 to AS-24 with the test that covers each, and fails
+  when a step has no test or a row names a test that no longer exists.
+- Twenty-eight steps had no local end-to-end test, or only a partial one; they
+  are in `crates/server/tests/stellar_acceptance.rs`. The ones that change chain state
+  (nested call, consumed nonce, failed submission, signer removed and added
+  after create) deploy their own smart account from a source account funded
+  through Friendbot, and sign the account's entry with the rule's keys outside
+  the coordinator.
+- The scenarios exposed two conformance defects, both fixed:
+  - a session token of one network presented in another network's cookie
+    answered `authentication_failed`; it now answers
+    `403 stellar_session_network_mismatch` after the acting-signer check
+    (SESS-8, AUTHZ-8 step 4). EVM keeps `authentication_failed`;
+  - `/status` listed a family with an empty network list; a family with no
+    configured network is no longer in `domains` (STATUS-2).
+- `crates/server/tests/stellar_round_trips.rs` counts RPC calls per operation
+  against the spec's Table 6-2 (SC-4). Every operation is within it except
+  create by a delegated proposer, which makes one `getLedgerEntries` more
+  (section 10.10).
+- The end-to-end helper that makes auth digests produced only 256 distinct
+  values on a microsecond clock, so tests sharing a database could meet on one
+  proposal; it now produces unique digests.
+- Not done: a testnet run (the runner now also lists the scenarios that deploy
+  their own accounts, and has never run), the smoke example (SC-7) and latency
+  measurement (SC-6).
+
 ## 11. Future convergence with Guardian (non-goal)
 
 A merge back into Guardian is not planned: the interface is designed for

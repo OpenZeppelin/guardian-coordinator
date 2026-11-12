@@ -222,7 +222,9 @@ async fn concurrent_approvals_keep_every_signature_and_survive_restart() {
         assert_eq!(
             same_signer,
             [StatusCode::OK, StatusCode::CONFLICT],
-            "round {round}: one of two duplicate approvals wins"
+            "round {round}: one of two duplicate approvals wins: {} / {}",
+            rb.body,
+            rb2.body
         );
 
         let restarted = start().await;

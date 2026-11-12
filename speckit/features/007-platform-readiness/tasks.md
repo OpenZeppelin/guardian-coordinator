@@ -37,4 +37,4 @@ description: "Task list for platform readiness"
 ## Phase 6: Polish
 
 - [x] T014 README settings, `docs/contract-changes.md`, RFC 0003 §10.15, `GATE0.md`
-- [ ] T015 Full validation; no em-dashes; mark tasks done
+- [x] T015 Full validation; no em-dashes; mark tasks done

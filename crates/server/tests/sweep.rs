@@ -81,3 +81,58 @@ async fn an_expired_stellar_proposal_is_swept_without_being_loaded() {
     assert_eq!(stored(&short_id).await, 0, "the expired proposal is gone");
     assert_eq!(stored(&long_id).await, 1, "the active proposal is kept");
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn an_expired_evm_proposal_is_swept_without_being_loaded() {
+    use common::evm;
+    use coordinator_evm::config::EvmConfig;
+    use coordinator_evm::family::EvmFamily;
+
+    let base = start().await;
+    let wallet = evm::wallet(0x44);
+    let token = evm::session(&base, &wallet).await;
+    assert_eq!(
+        evm::register(&base, &wallet, &token).await.status,
+        StatusCode::OK
+    );
+    let mut ids = Vec::new();
+    for (round, ttl_seconds) in [(301, 1), (302, 3_600)] {
+        let hash = evm::fresh_hash(round);
+        let reply = evm::post(
+            &base,
+            "/evm/proposals",
+            json!({
+                "account_id": evm::account_id(),
+                "signer_id": wallet.address,
+                "user_op_hash": format!("0x{}", hex::encode(hash)),
+                "nonce": evm::fresh_nonce(0).to_string(),
+                "ttl_seconds": ttl_seconds,
+                "payload": "{\"user_operation\":\"opaque\"}",
+                "signature": {"kind": "ecdsa", "value": evm::sign(&wallet, &hash)},
+            }),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        ids.push(reply.body["proposal_id"].as_str().unwrap().to_owned());
+    }
+
+    let family = EvmFamily::new(
+        EvmConfig::from_json(
+            &json!({"chains": [{
+                "chain_id": 31337,
+                "rpc_urls": [env("EVM_LOCAL_RPC_URL")],
+                "entrypoint": env("EVM_LOCAL_ENTRYPOINT")
+            }]})
+            .to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let url = CredentialUrl::new(env("COORDINATOR_TEST_DATABASE_URL"));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    sweep_family(&url, &family).await;
+    assert_eq!(stored(&ids[0]).await, 0, "the expired proposal is gone");
+    assert_eq!(stored(&ids[1]).await, 1, "the active proposal is kept");
+}

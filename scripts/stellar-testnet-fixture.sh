@@ -42,6 +42,9 @@ wallet_only_account="$(deploy_account --signers "[{\"Delegated\":\"${wallet}\"}]
   --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":1}}]}}")"
 as14_account="$(deploy_account --signers "[${a_signer},{\"Delegated\":\"${passkey_account}\"}]" --policies '{}')"
 
+nested_transfer="$(stellar contract deploy --wasm "${contracts}/nested-transfer.wasm" \
+  --source coordinator-testnet-source --network coordinator-testnet | tail -1)"
+
 for funded in "${passkey_account}" "${delegated_account}" "${wallet_only_account}"; do
   stellar contract invoke --id "${native}" --source coordinator-testnet-source --network coordinator-testnet -- \
     transfer --from "${source_account}" --to "${funded}" --amount 100000000 >/dev/null
@@ -62,5 +65,7 @@ STELLAR_LOCAL_MULTIKEY_WALLET_ADDRESS=${multikey_wallet}
 STELLAR_LOCAL_DELEGATED_ACCOUNT=${delegated_account}
 STELLAR_LOCAL_WALLET_ONLY_ACCOUNT=${wallet_only_account}
 STELLAR_LOCAL_AS14_ACCOUNT=${as14_account}
+STELLAR_LOCAL_NESTED_TRANSFER=${nested_transfer}
+STELLAR_LOCAL_FRIENDBOT_URL=https://friendbot.stellar.org
 ENV
 echo "testnet fixture deployed: passkey ${passkey_account}, delegated ${delegated_account}, wallet-only ${wallet_only_account}"

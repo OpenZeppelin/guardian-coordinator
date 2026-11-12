@@ -239,17 +239,20 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     health.spawn_prober(evm.clone());
 
     let mut domains = BTreeMap::new();
-    domains.insert(
-        "stellar",
-        serde_json::to_value(
-            stellar.status_block(&session.deployment_id, session.session_ttl.as_secs()),
-        )
-        .map_err(|e| e.to_string())?,
-    );
-    domains.insert(
-        "evm",
-        evm.status_block(&session.deployment_id, session.session_ttl.as_secs()),
-    );
+    let stellar_block = stellar.status_block(&session.deployment_id, session.session_ttl.as_secs());
+    if !stellar_block.networks.is_empty() {
+        domains.insert(
+            "stellar",
+            serde_json::to_value(stellar_block).map_err(|e| e.to_string())?,
+        );
+    }
+    let evm_block = evm.status_block(&session.deployment_id, session.session_ttl.as_secs());
+    if evm_block["networks"]
+        .as_array()
+        .is_some_and(|networks| !networks.is_empty())
+    {
+        domains.insert("evm", evm_block);
+    }
     let status = StatusState::new(
         BuildInfo {
             version: env!("CARGO_PKG_VERSION"),

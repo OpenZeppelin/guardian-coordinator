@@ -31,6 +31,10 @@ npm ci && npm run typecheck && npm run build && npm test   # TypeScript packages
 scripts/test-testnet-stellar.sh   # passkey and delegated scenarios on Stellar testnet; needs STELLAR_TESTNET_SOURCE_SECRET
 ```
 
+`crates/server/tests/acceptance_map.rs` maps every step of the Stellar spec's
+acceptance scenarios (AS-1 to AS-24) to the test that covers it; `cargo test`
+fails when a step has no test.
+
 CI (`.github/workflows/ci.yml`) runs all of these except the testnet script on
 every pull request and push to `main`, with the Stellar CLI, Foundry, the quickstart image and
 tla2tools pinned to the versions used locally. The testnet script runs from

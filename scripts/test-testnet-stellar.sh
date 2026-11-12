@@ -36,3 +36,11 @@ cargo test -p coordinator-server --test stellar_delegated -- --ignored --exact -
   delegated_approval_refusals \
   delegated_proposals_execute_on_chain \
   delegated_contract_signer_is_unsupported
+cargo test -p coordinator-server --test stellar_acceptance -- --ignored --exact --test-threads=1 \
+  registration_refuses_contracts_that_are_not_smart_accounts \
+  nested_call_proposal_collects_and_executes \
+  consumed_and_failed_submissions \
+  rule_changes_after_create_do_not_change_the_proposal \
+  list_shows_only_proposals_on_the_signers_rules \
+  several_signers_in_one_session \
+  a_seventeenth_signer_is_refused

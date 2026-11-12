@@ -234,6 +234,13 @@ problems; both are fixed (RFC 0003 section 10.8).
   `maxEntryTTL` startup check (NET-14) and `degraded` health were added in
   feature 004 (RFC 0003 section 10.12).
 - Platform: infrastructure (Terraform, a deployed environment) and testnet runs in CI. Postgres TLS, metrics, request timeouts, graceful shutdown and the image were added in feature 007 (RFC 0003 section 10.15).
+- Acceptance scenarios: a testnet run (the runner lists the passkey and
+  delegated scenarios and those that deploy their own accounts, and has never
+  run), the smoke example (SC-7) and latency
+  measurement (SC-6). Every step of AS-1 to AS-24 has a named local test since
+  feature 008 (RFC 0003 section 10.16), which also fixed two defects the
+  scenarios exposed (`stellar_session_network_mismatch` was never returned;
+  `/status` listed families without networks).
 - Error mapping: error codes per HTTP status in OpenAPI.
 - EVM adapter: the shortcuts listed in section 5.
 

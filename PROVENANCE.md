@@ -33,4 +33,5 @@ fixes in Guardian can be checked against the copy.
 | File here | Source | Commit | Change |
 |---|---|---|---|
 | `crates/stellar/tests/contracts/*.wasm` (account, verifiers, policies, factory) | `openzeppelin-accounts-ui` `apps/accounts-ui/contracts/stellar-artifacts/` | `f5411598` | none; every SHA-256 matches the spec's Table 7-1 |
+| `crates/stellar/tests/contracts/nested-transfer.wasm` (the test contract of the spec's AS-10) | `openzeppelin-accounts-ui` `apps/accounts-ui/e2e/stellar/contracts/nested-transfer.wasm` (private repository) | `9f0d4561` (2026-10-20) | none; SHA-256 `d0410591fba2d7add29062fc36e18e4095163ca4b8202269619a7ec4d83e3241`, as the spec's §0.2 states |
 | `crates/stellar/tests/vectors/guardian-stellar-test-vectors.json` | `openzeppelin-accounts-ui` `docs/specs/guardian-stellar-test-vectors.json` (private repository) | `afdb83b0` (2026-10-20) | none; replaced whole when the Accounts UI team regenerates it (their spec §0.2) |

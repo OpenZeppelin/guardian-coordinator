@@ -24,7 +24,7 @@ description: "Task list for rate limits and background sweeps"
 - [x] T008 [US2] Batch delete in `crates/core/src/proposals/store.rs` filtered by family, network, network identity and cutoff, 500 per transaction
 - [x] T009 [US2] `crates/core/src/sweep.rs`: interval, per-network session-level advisory lock, skip on cutoff error, counts logged; `run_once` for tests; spawned in `build_app`
 - [x] T010 [US2] `crates/core/tests/postgres_sweep.rs` (SC-004, SC-005): expired deleted with signatures, active kept, other identity and unconfigured network kept, failed cutoff deletes nothing, two concurrent runs, more than 500 rows
-- [ ] T011 [US2] Local-network e2e: a Stellar proposal expires, `run_once` deletes it without the account being loaded; an EVM proposal on Anvil the same (SC-003)
+- [x] T011 [US2] Local-network e2e: a Stellar proposal expires, `run_once` deletes it without the account being loaded; an EVM proposal on Anvil the same (SC-003)
 
 ## Phase 3: User Story 3 - Challenges and sessions (P2)
 

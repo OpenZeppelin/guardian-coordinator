@@ -6,7 +6,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stellar_xdr::{
-    AccountId, DecoratedSignature, Hash, HashIdPreimage,
+    AccountId, ContractExecutable, ContractIdPreimage, ContractIdPreimageFromAddress,
+    CreateContractArgsV2, DecoratedSignature, Hash, HashIdPreimage,
     HashIdPreimageSorobanAuthorizationWithAddress, HostFunction, Int128Parts, InvokeContractArgs,
     InvokeHostFunctionOp, InvokeHostFunctionResult, LedgerEntryData, Limits, Memo, MuxedAccount,
     Operation, OperationBody, OperationResult, OperationResultTr, Preconditions, PublicKey,
@@ -107,11 +108,58 @@ fn b64_xdr<T: stellar_xdr::ReadXdr>(value: &Value) -> T {
     decode_xdr(&decode_canonical_base64(value.as_str().unwrap()).unwrap()).unwrap()
 }
 
+#[derive(Clone)]
 pub struct SourceAccount {
     signing: SigningKey,
 }
 
+fn fresh_seed() -> [u8; 32] {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut hasher = Sha256::new();
+    hasher.update(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(
+        COUNTER
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes(),
+    );
+    hasher.finalize().into()
+}
+
 impl SourceAccount {
+    pub async fn funded() -> Self {
+        let source = Self {
+            signing: SigningKey::from_bytes(&fresh_seed()),
+        };
+        let url = format!(
+            "{}?addr={}",
+            env("STELLAR_LOCAL_FRIENDBOT_URL"),
+            source.strkey()
+        );
+        for attempt in 0..5 {
+            let status = reqwest::get(&url).await.map(|reply| reply.status());
+            if matches!(status, Ok(status) if status.is_success()) || source.exists().await {
+                return source;
+            }
+            assert!(
+                attempt < 4,
+                "friendbot did not fund the source account: {status:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        unreachable!()
+    }
+
+    pub fn strkey(&self) -> String {
+        stellar_strkey::ed25519::PublicKey(self.public()).to_string()
+    }
+
     pub fn from_env() -> Self {
         Self::from_secret_env("STELLAR_LOCAL_SOURCE_SECRET")
     }
@@ -135,6 +183,14 @@ impl SourceAccount {
         ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
             self.public(),
         ))))
+    }
+
+    async fn exists(&self) -> bool {
+        let key = ledger::to_base64(&ledger::classic_account(self.public()));
+        let result = rpc("getLedgerEntries", json!({"keys": [key]})).await;
+        result["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
     }
 
     async fn sequence(&self) -> i64 {
@@ -170,32 +226,42 @@ pub struct Prepared {
     pub entry: SorobanAuthorizationEntry,
     pub digest: [u8; 32],
     pub latest_ledger: u32,
-    function: InvokeContractArgs,
+    function: HostFunction,
+    source: SourceAccount,
+    rule_ids: Vec<u32>,
 }
 
-fn transfer(from: &ContractAddress, to: ScAddress, amount: i64) -> InvokeContractArgs {
-    InvokeContractArgs {
-        contract_address: ContractAddress::parse(&env("STELLAR_LOCAL_NATIVE_ASSET"))
-            .unwrap()
-            .to_sc_address(),
-        function_name: ScSymbol("transfer".try_into().unwrap()),
-        args: vec![
-            ScVal::Address(from.to_sc_address()),
-            ScVal::Address(to),
-            ScVal::I128(Int128Parts {
-                hi: 0,
-                lo: amount as u64,
-            }),
-        ]
-        .try_into()
-        .unwrap(),
-    }
+pub fn call(contract: &ContractAddress, name: &str, args: Vec<ScVal>) -> HostFunction {
+    HostFunction::InvokeContract(InvokeContractArgs {
+        contract_address: contract.to_sc_address(),
+        function_name: ScSymbol(name.try_into().unwrap()),
+        args: args.try_into().unwrap(),
+    })
+}
+
+pub fn native_asset() -> ContractAddress {
+    ContractAddress::parse(&env("STELLAR_LOCAL_NATIVE_ASSET")).unwrap()
+}
+
+pub fn amount(value: i64) -> ScVal {
+    ScVal::I128(Int128Parts {
+        hi: 0,
+        lo: value as u64,
+    })
+}
+
+pub fn transfer(from: ScAddress, to: ScAddress, value: i64) -> HostFunction {
+    call(
+        &native_asset(),
+        "transfer",
+        vec![ScVal::Address(from), ScVal::Address(to), amount(value)],
+    )
 }
 
 fn transaction(
     source: &SourceAccount,
     sequence: i64,
-    function: &InvokeContractArgs,
+    function: &HostFunction,
     auth: Vec<SorobanAuthorizationEntry>,
     fee: u32,
     data: Option<SorobanTransactionData>,
@@ -209,7 +275,7 @@ fn transaction(
         operations: vec![Operation {
             source_account: None,
             body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-                host_function: HostFunction::InvokeContract(function.clone()),
+                host_function: function.clone(),
                 auth: auth.try_into().unwrap(),
             }),
         }]
@@ -232,38 +298,58 @@ fn unsigned(tx: Transaction) -> String {
 
 pub async fn prepare_transfer(account: &ContractAddress, amount: i64) -> Prepared {
     let source = SourceAccount::from_env();
-    let function = transfer(account, source.address(), amount);
+    let function = transfer(account.to_sc_address(), source.address(), amount);
+    prepare(&source, function, account, &[0]).await
+}
+
+pub async fn prepare(
+    source: &SourceAccount,
+    function: HostFunction,
+    account: &ContractAddress,
+    rule_ids: &[u32],
+) -> Prepared {
     let sequence = source.sequence().await + 1;
-    let tx = transaction(
-        &source,
-        sequence,
-        &function,
-        Vec::new(),
-        INCLUSION_FEE,
-        None,
-    );
+    let tx = transaction(source, sequence, &function, Vec::new(), INCLUSION_FEE, None);
     let result = rpc("simulateTransaction", json!({"transaction": unsigned(tx)})).await;
     assert!(
         result.get("error").is_none(),
         "recording simulation: {result}"
     );
     let latest_ledger = result["latestLedger"].as_u64().unwrap() as u32;
-    let mut entry: SorobanAuthorizationEntry = b64_xdr(&result["results"][0]["auth"][0]);
+    let recorded: Vec<SorobanAuthorizationEntry> = result["results"][0]["auth"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(b64_xdr)
+        .collect();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "the harness signs calls that need the account's authorization only"
+    );
+    let mut entry = recorded.into_iter().next().unwrap();
     let mut credentials = match entry.credentials {
         SorobanCredentials::Address(credentials) | SorobanCredentials::AddressV2(credentials) => {
             credentials
         }
-        other => panic!("the transfer needs address credentials, got {other:?}"),
+        other => panic!("the call needs address credentials, got {other:?}"),
     };
+    assert_eq!(
+        credentials.address,
+        account.to_sc_address(),
+        "the recorded entry is not the account's"
+    );
     credentials.signature_expiration_ledger = latest_ledger + LIFETIME_LEDGERS;
     entry.credentials = SorobanCredentials::AddressV2(credentials);
     let network = network_id(&env("STELLAR_LOCAL_PASSPHRASE"));
-    let digest = auth_digest(&signature_payload(network, &entry), &[0]);
+    let digest = auth_digest(&signature_payload(network, &entry), rule_ids);
     Prepared {
         entry,
         digest,
         latest_ledger,
         function,
+        source: source.clone(),
+        rule_ids: rule_ids.to_vec(),
     }
 }
 
@@ -298,21 +384,46 @@ impl Prepared {
                 )
             })
             .collect();
+        self.signed_by(signers)
+    }
+
+    pub fn signed_by(&self, signers: Vec<(ScVal, Vec<u8>)>) -> SorobanAuthorizationEntry {
         let mut entry = self.entry.clone();
         if let SorobanCredentials::AddressV2(credentials) = &mut entry.credentials {
-            credentials.signature = auth_payload(&[0], signers);
+            credentials.signature = auth_payload(&self.rule_ids, signers);
         }
         entry
+    }
+
+    pub async fn simulation_error(&self, entries: &[SorobanAuthorizationEntry]) -> Option<String> {
+        let sequence = self.source.sequence().await + 1;
+        let tx = transaction(
+            &self.source,
+            sequence,
+            &self.function,
+            entries.to_vec(),
+            INCLUSION_FEE,
+            None,
+        );
+        let result = rpc("simulateTransaction", json!({"transaction": unsigned(tx)})).await;
+        result
+            .get("error")
+            .map(|error| error.as_str().unwrap_or_default().to_owned())
+    }
+
+    pub async fn execute(&self, entries: Vec<SorobanAuthorizationEntry>) -> Applied {
+        let resources = self.resources(&entries).await;
+        self.submit(entries, &resources).await
     }
 
     pub async fn resources(
         &self,
         entries: &[SorobanAuthorizationEntry],
     ) -> (SorobanTransactionData, u32) {
-        let source = SourceAccount::from_env();
+        let source = &self.source;
         let sequence = source.sequence().await + 1;
         let tx = transaction(
-            &source,
+            source,
             sequence,
             &self.function,
             entries.to_vec(),
@@ -333,17 +444,17 @@ impl Prepared {
         entries: Vec<SorobanAuthorizationEntry>,
         resources: &(SorobanTransactionData, u32),
     ) -> Applied {
-        let source = SourceAccount::from_env();
+        let source = &self.source;
         let sequence = source.sequence().await + 1;
         let tx = transaction(
-            &source,
+            source,
             sequence,
             &self.function,
             entries,
             INCLUSION_FEE + resources.1 * 2,
             Some(resources.0.clone()),
         );
-        send(&source, tx).await
+        send(source, tx).await
     }
 }
 
@@ -398,6 +509,125 @@ async fn send(source: &SourceAccount, tx: Transaction) -> Applied {
         }
     }
     panic!("transaction {hash} not applied within 60 seconds");
+}
+
+pub async fn view(source: &SourceAccount, function: HostFunction) -> ScVal {
+    let sequence = source.sequence().await + 1;
+    let tx = transaction(source, sequence, &function, Vec::new(), INCLUSION_FEE, None);
+    let result = rpc("simulateTransaction", json!({"transaction": unsigned(tx)})).await;
+    assert!(result.get("error").is_none(), "view simulation: {result}");
+    b64_xdr(&result["results"][0]["xdr"])
+}
+
+pub async fn invoke(source: &SourceAccount, function: HostFunction) -> ScVal {
+    let sequence = source.sequence().await + 1;
+    let tx = transaction(source, sequence, &function, Vec::new(), INCLUSION_FEE, None);
+    let result = rpc("simulateTransaction", json!({"transaction": unsigned(tx)})).await;
+    assert!(result.get("error").is_none(), "simulation: {result}");
+    let auth: Vec<SorobanAuthorizationEntry> = result["results"][0]["auth"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(b64_xdr)
+        .collect();
+    assert!(
+        auth.iter()
+            .all(|entry| matches!(entry.credentials, SorobanCredentials::SourceAccount)),
+        "invoke runs calls that the source account alone authorizes"
+    );
+    let fee: u32 = result["minResourceFee"].as_str().unwrap().parse().unwrap();
+    let tx = transaction(
+        source,
+        sequence,
+        &function,
+        auth,
+        INCLUSION_FEE + fee * 2,
+        Some(b64_xdr(&result["transactionData"])),
+    );
+    assert_eq!(send(source, tx).await, Applied::Success);
+    b64_xdr(&result["results"][0]["xdr"])
+}
+
+pub fn external_signer(verifier: &ContractAddress, key_data: &[u8]) -> ScVal {
+    ScVal::Vec(Some(ScVec(
+        vec![
+            symbol("External"),
+            ScVal::Address(verifier.to_sc_address()),
+            ScVal::Bytes(ScBytes(key_data.to_vec().try_into().unwrap())),
+        ]
+        .try_into()
+        .unwrap(),
+    )))
+}
+
+pub fn delegated_signer(address: ScAddress) -> ScVal {
+    ScVal::Vec(Some(ScVec(
+        vec![symbol("Delegated"), ScVal::Address(address)]
+            .try_into()
+            .unwrap(),
+    )))
+}
+
+pub fn vec_of(items: Vec<ScVal>) -> ScVal {
+    ScVal::Vec(Some(ScVec(items.try_into().unwrap())))
+}
+
+pub fn no_policies() -> ScVal {
+    ScVal::Map(Some(ScMap(VecM::default())))
+}
+
+pub fn threshold_policy(threshold: u32) -> ScVal {
+    let policy = ContractAddress::parse(&env("STELLAR_LOCAL_THRESHOLD_POLICY")).unwrap();
+    ScVal::Map(Some(ScMap(
+        vec![ScMapEntry {
+            key: ScVal::Address(policy.to_sc_address()),
+            val: ScVal::Map(Some(ScMap(
+                vec![ScMapEntry {
+                    key: symbol("threshold"),
+                    val: ScVal::U32(threshold),
+                }]
+                .try_into()
+                .unwrap(),
+            ))),
+        }]
+        .try_into()
+        .unwrap(),
+    )))
+}
+
+pub async fn deploy_account(
+    source: &SourceAccount,
+    signers: Vec<ScVal>,
+    policies: ScVal,
+) -> ContractAddress {
+    let wasm: [u8; 32] = hex::decode(super::stellar::ACCOUNT_WASM)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let created = invoke(
+        source,
+        HostFunction::CreateContractV2(CreateContractArgsV2 {
+            contract_id_preimage: ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+                address: source.address(),
+                salt: Uint256(fresh_seed()),
+            }),
+            executable: ContractExecutable::Wasm(Hash(wasm)),
+            constructor_args: vec![vec_of(signers), policies].try_into().unwrap(),
+        }),
+    )
+    .await;
+    let ScVal::Address(ScAddress::Contract(stellar_xdr::ContractId(Hash(id)))) = created else {
+        panic!("deployment returned {created:?}");
+    };
+    ContractAddress(id)
+}
+
+pub async fn fund(source: &SourceAccount, account: &ContractAddress, value: i64) {
+    invoke(
+        source,
+        transfer(source.address(), account.to_sc_address(), value),
+    )
+    .await;
 }
 
 pub async fn classic_op(secret_env: &str, body: OperationBody) -> Applied {

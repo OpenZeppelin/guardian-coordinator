@@ -15,10 +15,35 @@ async fn status_lists_the_configured_network() {
         .json()
         .await
         .unwrap();
+    assert_eq!(status["status"], "ok");
+    for field in ["version", "git_commit", "started_at"] {
+        assert!(
+            status[field]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "status keeps {field}: {status}"
+        );
+    }
+    assert!(status["uptime_seconds"].is_u64(), "{status}");
     let stellar = &status["domains"]["stellar"];
     assert_eq!(stellar["deployment_id"], DEPLOYMENT);
     assert_eq!(stellar["session_ttl_seconds"], 28800);
-    assert_eq!(stellar["networks"][0]["name"], NETWORK);
+    let network = &stellar["networks"][0];
+    assert_eq!(network["name"], NETWORK);
+    assert_eq!(
+        network["network_passphrase"],
+        env("STELLAR_LOCAL_PASSPHRASE")
+    );
+    assert_eq!(
+        network["network_id"],
+        hex::encode(coordinator_stellar::ids::network_id(&env(
+            "STELLAR_LOCAL_PASSPHRASE"
+        )))
+    );
+    assert_eq!(
+        network["verifier_wasm_hashes"],
+        json!({"ed25519": [ED25519_VERIFIER_WASM], "webauthn": [WEBAUTHN_VERIFIER_WASM]})
+    );
     assert!(
         !status.to_string().contains("localhost:8000"),
         "status must not expose RPC URLs"

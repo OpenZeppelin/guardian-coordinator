@@ -325,6 +325,17 @@ impl Network for StellarFamily {
         StellarError::SessionSignerLimit { limit }
     }
 
+    fn session_network_mismatch(
+        &self,
+        session_network: &str,
+        account_network: &str,
+    ) -> StellarError {
+        StellarError::SessionNetworkMismatch {
+            session_network: session_network.to_owned(),
+            account_network: account_network.to_owned(),
+        }
+    }
+
     fn networks(&self) -> Vec<String> {
         self.networks.keys().cloned().collect()
     }

@@ -47,6 +47,7 @@ account="$(deploy "${contracts}/account.wasm" -- \
   --signers "[{\"External\":[\"${verifier}\",\"${signer_a}\"]},{\"External\":[\"${verifier}\",\"${signer_b}\"]},{\"External\":[\"${verifier}\",\"${signer_d}\"]},{\"External\":[\"${verifier}\",\"${signer_e}\"]}]" \
   --policies '{}')"
 threshold_policy="$(deploy "${contracts}/threshold-policy.wasm")"
+nested_transfer="$(deploy "${contracts}/nested-transfer.wasm")"
 passkey_account="$(deploy "${contracts}/account.wasm" -- \
   --signers "[{\"External\":[\"${verifier}\",\"${signer_a}\"]},{\"External\":[\"${webauthn_verifier}\",\"${passkey_key_data}\"]}]" \
   --policies "{\"${threshold_policy}\":{\"map\":[{\"key\":{\"symbol\":\"threshold\"},\"val\":{\"u32\":2}}]}}")"
@@ -110,5 +111,7 @@ STELLAR_LOCAL_PAUSE_ACCOUNT=${pause_account}
 STELLAR_LOCAL_WALLET_ONLY_ACCOUNT=${wallet_only_account}
 STELLAR_LOCAL_AS14_ACCOUNT=${as14_account}
 STELLAR_LOCAL_MIXED_ACCOUNT=${mixed_account}
+STELLAR_LOCAL_NESTED_TRANSFER=${nested_transfer}
+STELLAR_LOCAL_FRIENDBOT_URL=http://localhost:8000/friendbot
 ENV
 grep -v SECRET "${out}"

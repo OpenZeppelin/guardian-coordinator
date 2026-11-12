@@ -59,11 +59,33 @@ pub struct RegisterResponse<D> {
 struct Authenticated {
     session: SessionRecord,
     token_hash: [u8; 32],
+    account_network: String,
 }
 
 impl Authenticated {
-    fn actor(&self, signer_id: &str) -> Result<Actor, ApiError> {
-        Ok(acting_signer(Some(&self.session.signers), signer_id)?)
+    fn actor<N: Proposals>(
+        &self,
+        state: &FamilyState<N>,
+        signer_id: &str,
+    ) -> Result<Actor, ApiError> {
+        let actor = acting_signer(Some(&self.session.signers), signer_id)?;
+        self.on_account_network(state)?;
+        Ok(actor)
+    }
+
+    fn reader<N: Proposals>(self, state: &FamilyState<N>) -> Result<SessionRecord, ApiError> {
+        self.on_account_network(state)?;
+        Ok(self.session)
+    }
+
+    fn on_account_network<N: Proposals>(&self, state: &FamilyState<N>) -> Result<(), ApiError> {
+        if self.session.network == self.account_network {
+            return Ok(());
+        }
+        Err(state
+            .network
+            .session_network_mismatch(&self.session.network, &self.account_network)
+            .into())
     }
 
     fn guard<N: Proposals>(&self, actor: &Actor) -> SessionGuard {
@@ -86,12 +108,13 @@ async fn authenticate<N: Proposals>(
     let token_hash = session_digest(&token);
     let session = state
         .store
-        .session_by_token(N::FAMILY, network, &token_hash, Utc::now())
+        .session_by_token(N::FAMILY, &token_hash, Utc::now())
         .await?
         .ok_or(CommonError::AuthenticationFailed)?;
     Ok(Authenticated {
         session,
         token_hash,
+        account_network: network.to_owned(),
     })
 }
 
@@ -203,7 +226,7 @@ async fn register<N: Proposals>(
     state
         .limits
         .check_register(&client, auth.session.session_id, &account.account_id)?;
-    let actor = auth.actor(&acting)?;
+    let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     let registration = state.network.register(&account, &actor, body).await?;
     let settings =
@@ -229,7 +252,7 @@ async fn create<N: Proposals>(
     let acting = state.network.parse_acting_signer(&signer_raw)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
     state.limits.check_proposal_write(auth.session.session_id)?;
-    let actor = auth.actor(&acting)?;
+    let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     let settings = require_registered(&state, &account).await?;
     let admission = state
@@ -276,7 +299,7 @@ async fn list<N: Proposals>(
     let account = state.network.parse_account_id(&query.account_id)?;
     let session = authenticate(&state, &headers, &account.network)
         .await?
-        .session;
+        .reader(&state)?;
     require_registered(&state, &account).await?;
     let stored: Vec<Stored<N>> = state
         .proposals
@@ -335,7 +358,7 @@ async fn get_one<N: Proposals>(
     let account = state.network.parse_account_id(&query.account_id)?;
     let session = authenticate(&state, &headers, &account.network)
         .await?
-        .session;
+        .reader(&state)?;
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
@@ -352,7 +375,7 @@ async fn executable<N: Proposals>(
     let account = state.network.parse_account_id(&query.account_id)?;
     let session = authenticate(&state, &headers, &account.network)
         .await?
-        .session;
+        .reader(&state)?;
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
     let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
@@ -370,7 +393,7 @@ async fn approve<N: Proposals>(
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
     state.limits.check_proposal_write(auth.session.session_id)?;
-    let actor = auth.actor(&acting)?;
+    let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
@@ -407,7 +430,7 @@ async fn cancel<N: Proposals>(
     let account = state.network.parse_account_id(&body.account_id)?;
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
-    let actor = auth.actor(&acting)?;
+    let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;

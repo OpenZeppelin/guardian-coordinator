@@ -198,29 +198,31 @@ impl AuthStore {
     pub async fn session_by_token(
         &self,
         family: &str,
-        network: &str,
         token_hash: &[u8; 32],
         now: DateTime<Utc>,
     ) -> Result<Option<SessionRecord>, CommonError> {
         let mut conn = self.conn().await?;
-        let found: Option<(i64, DateTime<Utc>)> = sessions::table
+        let found: Option<(i64, String, DateTime<Utc>)> = sessions::table
             .filter(sessions::token_hash.eq(token_hash.to_vec()))
             .filter(sessions::family.eq(family))
-            .filter(sessions::network.eq(network))
             .filter(sessions::revoked_at.is_null())
             .filter(sessions::expires_at.gt(now))
-            .select((sessions::session_id, sessions::expires_at))
+            .select((
+                sessions::session_id,
+                sessions::network,
+                sessions::expires_at,
+            ))
             .first(&mut conn)
             .await
             .optional()
             .map_err(storage)?;
-        let Some((session_id, expires_at)) = found else {
+        let Some((session_id, network, expires_at)) = found else {
             return Ok(None);
         };
         let signers = load_signers(&mut conn, session_id).await.map_err(storage)?;
         Ok(Some(SessionRecord {
             session_id,
-            network: network.to_owned(),
+            network,
             expires_at,
             signers,
         }))

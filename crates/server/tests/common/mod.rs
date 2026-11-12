@@ -32,6 +32,8 @@ pub fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set; run scripts/test-e2e.sh"))
 }
 
+pub const ED25519_VERIFIER_WASM: &str =
+    "60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477";
 pub const WEBAUTHN_VERIFIER_WASM: &str =
     "e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76";
 
@@ -43,6 +45,7 @@ fn rpc_timeout() -> std::time::Duration {
 
 pub struct StartOptions<'a> {
     pub stellar_rpc_urls: Vec<String>,
+    pub stellar_networks: Vec<&'a str>,
     pub evm_rpc_urls: Option<Vec<String>>,
     pub webauthn_allowlist: &'a [&'a str],
     pub health: HealthConfig,
@@ -57,6 +60,7 @@ impl Default for StartOptions<'_> {
     fn default() -> Self {
         Self {
             stellar_rpc_urls: vec![env("STELLAR_LOCAL_RPC_URL")],
+            stellar_networks: vec![NETWORK],
             evm_rpc_urls: std::env::var("EVM_LOCAL_RPC_URL").ok().map(|url| vec![url]),
             webauthn_allowlist: &[WEBAUTHN_VERIFIER_WASM],
             health: HealthConfig::new(
@@ -91,17 +95,24 @@ pub async fn start_with(options: StartOptions<'_>) -> String {
 }
 
 pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String> {
-    let mut network = json!({
-        "name": NETWORK,
-        "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
-        "rpc_urls": options.stellar_rpc_urls,
-        "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
-        "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
-    });
-    if let Some(lifetime) = options.max_proposal_lifetime_ledgers {
-        network["max_proposal_lifetime_ledgers"] = json!(lifetime);
-    }
-    let stellar = StellarConfig::from_json(&json!({"networks": [network]}).to_string())
+    let networks: Vec<Value> = options
+        .stellar_networks
+        .iter()
+        .map(|name| {
+            let mut network = json!({
+                "name": name,
+                "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
+                "rpc_urls": options.stellar_rpc_urls,
+                "ed25519_verifier_wasm_hashes": [ED25519_VERIFIER_WASM],
+                "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
+            });
+            if let Some(lifetime) = options.max_proposal_lifetime_ledgers {
+                network["max_proposal_lifetime_ledgers"] = json!(lifetime);
+            }
+            network
+        })
+        .collect();
+    let stellar = StellarConfig::from_json(&json!({"networks": networks}).to_string())
         .unwrap()
         .with_rpc_timeout(rpc_timeout());
     let mut evm = match options.evm_rpc_urls {

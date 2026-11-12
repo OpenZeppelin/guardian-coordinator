@@ -301,6 +301,10 @@ impl Network for EvmFamily {
         EvmError::Common(CommonError::SessionSignerLimit { limit })
     }
 
+    fn session_network_mismatch(&self, _session_network: &str, _account_network: &str) -> EvmError {
+        EvmError::Common(CommonError::AuthenticationFailed)
+    }
+
     fn networks(&self) -> Vec<String> {
         self.chains.keys().cloned().collect()
     }
@@ -731,6 +735,17 @@ mod tests {
 
     use super::*;
     use crate::crypto::address_of;
+
+    #[test]
+    fn a_session_of_another_chain_is_an_authentication_failure() {
+        use coordinator_network_api::WireError;
+
+        let family = EvmFamily::new(EvmConfig::default()).unwrap();
+        let error = family.session_network_mismatch("1", "31337");
+        assert_eq!(error.code(), "authentication_failed");
+        assert_eq!(error.status().as_u16(), 401);
+        assert!(error.meta().get("session_network").is_none());
+    }
 
     #[test]
     fn an_accepted_signature_is_stored_with_v_27_or_28() {
