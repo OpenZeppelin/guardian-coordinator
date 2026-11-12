@@ -5,6 +5,7 @@ pub mod family;
 pub mod health;
 pub mod http;
 pub mod limits;
+pub mod metrics;
 pub mod middleware;
 pub mod openapi;
 pub mod operator;

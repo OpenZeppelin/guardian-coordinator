@@ -9,6 +9,7 @@ use coordinator_core::auth::store::AuthStore;
 use coordinator_core::family::family_router;
 use coordinator_core::health::{HealthConfig, HealthRegistry, ready_router};
 use coordinator_core::limits::{RateLimitConfig, RateLimits};
+use coordinator_core::metrics::MetricsConfig;
 use coordinator_core::operator::allowlist::Allowlist;
 use coordinator_core::operator::handlers::{
     MAX_SESSION_TTL_SECS, OperatorConfig, OperatorState, router as operator_router,
@@ -16,7 +17,7 @@ use coordinator_core::operator::handlers::{
 use coordinator_core::operator::store::OperatorStore;
 use coordinator_core::proposals::store::{ProposalLimits, ProposalStore};
 use coordinator_core::secret::CredentialUrl;
-use coordinator_core::storage::{build_pool, run_migrations};
+use coordinator_core::storage::{build_pool_with, run_migrations};
 use coordinator_core::sweep::{SweepConfig, spawn_auth_sweeper, spawn_proposal_sweeper};
 use coordinator_core::{BuildInfo, HttpConfig, StatusState, base_router, http};
 use coordinator_evm::config::EvmConfig;
@@ -36,6 +37,17 @@ pub struct AppConfig {
     pub rate_limits: RateLimitConfig,
     pub sweep: Option<SweepConfig>,
     pub operator: Option<OperatorSettings>,
+    pub metrics: Option<MetricsConfig>,
+}
+
+static RECORDER: std::sync::OnceLock<
+    Result<metrics_exporter_prometheus::PrometheusHandle, String>,
+> = std::sync::OnceLock::new();
+
+fn recorder() -> Result<metrics_exporter_prometheus::PrometheusHandle, String> {
+    RECORDER
+        .get_or_init(coordinator_core::metrics::install)
+        .clone()
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +163,7 @@ impl AppConfig {
             },
             rate_limits: rate_limits_from_env()?,
             operator: operator_settings_from_env()?,
+            metrics: MetricsConfig::from_env()?,
             sweep: Some(match std::env::var("GUARDIAN_SWEEP_INTERVAL_SECS") {
                 Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(raw.parse().map_err(
                     |_| {
@@ -176,8 +189,18 @@ impl AppConfig {
 
 pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     run_migrations(&config.database_url).await?;
-    let pool = build_pool(&config.database_url, config.pool_size)?;
+    let pool = build_pool_with(
+        &config.database_url,
+        config.pool_size,
+        Some(
+            config
+                .http
+                .request_timeout
+                .saturating_sub(std::time::Duration::from_secs(2)),
+        ),
+    )?;
     let ready = ready_router(pool.clone());
+    let refresher_pool = pool.clone();
     let store = AuthStore::new(pool.clone());
     let operator_store = OperatorStore::new(pool.clone());
     let proposals = ProposalStore::new(pool, config.limits);
@@ -194,6 +217,19 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
         }
     }
     let health = Arc::new(HealthRegistry::new(config.health));
+    if let Some(metrics) = &config.metrics {
+        let handle = recorder()?;
+        let listener = tokio::net::TcpListener::bind(metrics.addr)
+            .await
+            .map_err(|e| format!("cannot bind the metrics listener: {e}"))?;
+        let router = coordinator_core::metrics::router(handle.clone(), metrics);
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                tracing::error!(%error, "the metrics listener stopped");
+            }
+        });
+        coordinator_core::metrics::spawn_refresher(health.clone(), refresher_pool.clone(), handle);
+    }
     if let Some(sweep) = config.sweep {
         spawn_proposal_sweeper(config.database_url.clone(), sweep, stellar.clone());
         spawn_proposal_sweeper(config.database_url.clone(), sweep, evm.clone());

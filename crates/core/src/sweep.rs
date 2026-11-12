@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use coordinator_network_api::telemetry;
 use coordinator_network_api::{ExpiredBefore, Network, SweepCutoff};
 use diesel::sql_types::{BigInt, Text};
-use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use sha2::{Digest, Sha256};
 
 use crate::secret::CredentialUrl;
@@ -58,7 +59,7 @@ struct Acquired {
 }
 
 async fn connect(url: &CredentialUrl) -> Result<AsyncPgConnection, String> {
-    AsyncPgConnection::establish(url.expose_secret())
+    crate::storage::connect(url)
         .await
         .map_err(|_| "the sweep could not connect to storage".to_string())
 }
@@ -199,16 +200,26 @@ pub async fn sweep_family<N: Network>(url: &CredentialUrl, network: &N) {
         let cutoff = network.expiry_cutoff(&name).await.map_err(|_| ());
         match sweep_proposals(url, N::FAMILY, &name, cutoff).await {
             Ok(Outcome::Swept(deleted)) => {
+                sweep_run(N::FAMILY, &name, "swept");
+                metrics::counter!(telemetry::SWEEP_DELETED, "kind" => "proposals")
+                    .increment(deleted);
+                telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Swept, deleted);
                 tracing::info!(family = N::FAMILY, network = %name, deleted, "proposal sweep finished");
             }
             Ok(Outcome::Skipped) => {
+                sweep_run(N::FAMILY, &name, "skipped");
                 tracing::info!(family = N::FAMILY, network = %name, "proposal sweep skipped");
             }
             Err(error) => {
+                sweep_run(N::FAMILY, &name, "failed");
                 tracing::warn!(family = N::FAMILY, network = %name, %error, "proposal sweep failed")
             }
         }
     }
+}
+
+fn sweep_run(family: &'static str, network: &str, outcome: &'static str) {
+    metrics::counter!(telemetry::SWEEP_RUNS, "family" => family, "network" => network.to_owned(), "outcome" => outcome).increment(1);
 }
 
 pub fn spawn_proposal_sweeper<N: Network>(
@@ -233,11 +244,17 @@ pub fn spawn_auth_sweeper(url: CredentialUrl, config: SweepConfig) {
         loop {
             ticker.tick().await;
             match sweep_auth(&url).await {
-                Ok(Some(swept)) => tracing::info!(
-                    challenges = swept.challenges,
-                    sessions = swept.sessions,
-                    "session sweep finished"
-                ),
+                Ok(Some(swept)) => {
+                    metrics::counter!(telemetry::SWEEP_DELETED, "kind" => "challenges")
+                        .increment(swept.challenges);
+                    metrics::counter!(telemetry::SWEEP_DELETED, "kind" => "sessions")
+                        .increment(swept.sessions);
+                    tracing::info!(
+                        challenges = swept.challenges,
+                        sessions = swept.sessions,
+                        "session sweep finished"
+                    )
+                }
                 Ok(None) => tracing::info!("session sweep skipped"),
                 Err(error) => tracing::warn!(%error, "session sweep failed"),
             }

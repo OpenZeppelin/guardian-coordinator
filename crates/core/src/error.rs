@@ -52,10 +52,14 @@ impl IntoResponse for ApiError {
             tracing::debug!(code = self.0.code(), detail = %self.0, "request rejected");
         }
         let body = Json(self.body());
-        match self.0.retry_after_secs() {
+        let mut response = match self.0.retry_after_secs() {
             Some(secs) => (status, [("Retry-After", secs.to_string())], body).into_response(),
             None => (status, body).into_response(),
-        }
+        };
+        response
+            .extensions_mut()
+            .insert(crate::metrics::ErrorCode(self.0.code()));
+        response
     }
 }
 

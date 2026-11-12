@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+image="${COORDINATOR_IMAGE:-guardian-coordinator:test}"
+net="coordinator-image-$$"
+pg="coordinator-image-pg-$$"
+app="coordinator-image-app-$$"
+port="${TEST_IMAGE_PORT:-3199}"
+commit="${EXPECTED_GIT_COMMIT:-}"
+config="$(mktemp -d)"
+migration_lock=5135035202233716308
+
+if [[ "${SKIP_BUILD:-}" != "1" ]]; then
+  commit="$(git -C "${root}" rev-parse --short HEAD)"
+  docker build --build-arg "GUARDIAN_GIT_COMMIT=${commit}" -t "${image}" "${root}"
+fi
+
+cat > "${config}/stellar.json" <<'JSON'
+{"networks": [{
+  "name": "image-test",
+  "network_passphrase": "Image Test Network",
+  "rpc_urls": ["http://127.0.0.1:9/"],
+  "ed25519_verifier_wasm_hashes": [],
+  "webauthn_verifier_wasm_hashes": []
+}]}
+JSON
+chmod -R a+rX "${config}"
+
+docker network create "${net}" >/dev/null
+cleanup() {
+  docker logs "${app}" 2>&1 | tail -n 50 || true
+  docker rm -f "${app}" "${app}-startup" "${pg}" >/dev/null 2>&1 || true
+  docker network rm "${net}" >/dev/null 2>&1 || true
+  rm -rf "${config}"
+}
+trap cleanup EXIT
+
+docker run -d --name "${pg}" --network "${net}" -e POSTGRES_PASSWORD=image-test postgres:16 >/dev/null
+for _ in $(seq 1 60); do
+  docker exec "${pg}" pg_isready -U postgres >/dev/null 2>&1 && break
+  sleep 0.5
+done
+
+test "$(docker run --rm --entrypoint id "${image}" -u)" = "10001"
+
+run_app() {
+  docker run -d --name "$1" --network "${net}" "${@:2}" \
+    -v "${config}:/config:ro" \
+    -e GUARDIAN_DATABASE_URL="postgres://postgres:image-test@${pg}:5432/postgres?sslmode=disable" \
+    -e GUARDIAN_DEPLOYMENT_ID=coordinator.image \
+    -e GUARDIAN_INSECURE_COOKIES=true \
+    -e GUARDIAN_STELLAR_CONFIG=/config/stellar.json \
+    "${image}" >/dev/null
+}
+
+run_app "${app}" -p "127.0.0.1:${port}:3100"
+
+for _ in $(seq 1 60); do
+  curl -sf "http://127.0.0.1:${port}/ready" >/dev/null && break
+  sleep 0.5
+done
+status="$(curl -sf "http://127.0.0.1:${port}/status")"
+echo "${status}" | grep -q '"status":"ok"'
+if [[ -n "${commit}" ]]; then
+  echo "${status}" | grep -q "\"git_commit\":\"${commit}\""
+fi
+challenge="$(curl -sf -H 'content-type: application/json' \
+  -d '{"network":"image-test","signer_id":"external:CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526:1111111111111111111111111111111111111111111111111111111111111111"}' \
+  "http://127.0.0.1:${port}/stellar/auth/challenge")"
+echo "${challenge}" | grep -q '"deployment_id":"coordinator.image"'
+echo "${challenge}" | grep -q '"network":"image-test"'
+curl -sf "http://127.0.0.1:${port}/ready" | grep -q '"storage":"available"'
+missing="$(curl -s -o /dev/stdout -w '%{http_code}' "http://127.0.0.1:${port}/nowhere")"
+echo "${missing}" | grep -q '"code":"not_found"'
+echo "${missing}" | grep -q '404$'
+
+docker stop -t 30 "${app}" >/dev/null
+test "$(docker inspect -f '{{.State.ExitCode}}' "${app}")" = "0"
+
+docker exec -d "${pg}" psql -U postgres -c "SELECT pg_advisory_lock(${migration_lock}), pg_sleep(120)"
+for _ in $(seq 1 40); do
+  held="$(docker exec "${pg}" psql -U postgres -Atc "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted")"
+  [[ "${held}" != "0" ]] && break
+  sleep 0.25
+done
+run_app "${app}-startup"
+sleep 3
+test "$(docker inspect -f '{{.State.Running}}' "${app}-startup")" = "true"
+started="$(date +%s)"
+docker stop -t 30 "${app}-startup" >/dev/null
+test "$(docker inspect -f '{{.State.ExitCode}}' "${app}-startup")" = "0"
+test "$(( $(date +%s) - started ))" -lt 10
+echo "image smoke test passed"

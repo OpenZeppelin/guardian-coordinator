@@ -178,8 +178,9 @@ async fn audit(
             operator_actions::detail.eq(detail),
         ))
         .execute(conn)
-        .await
-        .map(|_| ())
+        .await?;
+    coordinator_network_api::telemetry::operator_action(action.as_str());
+    Ok(())
 }
 
 impl OperatorStore {

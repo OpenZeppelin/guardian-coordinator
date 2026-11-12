@@ -23,6 +23,7 @@ pub const ACCOUNT_ID_PREFIX: &str = "evm:";
 pub const MAX_TTL_SECONDS: u64 = 608_400;
 pub const MAX_PAYLOAD_BYTES: usize = 262_144;
 pub const MAX_SIGNERS: usize = 64;
+const ADDRESS_BYTES: usize = 20;
 pub const SIGNER_KIND: &str = "ecdsa";
 
 pub fn parse_address(raw: &str) -> Option<[u8; 20]> {
@@ -118,10 +119,11 @@ impl EvmFamily {
         validator: &[u8; 20],
         account: &[u8; 20],
     ) -> Result<SignerSnapshot, EvmError> {
+        let block = BlockTag::Number(chain.rpc.block_number().await?);
         let installed = abi::decode_bool(
             &chain
                 .rpc
-                .call(account, &abi::is_validator_installed(validator))
+                .call_at(account, &abi::is_validator_installed(validator), block)
                 .await?,
         )
         .ok_or_else(EvmError::rpc_validation_failed)?;
@@ -131,7 +133,7 @@ impl EvmFamily {
         let count = abi::decode_u64(
             &chain
                 .rpc
-                .call(validator, &abi::get_signer_count(account))
+                .call_at(validator, &abi::get_signer_count(account), block)
                 .await?,
         )
         .ok_or_else(EvmError::rpc_validation_failed)?;
@@ -140,9 +142,9 @@ impl EvmFamily {
         }
         let raw = chain
             .rpc
-            .call(validator, &abi::get_signers(account, 0, count))
+            .call_at(validator, &abi::get_signers(account, 0, count), block)
             .await?;
-        let signers = abi::decode_bytes_array(&raw)
+        let signers = abi::decode_bytes_array(&raw, count as usize, ADDRESS_BYTES)
             .ok_or_else(EvmError::rpc_validation_failed)?
             .into_iter()
             .map(|bytes| {
@@ -151,9 +153,13 @@ impl EvmFamily {
                     .map_err(|_| EvmError::rpc_validation_failed())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let threshold =
-            abi::decode_u64(&chain.rpc.call(validator, &abi::threshold(account)).await?)
-                .ok_or_else(EvmError::rpc_validation_failed)?;
+        let threshold = abi::decode_u64(
+            &chain
+                .rpc
+                .call_at(validator, &abi::threshold(account), block)
+                .await?,
+        )
+        .ok_or_else(EvmError::rpc_validation_failed)?;
         if signers.len() as u64 != count || threshold == 0 || threshold > count {
             return Err(EvmError::rpc_validation_failed());
         }
@@ -444,12 +450,17 @@ fn approval(
     user_op_hash: &[u8; 32],
     signature: &ProofInput,
 ) -> Result<AcceptedSignature, EvmError> {
-    let bytes = decode_ecdsa(signature, SIGNER_KIND)?;
+    let mut bytes = decode_ecdsa(signature, SIGNER_KIND)?;
     match recover(user_op_hash, &bytes) {
         Some(address) if format_address(&address) == actor.signer_id => Ok(AcceptedSignature {
             signer_id: actor.signer_id.clone(),
             kind: SIGNER_KIND.into(),
-            value: bytes.to_vec(),
+            value: {
+                if bytes[64] < 27 {
+                    bytes[64] += 27;
+                }
+                bytes.to_vec()
+            },
             details: json!({}),
         }),
         _ => Err(EvmError::Common(CommonError::InvalidProposalSignature)),
@@ -710,6 +721,46 @@ impl Proposals for EvmFamily {
                     value: format!("0x{}", hex::encode(&s.value)),
                 })
                 .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use k256::ecdsa::SigningKey;
+
+    use super::*;
+    use crate::crypto::address_of;
+
+    #[test]
+    fn an_accepted_signature_is_stored_with_v_27_or_28() {
+        let key = SigningKey::from_slice(&[0x44; 32]).unwrap();
+        let actor = Actor {
+            signer_id: format_address(&address_of(key.verifying_key())),
+            signer_kind: SIGNER_KIND.into(),
+        };
+        let hash = [9u8; 32];
+        let (signature, recovery) = key.sign_prehash_recoverable(&hash).unwrap();
+        for offset in [0u8, 27] {
+            let mut sent = [0u8; 65];
+            sent[..64].copy_from_slice(&signature.to_bytes());
+            sent[64] = recovery.to_byte() + offset;
+            let accepted = approval(
+                &actor,
+                &hash,
+                &ProofInput {
+                    kind: SIGNER_KIND.into(),
+                    value: format!("0x{}", hex::encode(sent)),
+                },
+            )
+            .unwrap();
+            assert_eq!(accepted.value[..64], sent[..64]);
+            assert_eq!(
+                accepted.value[64],
+                recovery.to_byte() + 27,
+                "sent v {}",
+                sent[64]
+            );
         }
     }
 }

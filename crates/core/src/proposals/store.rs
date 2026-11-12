@@ -287,8 +287,7 @@ impl ProposalStore {
                         accounts::created_at.eq(now),
                         accounts::updated_at.eq(now),
                     ))
-                    .on_conflict(accounts::account_id)
-                    .do_nothing()
+                    .on_conflict_do_nothing()
                     .returning(accounts::created_at)
                     .get_result(conn)
                     .await

@@ -1,4 +1,5 @@
 use axum::extract::DefaultBodyLimit;
+use axum::response::IntoResponse;
 use axum::{Extension, Router};
 
 use crate::error::{ApiError, CommonError};
@@ -8,6 +9,22 @@ use crate::middleware::{BodyLimitConfig, CorsConfig};
 pub struct HttpConfig {
     pub body_limit: BodyLimitConfig,
     pub cors: CorsConfig,
+    pub request_timeout: std::time::Duration,
+}
+
+pub const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn bounded(
+    axum::extract::State(limit): axum::extract::State<std::time::Duration>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let handler = tokio::spawn(next.run(request));
+    match tokio::time::timeout(limit, handler).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => ApiError::from(CommonError::InternalError).into_response(),
+        Err(_) => ApiError::from(CommonError::RequestTimeout).into_response(),
+    }
 }
 
 impl HttpConfig {
@@ -15,6 +32,16 @@ impl HttpConfig {
         Ok(Self {
             body_limit: BodyLimitConfig::from_env(),
             cors: CorsConfig::from_env()?,
+            request_timeout: match std::env::var("GUARDIAN_REQUEST_TIMEOUT_SECS") {
+                Ok(raw) => raw
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|secs| (5..=300).contains(secs))
+                    .map(std::time::Duration::from_secs)
+                    .ok_or("GUARDIAN_REQUEST_TIMEOUT_SECS must be between 5 and 300")?,
+                Err(_) => DEFAULT_REQUEST_TIMEOUT,
+            },
         })
     }
 }
@@ -32,15 +59,22 @@ pub fn finish(routes: Router, config: &HttpConfig) -> Router {
 }
 
 pub fn finish_with(public: Router, operator: Option<Router>, config: &HttpConfig) -> Router {
+    let bound = || axum::middleware::from_fn_with_state(config.request_timeout, bounded);
     let public = public
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(bound())
         .layer(config.cors.layer());
     let routes = match operator {
-        Some(operator) => public.merge(operator.method_not_allowed_fallback(method_not_allowed)),
+        Some(operator) => public.merge(
+            operator
+                .method_not_allowed_fallback(method_not_allowed)
+                .layer(bound()),
+        ),
         None => public,
     };
     routes
+        .layer(axum::middleware::from_fn(crate::metrics::http_layer))
         .layer(DefaultBodyLimit::max(config.body_limit.max_bytes))
         .layer(Extension(config.body_limit))
 }
@@ -55,7 +89,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::extract::{ApiJson, ApiQuery};
+    use crate::extract::{ApiJson, ApiPath, ApiQuery};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -82,6 +116,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::new(64),
             cors: CorsConfig::new(Vec::new()),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         finish(
             Router::new()
@@ -115,10 +150,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_slow_request_gets_request_timeout_with_the_common_body() {
+        let config = HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(Vec::new()),
+            request_timeout: std::time::Duration::from_millis(50),
+        };
+        let slow = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                "late"
+            }),
+        );
+        let response = finish(slow, &config)
+            .oneshot(Request::get("/slow").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "request_timeout");
+        assert_eq!(body["meta"]["retryable"], true);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_request_keeps_its_cors_headers() {
+        let config = HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(vec![HeaderValue::from_static("https://app.example.org")]),
+            request_timeout: std::time::Duration::from_millis(50),
+        };
+        let slow = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                "late"
+            }),
+        );
+        let response = finish(slow, &config)
+            .oneshot(
+                Request::get("/slow")
+                    .header(header::ORIGIN, "https://app.example.org")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "https://app.example.org"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_path_parameter_is_invalid_input() {
+        let config = HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(Vec::new()),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        };
+        let routes = Router::new().route(
+            "/item/{id}",
+            get(|ApiPath(_): ApiPath<String>| async { "ok" }),
+        );
+        let response = finish(routes, &config)
+            .oneshot(Request::get("/item/%FF").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap_or(Value::Null);
+        assert_envelope(&body, "invalid_input");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_gets_internal_error_with_the_common_body() {
+        let config = HttpConfig {
+            body_limit: BodyLimitConfig::default(),
+            cors: CorsConfig::new(Vec::new()),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        };
+        async fn broken() -> &'static str {
+            panic!("handler bug")
+        }
+        let routes = Router::new().route("/broken", get(broken));
+        let response = finish(routes, &config)
+            .oneshot(Request::get("/broken").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap_or(Value::Null);
+        assert_envelope(&body, "internal_error");
+        assert_eq!(body["meta"]["retryable"], false);
+    }
+
+    #[tokio::test]
     async fn public_routes_answer_cors_preflight_and_operator_routes_do_not() {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(vec![HeaderValue::from_static("https://app.example.org")]),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         let public = Router::new().route("/stellar/auth/challenge", post(|| async { "ok" }));
         let operator = Router::new().route("/operator/session", get(|| async { "ok" }));

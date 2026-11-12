@@ -342,6 +342,34 @@ async fn concurrent_creates_never_exceed_the_limit() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn concurrent_first_registrations_of_one_account_all_succeed() {
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    for _ in 0..25 {
+        let address = unique("C");
+        let account = AccountTarget {
+            account_id: format!("{FAMILY}:{NETWORK}:{address}"),
+            network: NETWORK.into(),
+            address,
+        };
+        let attempts: Vec<_> = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                let guard = f.guard("a");
+                let account = account.clone();
+                tokio::spawn(async move { store.register(&guard, &account, json!({})).await })
+            })
+            .collect();
+        let mut created = Vec::new();
+        for attempt in attempts {
+            created.push(attempt.await.unwrap().expect("every registration succeeds"));
+        }
+        assert!(created.iter().all(|at| *at == created[0]));
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: scripts/test-postgres.sh"]
 async fn registration_validates_settings_and_keeps_pause() {

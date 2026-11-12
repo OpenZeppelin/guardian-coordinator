@@ -1,22 +1,27 @@
 use std::time::{Duration, Instant};
 
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_network_api::telemetry::{self, RpcOutcome};
 use coordinator_network_api::{CommonError, EndpointIdentity, ProbeReport, Transition, Usable};
 use serde_json::{Value, json};
 
 use crate::error::EvmError;
 
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockTag {
     Latest,
     Finalized,
+    Number(u64),
 }
 
 impl BlockTag {
-    fn as_str(self) -> &'static str {
+    fn param(self) -> String {
         match self {
-            BlockTag::Latest => "latest",
-            BlockTag::Finalized => "finalized",
+            BlockTag::Latest => "latest".to_owned(),
+            BlockTag::Finalized => "finalized".to_owned(),
+            BlockTag::Number(number) => format!("0x{number:x}"),
         }
     }
 }
@@ -41,6 +46,7 @@ impl EvmRpc {
                 .collect(),
             client: reqwest::Client::builder()
                 .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| e.to_string())?,
         })
@@ -49,24 +55,49 @@ impl EvmRpc {
     async fn post(
         &self,
         url: &CredentialUrl,
-        method: &str,
+        method: &'static str,
         params: Value,
     ) -> Result<Value, Failed> {
+        let started = std::time::Instant::now();
+        let result = self.post_raw(url, method, params).await;
+        let outcome = match &result {
+            Ok(_) => RpcOutcome::Ok,
+            Err(outcome) => *outcome,
+        };
+        telemetry::rpc_call(
+            "evm",
+            &self.chain_id.to_string(),
+            method,
+            outcome,
+            started.elapsed(),
+        );
+        result.map_err(|_| Failed)
+    }
+
+    async fn post_raw(
+        &self,
+        url: &CredentialUrl,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, RpcOutcome> {
         let response = self
             .client
             .post(url.expose_secret())
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
             .send()
             .await
-            .map_err(|_| Failed)?;
+            .map_err(|_| RpcOutcome::Transport)?;
         if response.status().as_u16() == 429 || response.status().is_server_error() {
-            return Err(Failed);
+            return Err(RpcOutcome::HttpStatus);
         }
-        let mut payload: Value = response.json().await.map_err(|_| Failed)?;
+        let mut payload = read_json(response).await.ok_or(RpcOutcome::InvalidBody)?;
         if payload.get("error").is_some() {
-            return Err(Failed);
+            return Err(RpcOutcome::RpcError);
         }
-        payload.get_mut("result").map(Value::take).ok_or(Failed)
+        payload
+            .get_mut("result")
+            .map(Value::take)
+            .ok_or(RpcOutcome::InvalidBody)
     }
 
     async fn check_identity(&self, url: &CredentialUrl, identity: &EndpointIdentity) -> bool {
@@ -77,11 +108,14 @@ impl EvmRpc {
         let served = result.as_str();
         let ok = served == Some(format!("0x{:x}", self.chain_id).as_str());
         match identity.record(ok, started) {
-            Transition::BecameMismatch => tracing::error!(
-                chain_id = self.chain_id,
-                served_chain_id = served.unwrap_or("<none>"),
-                "RPC endpoint serves another chain; it is not used until it serves the configured one"
-            ),
+            Transition::BecameMismatch => {
+                telemetry::rpc_identity_mismatch("evm", &self.chain_id.to_string());
+                tracing::error!(
+                    chain_id = self.chain_id,
+                    served_chain_id = served.unwrap_or("<none>"),
+                    "RPC endpoint serves another chain; it is not used until it serves the configured one"
+                );
+            }
             Transition::Recovered => tracing::info!(
                 chain_id = self.chain_id,
                 "RPC endpoint serves the configured chain again"
@@ -134,7 +168,10 @@ impl EvmRpc {
     }
 
     pub async fn block_number(&self) -> Result<u64, EvmError> {
-        for (url, identity) in &self.urls {
+        for (index, (url, identity)) in self.urls.iter().enumerate() {
+            if index > 0 {
+                telemetry::rpc_fallback("evm", &self.chain_id.to_string());
+            }
             if !self.identity_ok(url, identity).await {
                 continue;
             }
@@ -161,9 +198,12 @@ impl EvmRpc {
     ) -> Result<Vec<u8>, EvmError> {
         let params = json!([
             {"to": format!("0x{}", hex::encode(to)), "data": format!("0x{}", hex::encode(data))},
-            block.as_str()
+            block.param()
         ]);
-        for (url, identity) in &self.urls {
+        for (index, (url, identity)) in self.urls.iter().enumerate() {
+            if index > 0 {
+                telemetry::rpc_fallback("evm", &self.chain_id.to_string());
+            }
             if !self.identity_ok(url, identity).await {
                 continue;
             }
@@ -177,4 +217,21 @@ impl EvmRpc {
         }
         Err(EvmError::Common(CommonError::RpcUnavailable))
     }
+}
+
+async fn read_json(mut response: reqwest::Response) -> Option<Value> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
 }

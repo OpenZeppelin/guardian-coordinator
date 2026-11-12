@@ -1,4 +1,4 @@
-import { Transport } from '@openzeppelin/guardian-coordinator-client-core';
+import { Transport, withLock } from '@openzeppelin/guardian-coordinator-client-core';
 
 import { CoordinatorClientError, CoordinatorHttpError } from './errors.js';
 import type {
@@ -36,6 +36,10 @@ import {
 export const DOMAIN_NAME = 'Guardian Coordinator EVM Session';
 export const DOMAIN_VERSION = '1';
 
+export function sessionLockName(network: string): string {
+  return `guardian-coordinator:evm:${network}`;
+}
+
 export interface CoordinatorEvmClientOptions {
   coordinatorUrl: string;
   expectedDeploymentId: string | null;
@@ -49,11 +53,52 @@ function invalid(message: string): never {
   throw new CoordinatorClientError('invalid_response', message);
 }
 
+function sessionTypes(): EvmTypedData['types'] {
+  return {
+    EIP712Domain: [
+      { name: 'name', type: 'string' },
+      { name: 'version', type: 'string' },
+      { name: 'chainId', type: 'uint256' },
+    ],
+    GuardianEvmSession: [
+      { name: 'wallet', type: 'address' },
+      { name: 'deployment', type: 'string' },
+      { name: 'nonce', type: 'bytes32' },
+      { name: 'issuedAt', type: 'uint64' },
+      { name: 'expiresAt', type: 'uint64' },
+    ],
+  };
+}
+
+function isSessionTypes(value: Record<string, unknown>): boolean {
+  const expected = sessionTypes();
+  const names = Object.keys(expected);
+  return (
+    Object.keys(value).length === names.length &&
+    names.every((name) => {
+      const fields = value[name];
+      const wanted = expected[name];
+      return (
+        isArray(fields) &&
+        fields.length === wanted.length &&
+        fields.every(
+          (field, index) =>
+            isObject(field) &&
+            Object.keys(field).length === 2 &&
+            field.name === wanted[index].name &&
+            field.type === wanted[index].type,
+        )
+      );
+    })
+  );
+}
+
 function parseTypedData(value: unknown): EvmTypedData {
   if (!isObject(value) || !isObject(value.domain) || !isObject(value.message) || !isObject(value.types)) {
     invalid('typed_data is malformed');
   }
   const { domain, message } = value as { domain: Record<string, unknown>; message: Record<string, unknown> };
+  if (!isSessionTypes(value.types)) invalid('typed_data types are not the session types');
   return {
     domain: {
       name: responseField(domain, 'name', isString),
@@ -61,7 +106,7 @@ function parseTypedData(value: unknown): EvmTypedData {
       chainId: responseField(domain, 'chainId', isInteger),
     },
     primaryType: responseField(value, 'primaryType', (v): v is 'GuardianEvmSession' => v === 'GuardianEvmSession'),
-    types: value.types as EvmTypedData['types'],
+    types: sessionTypes(),
     message: {
       wallet: responseField(message, 'wallet', isAddress),
       deployment: responseField(message, 'deployment', isString),
@@ -148,29 +193,19 @@ export class CoordinatorEvmClient {
   }
 
   async login(signer: EvmSigner, chainId: number): Promise<EvmSession> {
-    try {
-      return await this.loginOnce(signer, chainId);
-    } catch (error) {
-      if (!(error instanceof CoordinatorHttpError) || error.code !== 'session_changed') {
-        throw error;
-      }
-      await this.logout(chainId);
-      return this.loginOnce(signer, chainId);
-    }
-  }
-
-  private async loginOnce(signer: EvmSigner, chainId: number): Promise<EvmSession> {
     const network = requireChainId(chainId);
     const signerId = normalizeAddress(signer.address, 'signer.address');
     const challenge = await this.challenge(chainId, signerId);
     this.checkChallenge(challenge, network, signerId, chainId);
     const signature = requireSignature(await signer.signTypedData(challenge.typedData), 'signature');
-    const body = await this.request('POST', '/evm/auth/verify', {
-      network,
-      signer_id: signerId,
-      nonce: challenge.nonce,
-      proof: { kind: 'eip712', value: signature },
-    });
+    const body = await withLock(sessionLockName(network), () =>
+      this.request('POST', '/evm/auth/verify', {
+        network,
+        signer_id: signerId,
+        nonce: challenge.nonce,
+        proof: { kind: 'eip712', value: signature },
+      }),
+    );
     const session: EvmSession = {
       network: responseField(body, 'network', isString),
       signerId: responseField(body, 'signer_id', isAddress),
@@ -188,10 +223,12 @@ export class CoordinatorEvmClient {
   }
 
   async logout(chainId: number, signerId?: string): Promise<void> {
-    await this.request('POST', '/evm/auth/logout', {
-      network: requireChainId(chainId),
+    const network = requireChainId(chainId);
+    const body = {
+      network,
       ...(signerId === undefined ? {} : { signer_id: normalizeAddress(signerId, 'signerId') }),
-    });
+    };
+    await withLock(sessionLockName(network), () => this.request('POST', '/evm/auth/logout', body));
   }
 
   async register(request: RegisterEvmAccountRequest): Promise<EvmAccountRegistration> {

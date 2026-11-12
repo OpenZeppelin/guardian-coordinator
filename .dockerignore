@@ -1,0 +1,9 @@
+target
+**/node_modules
+**/dist
+.git
+packages
+speckit
+docs
+models
+*.log

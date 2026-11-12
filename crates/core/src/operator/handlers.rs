@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 use crate::auth::cookie::{clear_cookie, read_cookie, set_cookie};
 use crate::auth::handlers::{ClientKey, SuccessResponse, client_key_layer, no_store};
 use crate::error::ApiError;
-use crate::extract::{ApiJson, ApiQuery};
+use crate::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::limits::{RateLimits, address_limit_layer};
 use crate::operator::allowlist::{ACCOUNTS_PAUSE, Allowlist, DASHBOARD_READ, Operator};
 use crate::operator::cursor;
@@ -412,7 +412,7 @@ fn account_id_arg(raw: &str) -> Result<&str, CommonError> {
 async fn get_account(
     State(state): State<OperatorState>,
     headers: HeaderMap,
-    Path(account_id): Path<String>,
+    ApiPath(account_id): ApiPath<String>,
 ) -> Result<Response, ApiError> {
     let auth = authenticate(&state, &headers).await?;
     let account_id = account_id_arg(&account_id)?;
@@ -488,7 +488,7 @@ async fn change_pause(
 async fn pause(
     State(state): State<OperatorState>,
     headers: HeaderMap,
-    Path(account_id): Path<String>,
+    ApiPath(account_id): ApiPath<String>,
     ApiJson(body): ApiJson<PauseRequest>,
 ) -> Result<Response, ApiError> {
     change_pause(
@@ -504,7 +504,7 @@ async fn pause(
 async fn unpause(
     State(state): State<OperatorState>,
     headers: HeaderMap,
-    Path(account_id): Path<String>,
+    ApiPath(account_id): ApiPath<String>,
     ApiJson(body): ApiJson<UnpauseRequest>,
 ) -> Result<Response, ApiError> {
     change_pause(

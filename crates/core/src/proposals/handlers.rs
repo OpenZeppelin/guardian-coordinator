@@ -1,5 +1,5 @@
 use crate::auth::handlers::ClientKey;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -8,6 +8,7 @@ use chrono::Utc;
 use coordinator_network_api::access::{
     acting_signer, require_member, require_proposer, require_session_member,
 };
+use coordinator_network_api::telemetry;
 use coordinator_network_api::{
     AccountTarget, Actor, CommonError, Liveness, Proposals, SnapshotView, Stored, StoredProposal,
 };
@@ -21,7 +22,7 @@ use crate::auth::guard::SessionGuard;
 use crate::auth::handlers::{FamilyState, no_store};
 use crate::auth::store::SessionRecord;
 use crate::error::ApiError;
-use crate::extract::{ApiJson, ApiQuery};
+use crate::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::secret::session_digest;
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -156,18 +157,29 @@ async fn load_active<N: Proposals>(
     let observation = state
         .network
         .observe(&account.network, &[&proposal])
-        .await?;
+        .await
+        .inspect_err(|_| telemetry::lifecycle_read_refused(N::FAMILY))?;
     match observation.states.first() {
         Some(Liveness::Active) => Ok((proposal, observation.observed_ledger)),
-        Some(Liveness::Expired | Liveness::Consumed) => {
+        Some(liveness @ (Liveness::Expired | Liveness::Consumed)) => {
             state
                 .proposals
                 .delete_instances(&[proposal.instance_id])
                 .await?;
+            telemetry::proposals_deleted(N::FAMILY, deletion_reason(liveness), 1);
             Err(CommonError::ProposalNotFound.into())
         }
         Some(Liveness::Absent) => Err(CommonError::ProposalNotFound.into()),
         None => Err(CommonError::RpcValidationFailed.into()),
+    }
+}
+
+fn deletion_reason(liveness: &Liveness) -> telemetry::DeletionReason {
+    match liveness {
+        Liveness::Consumed => telemetry::DeletionReason::Consumed,
+        Liveness::Expired | Liveness::Active | Liveness::Absent => {
+            telemetry::DeletionReason::Expired
+        }
     }
 }
 
@@ -280,7 +292,11 @@ async fn list<N: Proposals>(
             states: Vec::new(),
         }
     } else {
-        state.network.observe(&account.network, &refs).await?
+        state
+            .network
+            .observe(&account.network, &refs)
+            .await
+            .inspect_err(|_| telemetry::lifecycle_read_refused(N::FAMILY))?
     };
     if observation.states.len() != stored.len() {
         return Err(CommonError::RpcValidationFailed.into());
@@ -297,17 +313,23 @@ async fn list<N: Proposals>(
                 )
             }
             Liveness::Active | Liveness::Absent => {}
-            Liveness::Expired | Liveness::Consumed => inactive.push(proposal.instance_id),
+            Liveness::Expired | Liveness::Consumed => {
+                inactive.push((proposal.instance_id, *liveness))
+            }
         }
     }
-    state.proposals.delete_instances(&inactive).await?;
+    let ids: Vec<i64> = inactive.iter().map(|(id, _)| *id).collect();
+    state.proposals.delete_instances(&ids).await?;
+    for (_, liveness) in &inactive {
+        telemetry::proposals_deleted(N::FAMILY, deletion_reason(liveness), 1);
+    }
     Ok(json_response(json!({ "proposals": visible })))
 }
 
 async fn get_one<N: Proposals>(
     State(state): State<FamilyState<N>>,
     headers: HeaderMap,
-    Path(proposal_id): Path<String>,
+    ApiPath(proposal_id): ApiPath<String>,
     ApiQuery(query): ApiQuery<AccountQuery>,
 ) -> Result<Response, ApiError> {
     let account = state.network.parse_account_id(&query.account_id)?;
@@ -324,7 +346,7 @@ async fn get_one<N: Proposals>(
 async fn executable<N: Proposals>(
     State(state): State<FamilyState<N>>,
     headers: HeaderMap,
-    Path(proposal_id): Path<String>,
+    ApiPath(proposal_id): ApiPath<String>,
     ApiQuery(query): ApiQuery<AccountQuery>,
 ) -> Result<Response, ApiError> {
     let account = state.network.parse_account_id(&query.account_id)?;
@@ -341,7 +363,7 @@ async fn executable<N: Proposals>(
 async fn approve<N: Proposals>(
     State(state): State<FamilyState<N>>,
     headers: HeaderMap,
-    Path(proposal_id): Path<String>,
+    ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<ApproveRequest<N::SignatureInput>>,
 ) -> Result<Response, ApiError> {
     let account = state.network.parse_account_id(&body.account_id)?;
@@ -379,7 +401,7 @@ async fn approve<N: Proposals>(
 async fn cancel<N: Proposals>(
     State(state): State<FamilyState<N>>,
     headers: HeaderMap,
-    Path(proposal_id): Path<String>,
+    ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<CancelRequest>,
 ) -> Result<Response, ApiError> {
     let account = state.network.parse_account_id(&body.account_id)?;
@@ -395,6 +417,7 @@ async fn cancel<N: Proposals>(
         .proposals
         .cancel(&guard, &account.account_id, proposal.instance_id)
         .await?;
+    telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Cancelled, 1);
     Ok(json_response(json!({ "success": true })))
 }
 

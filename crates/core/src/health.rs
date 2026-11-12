@@ -17,6 +17,16 @@ use crate::storage::PgPool;
 
 pub const STORAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn shutting_down() -> bool {
+    std::sync::atomic::AtomicBool::load(&SHUTTING_DOWN, std::sync::atomic::Ordering::SeqCst)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct HealthConfig {
     pub probe_interval: Duration,
@@ -174,6 +184,34 @@ impl HealthRegistry {
             .collect()
     }
 
+    pub fn export_gauges(&self, now: DateTime<Utc>) {
+        let families: Vec<String> = self
+            .networks
+            .lock()
+            .expect("health lock")
+            .keys()
+            .cloned()
+            .collect();
+        for family in families {
+            for health in self.family(&family, now) {
+                for status in ["healthy", "degraded", "unavailable", "unknown"] {
+                    let current = serde_json::to_value(health.status)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    metrics::gauge!(coordinator_network_api::telemetry::NETWORK_HEALTH, "family" => family.clone(), "network" => health.network.clone(), "status" => status)
+                        .set(if current == status { 1.0 } else { 0.0 });
+                }
+                metrics::gauge!(coordinator_network_api::telemetry::NETWORK_RPC_URLS_USABLE, "family" => family.clone(), "network" => health.network.clone())
+                    .set(f64::from(health.rpc_urls_usable.unwrap_or(0)));
+                if let Some(age) = health.observation_age_ms {
+                    metrics::gauge!(coordinator_network_api::telemetry::NETWORK_OBSERVATION_AGE, "family" => family.clone(), "network" => health.network.clone())
+                        .set(age as f64 / 1000.0);
+                }
+            }
+        }
+    }
+
     pub fn spawn_prober<N: Network>(self: &Arc<Self>, network: Arc<N>) {
         let names: Vec<(String, u32)> = network
             .networks()
@@ -217,6 +255,13 @@ impl HealthRegistry {
 }
 
 async fn ready(State(pool): State<PgPool>) -> Response {
+    if shutting_down() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "shutting_down", "storage": "unknown"})),
+        )
+            .into_response();
+    }
     let check = async {
         let mut conn = pool.get().await.map_err(|_| ())?;
         diesel::sql_query("SELECT 1")

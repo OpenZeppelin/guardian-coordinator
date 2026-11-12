@@ -1,0 +1,236 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use coordinator_network_api::telemetry;
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use subtle::ConstantTimeEq;
+
+use crate::health::HealthRegistry;
+use crate::storage::PgPool;
+
+const DURATION_BUCKETS: &[f64] = &[
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
+];
+pub const REFRESH_EVERY: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorCode(pub &'static str);
+
+#[derive(Clone)]
+pub struct MetricsConfig {
+    pub addr: SocketAddr,
+    pub path: String,
+    pub bearer_token: Option<String>,
+}
+
+impl std::fmt::Debug for MetricsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetricsConfig")
+            .field("addr", &self.addr)
+            .field("path", &self.path)
+            .field("bearer_token", &self.bearer_token.as_ref().map(|_| "<set>"))
+            .finish()
+    }
+}
+
+impl MetricsConfig {
+    pub fn from_env() -> Result<Option<Self>, String> {
+        let enabled = match std::env::var("GUARDIAN_METRICS_ENABLED") {
+            Err(_) => false,
+            Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                _ => return Err("GUARDIAN_METRICS_ENABLED must be true or false".into()),
+            },
+        };
+        if !enabled {
+            return Ok(None);
+        }
+        let addr: SocketAddr = std::env::var("GUARDIAN_METRICS_ADDR")
+            .unwrap_or_else(|_| "127.0.0.1:9464".into())
+            .parse()
+            .map_err(|_| "GUARDIAN_METRICS_ADDR must be host:port".to_string())?;
+        let path = std::env::var("GUARDIAN_METRICS_PATH").unwrap_or_else(|_| "/metrics".into());
+        if !path.starts_with('/') || path.len() < 2 {
+            return Err("GUARDIAN_METRICS_PATH must start with / and name a path".into());
+        }
+        let bearer_token = match std::env::var("GUARDIAN_METRICS_BEARER_TOKEN") {
+            Ok(token) if token.len() < 16 => {
+                return Err("GUARDIAN_METRICS_BEARER_TOKEN must be at least 16 characters".into());
+            }
+            Ok(token) => Some(token),
+            Err(_) => None,
+        };
+        if bearer_token.is_none() && !addr.ip().is_loopback() {
+            return Err(
+                "GUARDIAN_METRICS_BEARER_TOKEN is required when GUARDIAN_METRICS_ADDR is not a loopback address"
+                    .into(),
+            );
+        }
+        Ok(Some(Self {
+            addr,
+            path,
+            bearer_token,
+        }))
+    }
+}
+
+pub fn install() -> Result<PrometheusHandle, String> {
+    PrometheusBuilder::new()
+        .set_buckets_for_metric(Matcher::Suffix("duration_seconds".into()), DURATION_BUCKETS)
+        .map_err(|e| e.to_string())?
+        .install_recorder()
+        .map_err(|e| format!("cannot install the metrics recorder: {e}"))
+}
+
+#[derive(Clone)]
+struct Scrape {
+    handle: PrometheusHandle,
+    token: Option<Arc<String>>,
+}
+
+async fn scrape(State(scrape): State<Scrape>, headers: HeaderMap) -> Response {
+    if let Some(token) = &scrape.token {
+        let presented = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !bool::from(presented.as_bytes().ct_eq(token.as_bytes())) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    (
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        scrape.handle.render(),
+    )
+        .into_response()
+}
+
+pub fn router(handle: PrometheusHandle, config: &MetricsConfig) -> Router {
+    Router::new()
+        .route(&config.path, get(scrape))
+        .with_state(Scrape {
+            handle,
+            token: config.bearer_token.clone().map(Arc::new),
+        })
+}
+
+fn family_of(route: &str) -> &'static str {
+    match route.split('/').nth(1) {
+        Some("stellar") => "stellar",
+        Some("evm") => "evm",
+        Some("operator") => "operator",
+        _ => "core",
+    }
+}
+
+fn method_label(method: &Method) -> Option<&'static str> {
+    [
+        Method::GET,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::HEAD,
+        Method::OPTIONS,
+    ]
+    .into_iter()
+    .find(|known| known == method)
+    .map(|known| match known {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::HEAD => "HEAD",
+        _ => "OPTIONS",
+    })
+}
+
+struct InFlight(metrics::Gauge);
+
+impl InFlight {
+    fn enter() -> Self {
+        let gauge = metrics::gauge!(telemetry::HTTP_IN_FLIGHT);
+        gauge.increment(1.0);
+        Self(gauge)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.decrement(1.0);
+    }
+}
+
+pub async fn http_layer(request: Request, next: Next) -> Response {
+    let matched = request.extensions().get::<MatchedPath>();
+    let (family, operation) = match (matched, method_label(request.method())) {
+        (Some(path), Some(method)) => (
+            family_of(path.as_str()),
+            format!("{method} {}", path.as_str()),
+        ),
+        _ => ("core", "unmatched".to_owned()),
+    };
+    let started = Instant::now();
+    let in_flight = InFlight::enter();
+    let response = next.run(request).await;
+    drop(in_flight);
+    let outcome = match response.extensions().get::<ErrorCode>() {
+        Some(ErrorCode(code)) => *code,
+        None if response.status().is_success() => "ok",
+        None if response.status().is_client_error() => "client_error",
+        None => "server_error",
+    };
+    metrics::counter!(telemetry::HTTP_REQUESTS, "family" => family, "operation" => operation.clone(), "outcome" => outcome).increment(1);
+    metrics::histogram!(telemetry::HTTP_DURATION, "family" => family, "operation" => operation)
+        .record(started.elapsed().as_secs_f64());
+    response
+}
+
+pub fn spawn_refresher(health: Arc<HealthRegistry>, pool: PgPool, handle: PrometheusHandle) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(REFRESH_EVERY);
+        loop {
+            ticker.tick().await;
+            handle.run_upkeep();
+            health.export_gauges(chrono::Utc::now());
+            let status = pool.status();
+            metrics::gauge!(telemetry::DB_POOL_CONNECTIONS).set(status.size as f64);
+            metrics::gauge!(telemetry::DB_POOL_AVAILABLE).set(status.available as f64);
+            metrics::gauge!(telemetry::DB_POOL_WAITING).set(status.waiting as f64);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn families_come_from_the_route_prefix() {
+        assert_eq!(family_of("/stellar/proposals/{proposal_id}"), "stellar");
+        assert_eq!(family_of("/evm/auth/verify"), "evm");
+        assert_eq!(family_of("/operator/accounts"), "operator");
+        assert_eq!(family_of("/status"), "core");
+    }
+
+    #[test]
+    fn unknown_methods_share_one_label() {
+        assert_eq!(method_label(&Method::GET), Some("GET"));
+        assert_eq!(method_label(&Method::OPTIONS), Some("OPTIONS"));
+        assert_eq!(
+            method_label(&Method::from_bytes(b"FOOBAR123").unwrap()),
+            None
+        );
+        assert_eq!(method_label(&Method::CONNECT), None);
+    }
+}

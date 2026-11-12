@@ -44,6 +44,8 @@ Stellar networks and EVM chains, and
 (no limit when unset). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, at
 most 3600) sets how often each RPC URL's network identity is checked again; a
 URL that serves another network is not used until it serves the configured one.
+An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) is treated as a failed
+read, and RPC redirects are not followed.
 The server refuses to start when a Stellar network's maximum proposal lifetime
 exceeds the network's `maxEntryTTL`. Events of the HTTP client libraries (`hyper`,
 `hyper_util`, `reqwest`, `h2`, `rustls`) are always dropped, whatever `RUST_LOG`
@@ -56,8 +58,9 @@ Rate limits, per instance, divided by `GUARDIAN_MAX_REPLICAS` (default 1):
 `GUARDIAN_RATE_REGISTER_PER_MIN` (10, per session and per account and address)
 and `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` (60 creates and approvals per
 session); `GUARDIAN_RATE_LIMIT_ENABLED=false` turns them off. The client address
-is the rightmost `X-Forwarded-For` entry, then `X-Real-IP`, then the connection
-address, so the server must be reachable only through a load balancer that sets
+is the rightmost `X-Forwarded-For` entry, then `X-Real-IP` (only when there is
+no `X-Forwarded-For` header; one whose rightmost entry is not an address is
+ignored together with `X-Real-IP`), then the connection address, so the server must be reachable only through a load balancer that sets
 these headers. A CDN in front of the load balancer makes its own address the
 rightmost entry; then every user shares the CDN's few addresses, so configure the
 CDN to forward the client address. List, get, executable and cancel have only the
@@ -79,6 +82,48 @@ The pause reason is returned to signers in `GUARDIAN_ACCOUNT_PAUSED`, so it must
 not contain incident details. Pauses, unpauses, logins, logouts, permission
 denials and revocations are recorded in the `operator_actions` table; pruning it
 is an operator database task. The API is in `docs/openapi/openapi-operator.json`.
+
+`GUARDIAN_DATABASE_URL` takes libpq's `sslmode`: `disable`, `require` (encrypted,
+server not verified), `verify-ca` and `verify-full`, the last two with
+`sslrootcert=<CA file>`. `allow`, `prefer`, `sslrootcert=system`, client
+certificates, multi-host, `host` and `port` query parameters and keyword/value
+strings are refused at startup, and so are the libpq environment variables that
+would change the migration connection only (`PGHOSTADDR`, `PGSSLROOTCERT`,
+`PGSSLCERT`, `PGSSLKEY`, `PGSSLCRL`, `PGSSLCRLDIR`, `PGSSLNEGOTIATION`,
+`PGSERVICE`, `PGSERVICEFILE`, `PGOPTIONS`, and `PGPORT` when the URL names no
+port). Use
+`verify-full` in production; a URL without `sslmode` connects without TLS (not
+libpq's `prefer`) and logs a warning at startup. `GUARDIAN_REQUEST_TIMEOUT_SECS` (default 30, 5 to
+300) ends a request with `504 request_timeout`, whose outcome is unknown: the
+handler keeps running to its end, so its transaction commits or rolls back as a
+whole. The database statement timeout is two seconds less, and so is the wait
+for a pooled connection, after which the request fails with `storage_error`. A
+handler that panics answers `500 internal_error`. On SIGTERM `/ready`
+returns 503 for `GUARDIAN_SHUTDOWN_READY_DELAY_SECS` (default 5, 0 to 60) so the
+load balancer stops routing, then the server stops accepting connections and
+in-flight requests get `GUARDIAN_SHUTDOWN_GRACE_SECS` (default 20, 1 to 300) to
+finish; after that the process exits with status 1. The platform's stop timeout
+must exceed the sum of both. A SIGTERM or SIGINT during startup (for example
+while waiting for the migration lock) ends the process at once with status 0.
+
+Prometheus metrics are off unless `GUARDIAN_METRICS_ENABLED=true`. They are
+served on their own listener, `GUARDIAN_METRICS_ADDR` (default
+`127.0.0.1:9464`), at `GUARDIAN_METRICS_PATH` (default `/metrics`), never on the
+API port. `GUARDIAN_METRICS_BEARER_TOKEN` (at least 16 characters) requires
+`Authorization: Bearer` and is required when the address is not loopback, so
+the image (which binds `0.0.0.0:9464`) needs a token to enable metrics. Unknown
+HTTP methods are counted as `unmatched`. Labels are `family`, `network`, `operation` (the
+route template), `method` (the RPC method), `outcome`, `status`, `limit`, `kind`,
+`reason` and `action`; no account, signer, proposal, session or URL appears in a
+label. An invalid metrics setting stops startup.
+
+The image is built from `Dockerfile` (`docker build -t guardian-coordinator .`;
+`scripts/test-image.sh` runs it against Postgres). It runs as uid 10001, listens
+on `0.0.0.0:3100` and serves metrics on `0.0.0.0:9464` when enabled. The `Image`
+workflow builds it on every pull request and pushes
+`ghcr.io/openzeppelin/guardian-coordinator` (tags: commit, git tag, `main`) on
+pushes; the package is private, so pulls need a GitHub token with
+`read:packages`.
 
 ## Layout
 

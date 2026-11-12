@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Guardian Coordinator: operator",
-    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, authentication_failed, operator_forbidden, account_not_found, rate_limit_exceeded, storage_error.",
+    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, authentication_failed, operator_forbidden, account_not_found, rate_limit_exceeded, request_timeout, internal_error, storage_error.",
     "version": "0.1.0"
   },
   "paths": {
@@ -127,7 +127,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -228,7 +238,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -349,7 +369,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -470,7 +500,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -561,7 +601,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -642,7 +692,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -743,7 +803,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -834,7 +904,17 @@
             }
           },
           "500": {
-            "description": "Storage error.",
+            "description": "Storage error or internal error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request timed out; its outcome is unknown.",
             "content": {
               "application/json": {
                 "schema": {

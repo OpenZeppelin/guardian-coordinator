@@ -44,6 +44,8 @@ pub enum CommonError {
     RateLimitExceeded {
         retry_after_secs: u32,
     },
+    RequestTimeout,
+    InternalError,
     SessionChanged,
     AccountSettingsConflict,
     SessionSignerLimit {
@@ -69,6 +71,8 @@ pub const COMMON_ERROR_CODES: &[&str] = &[
     "rpc_validation_failed",
     "storage_error",
     "rate_limit_exceeded",
+    "request_timeout",
+    "internal_error",
     "session_changed",
     "account_settings_conflict",
     "session_signer_limit",
@@ -113,8 +117,11 @@ impl WireError for CommonError {
             CommonError::RpcUnavailable | CommonError::RpcValidationFailed => {
                 StatusCode::BAD_GATEWAY
             }
-            CommonError::StorageError { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            CommonError::StorageError { .. } | CommonError::InternalError => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             CommonError::RateLimitExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+            CommonError::RequestTimeout => StatusCode::GATEWAY_TIMEOUT,
             CommonError::SessionChanged
             | CommonError::AccountSettingsConflict
             | CommonError::SessionSignerLimit { .. } => StatusCode::CONFLICT,
@@ -140,6 +147,8 @@ impl WireError for CommonError {
             CommonError::RpcValidationFailed => "rpc_validation_failed",
             CommonError::StorageError { .. } => "storage_error",
             CommonError::RateLimitExceeded { .. } => "rate_limit_exceeded",
+            CommonError::RequestTimeout => "request_timeout",
+            CommonError::InternalError => "internal_error",
             CommonError::SessionChanged => "session_changed",
             CommonError::AccountSettingsConflict => "account_settings_conflict",
             CommonError::SessionSignerLimit { .. } => "session_signer_limit",
@@ -170,6 +179,12 @@ impl WireError for CommonError {
             }
             CommonError::StorageError { .. } => "A storage error occurred.",
             CommonError::RateLimitExceeded { .. } => "Too many requests. Retry later.",
+            CommonError::RequestTimeout => {
+                "The request took too long; its outcome is unknown. Retry it."
+            }
+            CommonError::InternalError => {
+                "The server failed to handle the request; its outcome is unknown."
+            }
             CommonError::SessionChanged => {
                 "The session changed during this request. Retry with the current session."
             }
@@ -189,6 +204,7 @@ impl WireError for CommonError {
                 | CommonError::RpcValidationFailed
                 | CommonError::StorageError { .. }
                 | CommonError::RateLimitExceeded { .. }
+                | CommonError::RequestTimeout
                 | CommonError::SessionChanged
         )
     }
@@ -227,6 +243,8 @@ impl WireError for CommonError {
             | CommonError::RpcValidationFailed
             | CommonError::StorageError { .. }
             | CommonError::RateLimitExceeded { .. }
+            | CommonError::RequestTimeout
+            | CommonError::InternalError
             | CommonError::SessionChanged
             | CommonError::AccountSettingsConflict => {}
         }
@@ -272,6 +290,8 @@ mod tests {
             CommonError::RateLimitExceeded {
                 retry_after_secs: 5,
             },
+            CommonError::RequestTimeout,
+            CommonError::InternalError,
             CommonError::SessionChanged,
             CommonError::AccountSettingsConflict,
             CommonError::SessionSignerLimit { limit: 16 },
@@ -296,6 +316,8 @@ mod tests {
                 | CommonError::RpcValidationFailed
                 | CommonError::StorageError { .. }
                 | CommonError::RateLimitExceeded { .. }
+                | CommonError::RequestTimeout
+                | CommonError::InternalError
                 | CommonError::SessionChanged
                 | CommonError::AccountSettingsConflict
                 | CommonError::SessionSignerLimit { .. } => {}

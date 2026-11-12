@@ -154,6 +154,9 @@ jobs:
       - name: Run store race, authorization and session vector tests
         run: ./scripts/test-postgres.sh
 
+      - name: Run Postgres TLS verification tests
+        run: ./scripts/test-postgres-tls.sh
+
   networks:
     name: Local Stellar and Anvil End to End
     runs-on: ubuntu-latest

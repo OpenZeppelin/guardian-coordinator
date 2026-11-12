@@ -13,6 +13,8 @@ pub const OPERATOR_ERROR_CODES: &[&str] = &[
     "operator_forbidden",
     "account_not_found",
     "rate_limit_exceeded",
+    "request_timeout",
+    "internal_error",
     "storage_error",
 ];
 

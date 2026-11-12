@@ -22,6 +22,9 @@ stale). Each item names whether it needs agreement before production.
 | Proposals and bundles of every family share a skeleton: `proposal_id`, `account_id`, `network`, `account_address`, `payload`, `proposer`, `signatures[{signer_id, kind, value, signed_at}]`, `created_at`; family fields come on top. `value` keeps the family's encoding: base64 for Stellar (its spec), `0x` hex for EVM | alignment after the EVM port | no |
 | `409 session_signer_limit` when a verify would exceed the signers a session may hold; Stellar keeps the spec's `stellar_session_signer_limit` until the spec adopts the common code | common code | yes, Q16 |
 | One cookie per (family, network): `__Host-guardian_<family>_session_<network>` with `Secure`, or `guardian_<family>_session_<network>` when the operator disables `Secure` for local HTTP | Stellar SESS-10 | no |
+| `504 request_timeout` (retryable) when a request runs longer than the operator's request timeout (default 30 seconds); the outcome is unknown, so a client retries an idempotent request or reads the state first | RFC 0003 10.15 | no |
+| `500 internal_error` (not retryable) when the server fails while handling a request; the outcome is unknown, so a client reads the state before repeating a write | constitution IV: every non-2xx response has the common body | no |
+| An EVM signature sent with `v` of 0 or 1 is accepted and stored, returned and bundled with `v` of 27 or 28 | validators that call `ecrecover` expect 27 or 28 | no |
 | Every operation's OpenAPI entry lists 200, 400, 405, 500 and the other statuses it can return; error codes are listed in the document description | Stellar SCOPE-7, EVM-5 | no |
 
 ## Stellar, against the requirements spec
@@ -48,7 +51,7 @@ stale). Each item names whether it needs agreement before production.
 | `GuardianStatus` has `domains.stellar` (optional) and none of Guardian's `environment` or `sessions`, matching the coordinator's status | CLIENT-3, STATUS-4 | covered by the status row above |
 | `GUARDIAN_STELLAR_ERROR_CODES` lists the coordinator's Stellar registry plus `account_released`, which the coordinator never returns | CLIENT-8 | no |
 | Verify and logout are serialized per network across tabs with the Web Lock `guardian-coordinator:stellar:<network>`; without Web Locks only within a page | RFC 0003 4.3 | no |
-| On `session_changed` the client throws; the app logs out and logs in again. The EVM client still does this itself | CLIENT-10, RFC 0003 4.3 | no |
+| On `session_changed` the client throws; the app logs out and logs in again. The EVM client does the same since the alignment after feature 006, and also takes the per-network Web Lock (`guardian-coordinator:evm:<chain>`) around verify and logout | CLIENT-10, RFC 0003 4.3 | no |
 | Changes to the EVM client from moving onto the shared core: redirects are refused; a failure while reading a response body throws `CoordinatorClientError` (`timeout` or `network_error`) instead of the raw error; an error body of `null` gives a normal `CoordinatorHttpError` instead of a `TypeError`; an array `meta` becomes `{}`; the package ships one bundled `index.d.ts` and no `src`. Public names are unchanged | shared client core | no |
 | Response checks the spec leaves open: `logout` and `cancel` require `{"success": true}`; a delegated bundle signature must carry `delegated_auth_entry_xdr` and an empty `auth_payload_value`, and other kinds must not | CLIENT-5 | no |
 

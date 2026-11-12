@@ -60,8 +60,9 @@ fn status_description(status: u16) -> &'static str {
         409 => "Conflict: already signed, session changed, paused, or nonce consumed.",
         413 => "Request body or payload too large.",
         429 => "Rate limited; see Retry-After and meta.retry_after_secs.",
-        500 => "Storage error.",
+        500 => "Storage error or internal error.",
         502 => "The network's RPC service is unavailable or returned an invalid answer.",
+        504 => "The request timed out; its outcome is unknown.",
         _ => "",
     }
 }
@@ -141,11 +142,11 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let bundle = registry.reference::<N::Bundle>();
     let cancel_request = registry.reference::<CancelRequest>();
 
-    let unauth_errors: &[u16] = &[400, 405, 413, 429, 500];
-    let verify_errors: &[u16] = &[400, 401, 405, 409, 413, 429, 500, 502];
-    let logout_errors: &[u16] = &[400, 405, 413, 429, 500];
-    let write_errors: &[u16] = &[400, 401, 403, 404, 405, 409, 413, 429, 500, 502];
-    let read_errors: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 502];
+    let unauth_errors: &[u16] = &[400, 405, 413, 429, 500, 504];
+    let verify_errors: &[u16] = &[400, 401, 405, 409, 413, 429, 500, 502, 504];
+    let logout_errors: &[u16] = &[400, 405, 413, 429, 500, 504];
+    let write_errors: &[u16] = &[400, 401, 403, 404, 405, 409, 413, 429, 500, 502, 504];
+    let read_errors: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 502, 504];
     let ops = vec![
         Op {
             method: HttpMethod::Post,
@@ -396,10 +397,10 @@ pub fn operator_openapi(version: &str) -> OpenApi {
     let pause_request = registry.reference::<PauseRequest>();
     let unpause_request = registry.reference::<UnpauseRequest>();
     let pause_response = registry.reference::<PauseResponse>();
-    let open: &[u16] = &[400, 403, 405, 413, 429, 500];
-    let login: &[u16] = &[400, 401, 403, 405, 413, 429, 500];
-    let read: &[u16] = &[400, 401, 403, 404, 405, 429, 500];
-    let write: &[u16] = &[400, 401, 403, 404, 405, 413, 429, 500];
+    let open: &[u16] = &[400, 403, 405, 413, 429, 500, 504];
+    let login: &[u16] = &[400, 401, 403, 405, 413, 429, 500, 504];
+    let read: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 504];
+    let write: &[u16] = &[400, 401, 403, 404, 405, 413, 429, 500, 504];
     let list_query: &[(&str, bool)] = &[
         ("family", false),
         ("network", false),

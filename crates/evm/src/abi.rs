@@ -63,22 +63,125 @@ pub fn decode_word(data: &[u8]) -> Option<[u8; 32]> {
 }
 
 fn word_as_usize(data: &[u8], at: usize) -> Option<usize> {
-    let word = data.get(at..at + 32)?;
+    let word = data.get(at..at.checked_add(32)?)?;
     if word[..24].iter().any(|b| *b != 0) {
         return None;
     }
     usize::try_from(u64::from_be_bytes(word[24..].try_into().ok()?)).ok()
 }
 
-pub fn decode_bytes_array(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub fn decode_bytes_array(
+    data: &[u8],
+    max_elements: usize,
+    max_element_bytes: usize,
+) -> Option<Vec<Vec<u8>>> {
     let base = word_as_usize(data, 0)?;
     let count = word_as_usize(data, base)?;
-    let heads = base + 32;
-    let mut out = Vec::with_capacity(count.min(64));
+    if count > max_elements {
+        return None;
+    }
+    let heads = base.checked_add(32)?;
+    let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let element = heads + word_as_usize(data, heads + 32 * i)?;
+        let head = heads.checked_add(i.checked_mul(32)?)?;
+        let element = heads.checked_add(word_as_usize(data, head)?)?;
         let len = word_as_usize(data, element)?;
-        out.push(data.get(element + 32..element + 32 + len)?.to_vec());
+        if len > max_element_bytes {
+            return None;
+        }
+        let start = element.checked_add(32)?;
+        out.push(data.get(start..start.checked_add(len)?)?.to_vec());
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(n: u64) -> [u8; 32] {
+        let mut word = [0u8; 32];
+        word[24..].copy_from_slice(&n.to_be_bytes());
+        word
+    }
+
+    fn padded(bytes: &[u8]) -> Vec<u8> {
+        let mut out = word(bytes.len() as u64).to_vec();
+        out.extend_from_slice(bytes);
+        out.resize(32 + bytes.len().div_ceil(32) * 32, 0);
+        out
+    }
+
+    fn array(elements: &[&[u8]]) -> Vec<u8> {
+        let mut data = word(32).to_vec();
+        data.extend(word(elements.len() as u64));
+        let mut tail = Vec::new();
+        for element in elements {
+            data.extend(word((32 * elements.len() + tail.len()) as u64));
+            tail.extend(padded(element));
+        }
+        data.extend(tail);
+        data
+    }
+
+    #[test]
+    fn a_well_formed_array_decodes() {
+        let data = array(&[&[0x11; 20], &[0x22; 20]]);
+        assert_eq!(
+            decode_bytes_array(&data, 2, 20),
+            Some(vec![vec![0x11; 20], vec![0x22; 20]])
+        );
+        assert_eq!(decode_bytes_array(&array(&[]), 2, 20), Some(Vec::new()));
+    }
+
+    #[test]
+    fn more_elements_than_allowed_are_refused() {
+        let data = array(&[&[0x11; 20], &[0x22; 20], &[0x33; 20]]);
+        assert_eq!(decode_bytes_array(&data, 2, 20), None);
+    }
+
+    #[test]
+    fn an_element_longer_than_allowed_is_refused() {
+        let data = array(&[&[0x11; 21]]);
+        assert_eq!(decode_bytes_array(&data, 1, 20), None);
+    }
+
+    #[test]
+    fn heads_that_share_one_large_element_are_refused() {
+        let count = 1024u64;
+        let mut data = word(32).to_vec();
+        data.extend(word(count));
+        for _ in 0..count {
+            data.extend(word(32 * count));
+        }
+        data.extend(padded(&[0xaa; 32 * 1024]));
+        assert_eq!(decode_bytes_array(&data, 64, 20), None);
+    }
+
+    #[test]
+    fn offsets_and_lengths_that_overflow_are_refused() {
+        let huge = u64::MAX - 8;
+        let mut base = word(huge).to_vec();
+        base.extend(word(1));
+        assert_eq!(decode_bytes_array(&base, 64, 20), None);
+
+        let mut head = word(32).to_vec();
+        head.extend(word(1));
+        head.extend(word(huge));
+        assert_eq!(decode_bytes_array(&head, 64, 20), None);
+
+        let mut len = word(32).to_vec();
+        len.extend(word(1));
+        len.extend(word(32));
+        len.extend(word(huge));
+        assert_eq!(decode_bytes_array(&len, 64, usize::MAX), None);
+    }
+
+    #[test]
+    fn truncated_data_is_refused() {
+        let data = array(&[&[0x11; 20]]);
+        for cut in [0, 31, 63, 95, data.len() - 13] {
+            assert_eq!(decode_bytes_array(&data[..cut], 1, 20), None, "cut {cut}");
+        }
+    }
 }

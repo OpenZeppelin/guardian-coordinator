@@ -19,6 +19,8 @@ export const GUARDIAN_STELLAR_ERROR_CODES = [
   'rpc_validation_failed',
   'storage_error',
   'rate_limit_exceeded',
+  'request_timeout',
+  'internal_error',
   'session_changed',
   'account_settings_conflict',
   'session_signer_limit',

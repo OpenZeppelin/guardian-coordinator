@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_network_api::telemetry::{self, RpcOutcome};
 use coordinator_network_api::{CommonError, EndpointIdentity, ProbeReport, Transition, Usable};
 use serde_json::{Value, json};
 use stellar_xdr::{
@@ -17,6 +18,7 @@ use crate::ids::ContractAddress;
 use crate::ledger;
 
 pub const MAX_KEYS_PER_CALL: usize = 200;
+pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
@@ -70,6 +72,7 @@ impl SorobanRpc {
     pub fn new(config: RpcConfig) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(config.timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("failed to build the RPC client: {e}"))?;
         Ok(Self {
@@ -90,9 +93,25 @@ impl SorobanRpc {
     async fn post(
         &self,
         endpoint: &Endpoint,
-        method: &str,
+        method: &'static str,
         params: Value,
     ) -> Result<Value, Failed> {
+        let started = std::time::Instant::now();
+        let result = self.post_raw(endpoint, method, params).await;
+        let outcome = match &result {
+            Ok(_) => RpcOutcome::Ok,
+            Err(outcome) => *outcome,
+        };
+        telemetry::rpc_call("stellar", &self.network, method, outcome, started.elapsed());
+        result.map_err(|_| Failed)
+    }
+
+    async fn post_raw(
+        &self,
+        endpoint: &Endpoint,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, RpcOutcome> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let response = self
             .client
@@ -100,16 +119,19 @@ impl SorobanRpc {
             .json(&body)
             .send()
             .await
-            .map_err(|_| Failed)?;
+            .map_err(|_| RpcOutcome::Transport)?;
         let status = response.status();
         if status.as_u16() == 429 || status.is_server_error() {
-            return Err(Failed);
+            return Err(RpcOutcome::HttpStatus);
         }
-        let mut payload: Value = response.json().await.map_err(|_| Failed)?;
+        let mut payload = read_json(response).await.ok_or(RpcOutcome::InvalidBody)?;
         if payload.get("error").is_some() {
-            return Err(Failed);
+            return Err(RpcOutcome::RpcError);
         }
-        payload.get_mut("result").map(Value::take).ok_or(Failed)
+        payload
+            .get_mut("result")
+            .map(Value::take)
+            .ok_or(RpcOutcome::InvalidBody)
     }
 
     async fn check_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
@@ -118,11 +140,14 @@ impl SorobanRpc {
         let served = result["passphrase"].as_str();
         let matches = served.is_some_and(|served| passphrase_matches(&self.passphrase, served));
         match endpoint.identity.record(matches, started) {
-            Transition::BecameMismatch => tracing::error!(
+            Transition::BecameMismatch => {
+                telemetry::rpc_identity_mismatch("stellar", &self.network);
+                tracing::error!(
                 network = %self.network,
                 served_passphrase = served.unwrap_or("<none>"),
                 "RPC endpoint serves another network passphrase; it is not used until it serves the configured one"
-            ),
+                );
+            }
             Transition::Recovered => tracing::info!(
                 network = %self.network,
                 "RPC endpoint serves the configured network passphrase again"
@@ -171,8 +196,11 @@ impl SorobanRpc {
         }
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value, StellarError> {
-        for endpoint in &self.endpoints {
+    async fn call(&self, method: &'static str, params: Value) -> Result<Value, StellarError> {
+        for (index, endpoint) in self.endpoints.iter().enumerate() {
+            if index > 0 {
+                telemetry::rpc_fallback("stellar", &self.network);
+            }
             if self.ensure_identity(endpoint).await.is_err() {
                 continue;
             }
@@ -194,7 +222,12 @@ impl SorobanRpc {
                 "ledger entry batch size out of range",
             ));
         }
-        let encoded: Vec<String> = keys.iter().map(ledger::to_base64).collect();
+        let mut encoded: Vec<String> = Vec::with_capacity(keys.len());
+        for key in keys.iter().map(ledger::to_base64) {
+            if !encoded.contains(&key) {
+                encoded.push(key);
+            }
+        }
         let result = self
             .call("getLedgerEntries", json!({"keys": encoded}))
             .await?;
@@ -252,6 +285,23 @@ impl SorobanRpc {
             latest_ledger,
         })
     }
+}
+
+async fn read_json(mut response: reqwest::Response) -> Option<Value> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
 }
 
 fn ledger_number(value: &Value) -> Result<u32, StellarError> {

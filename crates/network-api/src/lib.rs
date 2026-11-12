@@ -4,6 +4,7 @@ pub mod error;
 pub mod network;
 pub mod proposals;
 pub mod secret;
+pub mod telemetry;
 
 pub use endpoints::{EndpointIdentity, ProbeReport, Transition, Usable, Verdict};
 pub use error::{COMMON_ERROR_CODES, CommonError, WireError};

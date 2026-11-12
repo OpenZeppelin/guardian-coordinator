@@ -16,4 +16,4 @@ done
 
 export COORDINATOR_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:${port}/postgres"
 cd "${root}"
-cargo test -p coordinator-core -- --ignored --test-threads=1 "$@"
+cargo test -p coordinator-core -- --ignored --skip tls_ --test-threads=1 "$@"

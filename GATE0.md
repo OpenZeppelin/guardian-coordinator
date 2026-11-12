@@ -17,7 +17,7 @@ reviewer can run, and its result.
 |---|---|---|---|
 | 1 | Startup and operation with no Miden node configuration or dependency | met: the server runs the whole Stellar slice (login, registration, proposals) with no Miden crate in the dependency graph and no Miden configuration | `cargo tree --workspace \| grep -ci miden` (0, 2026-10-22); `scripts/test-e2e.sh` |
 | 2 | Stellar path: challenge, login, registration, create, approve, bundle (one signer kind) | met for Ed25519 signers against the pinned contracts on a local network: login, registration (rules read from chain), create, duplicate create, approve, bundle, list filtering, cancel, expiry; WebAuthn and delegated signers are out of Gate 0 | `scripts/test-e2e.sh` (2026-10-22: 9 tests pass) |
-| 3 | Postgres persistence across restart; two concurrent approvals keep both signatures | met: three concurrent approvals from different signers are all stored and two concurrent approvals from one signer store exactly one, in 5 rounds; a second app instance on the same database (a new pool, as after a restart) returns every signature. The restart is in-process, not a killed process | `scripts/test-e2e.sh`, `concurrent_approvals_keep_every_signature_and_survive_restart`; `scripts/check-schema.sh` |
+| 3 | Postgres persistence across restart; two concurrent approvals keep both signatures | met: three concurrent approvals from different signers are all stored and two concurrent approvals from one signer store exactly one, in 5 rounds; a second app instance on the same database (a new pool, as after a restart) returns every signature. Feature 007 adds a killed-process test: ten SIGKILLs of the server binary at random points under 20 concurrent writers, storage invariants checked after each, every acknowledged proposal read back | `scripts/test-e2e.sh`, `concurrent_approvals_keep_every_signature_and_survive_restart`, `a_killed_coordinator_loses_nothing_it_acknowledged`; `scripts/check-schema.sh` |
 | 4 | Minimal EVM adapter through the same orchestration and persistence; controlled fixtures for races, local chains for real RPC and signature checks | met for a throwaway adapter (`crates/evm`, about 1,040 lines, written new with Guardian's EVM code as reference): EIP-712 login naming the deployment, registration through the validator's `getSigners`, create, concurrent approvals (3 signers plus a duplicate, 3 rounds), restart, bundle, and execution detected through the EntryPoint nonce, all on Anvil with mock validator and EntryPoint contracts. The generic core handlers and tables serve both families unchanged; no family name appears in core outside a cookie unit test. It took two interface changes (section 5). Not production-ready: see the shortcuts in section 5 | `scripts/test-e2e.sh` (2026-10-22: 2 EVM tests pass next to 9 Stellar tests); `grep -rn '"stellar"\|"evm"' crates/core/src` |
 | 5 | Concurrent session join, including reversed responses, cannot overwrite the winning cookie with a new single-signer session | met at the server, per RFC 4.3: of two joins presenting the same token exactly one succeeds and rotates the token; the other gets `409 session_changed` with no `Set-Cookie`, so response order cannot matter; its challenge stays usable and a retry with the winning cookie joins. Not covered: browser and Node cookie ordering across tabs (client work) | `scripts/test-e2e.sh`, `concurrent_joins_never_replace_the_winning_cookie` (10 rounds) |
 | 6 | Both family routers and generated OpenAPI; client contract changes captured | met: OpenAPI 3.1 documents for both families are generated from the families' types by one generic builder (`crates/core/src/openapi.rs`) and committed in `docs/openapi/`; every operation has a typed 200 body and lists its error statuses; a test fails when the committed documents are stale or a schema reference dangles. Client contract changes are in `docs/contract-changes.md`. Error codes are listed per document, not per status | `cargo run -p coordinator-server --bin gen-openapi -- --check`; `cargo test -p coordinator-server --test openapi` (2026-10-22: 2 tests pass) |
@@ -227,17 +227,15 @@ problems; both are fixed (RFC 0003 section 10.8).
 - Operator surface: the dashboard UI and an operator client package. Operator
   login, account listing and pause were added in feature 006 (RFC 0003 section
   10.14).
-- Client: the Stellar TypeScript client is built (feature 003, `packages/stellar-client`), with cross-tab ordering tested in Chromium. The EVM client does not yet take the cross-tab lock and still logs in again by itself on `session_changed`.
+- Client: the Stellar TypeScript client is built (feature 003, `packages/stellar-client`), with cross-tab ordering tested in Chromium. The EVM client now takes the same cross-tab lock and throws `session_changed` for the app to recover.
 - Limits and lifecycle: pagination (Q3). Rate limits (LIM-17) and the
   background sweep (LIFE-6) were added in feature 005 (RFC 0003 section 10.13).
 - Network checks: none missing. The hourly identity recheck (NET-6), the
   `maxEntryTTL` startup check (NET-14) and `degraded` health were added in
   feature 004 (RFC 0003 section 10.12).
-- Platform: Postgres TLS, metrics, deployment, CI, and testnet runs.
+- Platform: infrastructure (Terraform, a deployed environment) and testnet runs in CI. Postgres TLS, metrics, request timeouts, graceful shutdown and the image were added in feature 007 (RFC 0003 section 10.15).
 - Error mapping: error codes per HTTP status in OpenAPI.
 - EVM adapter: the shortcuts listed in section 5.
-- Restart test: the restart is a new app instance in the same process, not a
-  killed one.
 
 ### Interface (Decision 1b)
 

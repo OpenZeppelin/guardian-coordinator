@@ -9,6 +9,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use coordinator_network_api::ProbeReport;
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_stellar::ids::ContractAddress;
+use coordinator_stellar::ledger;
 use coordinator_stellar::rpc::{RpcConfig, SorobanRpc};
 use serde_json::{Value, json};
 
@@ -17,12 +19,16 @@ const SERVE: u8 = 0;
 const WRONG: u8 = 1;
 const DOWN: u8 = 2;
 const HANG: u8 = 3;
+const REDIRECT: u8 = 4;
+const OVERSIZED: u8 = 5;
 
 #[derive(Default)]
 struct Stub {
     mode: AtomicU8,
     identity_calls: AtomicU32,
     reads: AtomicU32,
+    redirect_to: std::sync::Mutex<String>,
+    batch_sizes: std::sync::Mutex<Vec<usize>>,
 }
 
 async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Response {
@@ -32,6 +38,14 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
     }
     if mode == DOWN {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if mode == REDIRECT {
+        let target = stub.redirect_to.lock().unwrap().clone();
+        return (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(axum::http::header::LOCATION, target)],
+        )
+            .into_response();
     }
     let result = match body["method"].as_str() {
         Some("getNetwork") => {
@@ -43,12 +57,31 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
             };
             json!({"passphrase": passphrase})
         }
+        Some("getLedgerEntries") => {
+            let keys = body["params"]["keys"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let distinct: std::collections::BTreeSet<_> =
+                keys.iter().filter_map(Value::as_str).collect();
+            if distinct.len() != keys.len() {
+                return Json(json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "could not query captive core"}}))
+                    .into_response();
+            }
+            stub.batch_sizes.lock().unwrap().push(keys.len());
+            json!({"latestLedger": 42, "entries": []})
+        }
         _ => {
             stub.reads.fetch_add(1, Ordering::SeqCst);
             json!({"sequence": 42})
         }
     };
-    Json(json!({"jsonrpc": "2.0", "id": 1, "result": result})).into_response()
+    let padding = if mode == OVERSIZED {
+        "a".repeat(coordinator_stellar::rpc::MAX_RESPONSE_BYTES)
+    } else {
+        String::new()
+    };
+    Json(json!({"jsonrpc": "2.0", "id": 1, "result": result, "padding": padding})).into_response()
 }
 
 async fn stub() -> (Arc<Stub>, String) {
@@ -171,6 +204,23 @@ async fn one_hung_url_leaves_the_network_degraded_not_unavailable() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+#[tokio::test]
+async fn a_batch_that_repeats_a_key_asks_for_each_key_once() {
+    let (stub, url) = stub().await;
+    let rpc = rpc(&[&url]);
+    let account = ContractAddress([7; 32]).to_sc_address();
+    let first = ledger::entry_nonce(account.clone(), 1);
+    let second = ledger::entry_nonce(account, 2);
+    let entries = rpc
+        .ledger_entries(&[first.clone(), second.clone(), first.clone()])
+        .await
+        .unwrap();
+    assert_eq!(entries.latest_ledger, 42);
+    assert!(entries.get(&first).is_none());
+    assert!(entries.get(&second).is_none());
+    assert_eq!(*stub.batch_sizes.lock().unwrap(), vec![2]);
+}
+
 #[derive(Clone, Default)]
 struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -221,4 +271,27 @@ async fn logs_never_name_an_rpc_url() {
         !text.contains(&second_url),
         "a log line names an RPC URL: {text}"
     );
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    *first.redirect_to.lock().unwrap() = second_url;
+    first.mode.store(REDIRECT, Ordering::SeqCst);
+    let rpc = rpc(&[&first_url]);
+    assert!(rpc.latest_ledger().await.is_err());
+    assert_eq!(second.identity_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(second.reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_response_over_the_size_limit_is_refused_and_the_next_url_serves() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    first.mode.store(OVERSIZED, Ordering::SeqCst);
+    let rpc = rpc(&[&first_url, &second_url]);
+    assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    assert_eq!(first.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(second.reads.load(Ordering::SeqCst), 1);
 }

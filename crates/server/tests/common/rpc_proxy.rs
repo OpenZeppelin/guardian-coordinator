@@ -13,6 +13,7 @@ pub enum Mode {
     Forward,
     WrongNetwork,
     Down,
+    Held,
 }
 
 struct Inner {
@@ -21,6 +22,8 @@ struct Inner {
     reads: AtomicU32,
     methods: std::sync::Mutex<Vec<String>>,
     client: reqwest::Client,
+    held: AtomicU32,
+    release: tokio::sync::Semaphore,
 }
 
 #[derive(Clone)]
@@ -49,6 +52,10 @@ async fn handle(State(inner): State<Arc<Inner>>, Json(body): Json<Value>) -> Res
                 .into_response();
         }
         1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        3 if !identity => {
+            inner.held.fetch_add(1, Ordering::SeqCst);
+            let _ = inner.release.acquire().await;
+        }
         _ => {}
     }
     match inner.client.post(&inner.target).json(&body).send().await {
@@ -69,6 +76,8 @@ impl RpcProxy {
             reads: AtomicU32::new(0),
             methods: std::sync::Mutex::new(Vec::new()),
             client: reqwest::Client::new(),
+            held: AtomicU32::new(0),
+            release: tokio::sync::Semaphore::new(0),
         });
         let app = axum::Router::new()
             .route("/", post(handle))
@@ -84,8 +93,19 @@ impl RpcProxy {
             Mode::Forward => 0,
             Mode::WrongNetwork => 1,
             Mode::Down => 2,
+            Mode::Held => 3,
         };
         self.inner.mode.store(value, Ordering::SeqCst);
+    }
+
+    pub fn held(&self) -> u32 {
+        self.inner.held.load(Ordering::SeqCst)
+    }
+
+    pub fn release(&self) {
+        self.inner
+            .release
+            .add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
     }
 
     pub fn reads(&self) -> u32 {

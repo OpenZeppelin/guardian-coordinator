@@ -87,13 +87,19 @@ impl RateLimits {
         }
     }
 
-    fn apply(&self, limiter: &WindowLimiter, key: &str) -> Result<(), CommonError> {
+    fn apply(
+        &self,
+        limiter: &WindowLimiter,
+        name: &'static str,
+        key: &str,
+    ) -> Result<(), CommonError> {
         if !self.enabled {
             return Ok(());
         }
-        limiter
-            .check(key)
-            .map_err(|retry_after_secs| CommonError::RateLimitExceeded { retry_after_secs })
+        limiter.check(key).map_err(|retry_after_secs| {
+            coordinator_network_api::telemetry::rate_limited(name);
+            CommonError::RateLimitExceeded { retry_after_secs }
+        })
     }
 
     pub fn warn_if_disabled(&self) {
@@ -115,8 +121,8 @@ impl RateLimits {
         if client.0 == SHARED_KEY {
             self.note_shared_key();
         }
-        self.apply(&self.burst, &format!("{}|{route}", client.0))?;
-        self.apply(&self.sustained, &client.0)
+        self.apply(&self.burst, "burst", &format!("{}|{route}", client.0))?;
+        self.apply(&self.sustained, "sustained", &client.0)
     }
 
     pub fn check_verify(
@@ -128,6 +134,7 @@ impl RateLimits {
     ) -> Result<(), CommonError> {
         self.apply(
             &self.verify,
+            "verify",
             &format!("{}|{family}|{network}|{signer_id}", client.0),
         )
     }
@@ -138,15 +145,20 @@ impl RateLimits {
         session_id: i64,
         account_id: &str,
     ) -> Result<(), CommonError> {
-        self.apply(&self.register_session, &session_id.to_string())?;
+        self.apply(&self.register_session, "register", &session_id.to_string())?;
         self.apply(
             &self.register_account,
+            "register",
             &format!("{}|{account_id}", client.0),
         )
     }
 
     pub fn check_proposal_write(&self, session_id: i64) -> Result<(), CommonError> {
-        self.apply(&self.proposal_writes, &session_id.to_string())
+        self.apply(
+            &self.proposal_writes,
+            "proposal_writes",
+            &session_id.to_string(),
+        )
     }
 }
 

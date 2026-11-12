@@ -772,8 +772,10 @@ latest-block consumption reads are changed as part of the port.
 
 ## 8. Observability
 
-- Metrics carry only `family`, `network`, `operation`, `outcome` labels, never
-  account, signer or proposal ids.
+- Metrics carry only bounded labels: `family`, `network`, `operation` (route
+  template), `outcome`, and where needed `method` (RPC method), `status`,
+  `limit`, `kind`, `reason` and `action`; never account, signer, proposal or
+  session ids, addresses or URLs (amended by feature 007, section 10.15).
 - RPC latency and error counters per network and RPC method; fallback counts;
   identity-check failures.
 - Lifecycle deletions by reason (expired, consumed, cancelled), sweep runs and
@@ -1281,7 +1283,8 @@ Decisions:
 
 - On `session_changed` the client throws and does not retry (CLIENT-10). The app
   recovers with logout and login, the explicit reset of section 4.3. The EVM
-  client still recovers by itself; aligning it is a follow-up.
+  client was aligned after feature 006: it throws too, and takes the same
+  per-network lock (`guardian-coordinator:evm:<chain>`).
 - The auth digest, the `AuthPayload` and delegated entries stay with the app
   (APP-7, APP-14, APP-19). The client ships only the signer interface, no
   wallet or passkey implementations.
@@ -1384,6 +1387,43 @@ Evidence:
   pause and unpause of a Stellar account, cursor pages). EVM pause is not run end
   to end because the fixture has one EVM account shared by parallel tests; the
   gate is family-neutral.
+
+### 10.15 Platform readiness (feature 007)
+
+- Postgres TLS follows libpq `sslmode` as Guardian does (`disable`, `require`,
+  `verify-ca`, `verify-full` with `sslrootcert`); every other form that could
+  silently downgrade is refused at startup. Migrations, the pool and the sweep's
+  dedicated connection share one connector (ported from Guardian, see
+  `PROVENANCE.md`).
+- Every request is bounded (`GUARDIAN_REQUEST_TIMEOUT_SECS`, default 30) and
+  answers `504 request_timeout`, retryable with an unknown outcome; statements
+  time out two seconds earlier. A timed-out handler keeps running to its end, so
+  no transaction is cut off with its connection. A handler that panics answers
+  `500 internal_error` with the common body, and a path parameter that cannot
+  be decoded answers `400 invalid_input`. The timeout answer of a public route
+  carries the CORS headers. SIGTERM flips `/ready` to 503
+  for a readiness delay, then closes the listener, drains in-flight requests for
+  `GUARDIAN_SHUTDOWN_GRACE_SECS` and exits.
+- Prometheus metrics on a separate listener, behind a bearer token unless bound to
+  loopback,
+  with the labels of section 8: HTTP requests, latency and in-flight by
+  operation; RPC calls, latency, fallbacks and identity mismatches; network
+  health, usable URLs and observation age; rate-limit refusals; sweep runs and
+  deletions; proposal deletions by reason; refused lifecycle reads; pool
+  connections; operator actions.
+- A pinned two-stage image (non-root, `libpq5`, CA certificates) and a workflow
+  that smoke-tests it on pull requests and pushes it to a private GHCR package.
+- Evidence: TLS tests against a TLS Postgres for every mode on both connection
+  paths; a metrics e2e test that checks every name and that no label carries an
+  identifier; an image smoke test including the SIGTERM drain; a restart test
+  that kills the server binary ten times at random points under 20 concurrent
+  writers, checks the storage invariants after each kill, reads back every
+  acknowledged proposal, and checks that a request held at the RPC during
+  SIGTERM completes while `/ready` reports 503.
+- The publish job rebuilds the image from the same commit with the build cache
+  rather than pushing the smoke-tested image, so the pushed image is not
+  byte-identical to the tested one. Accepted for Gate 0; a release process would
+  promote the tested digest.
 
 ## 11. Future convergence with Guardian (non-goal)
 

@@ -49,6 +49,8 @@ pub struct StartOptions<'a> {
     pub max_proposal_lifetime_ledgers: Option<u32>,
     pub rate_limits: coordinator_core::limits::RateLimitConfig,
     pub operator: Option<coordinator_server::OperatorSettings>,
+    pub metrics: Option<coordinator_core::metrics::MetricsConfig>,
+    pub sweep: Option<coordinator_core::sweep::SweepConfig>,
 }
 
 impl Default for StartOptions<'_> {
@@ -66,6 +68,8 @@ impl Default for StartOptions<'_> {
             max_proposal_lifetime_ledgers: None,
             rate_limits: coordinator_core::limits::RateLimitConfig::disabled(),
             operator: None,
+            metrics: None,
+            sweep: None,
         }
     }
 }
@@ -122,14 +126,16 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
         http: HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),
+            request_timeout: coordinator_core::http::DEFAULT_REQUEST_TIMEOUT,
         },
         stellar,
         evm,
         health: options.health,
         limits: ProposalLimits::default(),
         rate_limits: options.rate_limits,
-        sweep: None,
+        sweep: options.sweep,
         operator: options.operator,
+        metrics: options.metrics,
     })
     .await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

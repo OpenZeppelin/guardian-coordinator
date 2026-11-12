@@ -7,7 +7,22 @@ import type { EvmSigner } from './types.js';
 const WALLET = '0x7564105e977516c53be337314c7e53838967bdac';
 const NONCE = '07'.repeat(32);
 
-function challengeBody(overrides: { deployment?: string; chainId?: number; wallet?: string } = {}) {
+const SESSION_TYPES = {
+  EIP712Domain: [
+    { name: 'name', type: 'string' },
+    { name: 'version', type: 'string' },
+    { name: 'chainId', type: 'uint256' },
+  ],
+  GuardianEvmSession: [
+    { name: 'wallet', type: 'address' },
+    { name: 'deployment', type: 'string' },
+    { name: 'nonce', type: 'bytes32' },
+    { name: 'issuedAt', type: 'uint64' },
+    { name: 'expiresAt', type: 'uint64' },
+  ],
+};
+
+function challengeBody(overrides: { deployment?: string; chainId?: number; wallet?: string; types?: unknown } = {}) {
   const deployment = overrides.deployment ?? 'coordinator.local';
   return {
     deployment_id: 'coordinator.local',
@@ -19,7 +34,7 @@ function challengeBody(overrides: { deployment?: string; chainId?: number; walle
     typed_data: {
       domain: { name: 'Guardian Coordinator EVM Session', version: '1', chainId: overrides.chainId ?? 31337 },
       primaryType: 'GuardianEvmSession',
-      types: {},
+      types: 'types' in overrides ? overrides.types : SESSION_TYPES,
       message: { wallet: overrides.wallet ?? WALLET, deployment, nonce: `0x${NONCE}`, issuedAt: 100, expiresAt: 400 },
     },
   };
@@ -56,8 +71,51 @@ describe('login', () => {
   });
 });
 
+describe('typed data types', () => {
+  const renamed = { ...SESSION_TYPES, GuardianEvmSession: SESSION_TYPES.GuardianEvmSession.map((f) => (f.name === 'deployment' ? { ...f, name: 'spender' } : f)) };
+  const retyped = { ...SESSION_TYPES, GuardianEvmSession: SESSION_TYPES.GuardianEvmSession.map((f) => (f.name === 'nonce' ? { ...f, type: 'uint256' } : f)) };
+  const extraField = { ...SESSION_TYPES, GuardianEvmSession: [...SESSION_TYPES.GuardianEvmSession, { name: 'amount', type: 'uint256' }] };
+  const extraType = { ...SESSION_TYPES, Permit: [{ name: 'spender', type: 'address' }] };
+  const otherDomain = { ...SESSION_TYPES, EIP712Domain: [...SESSION_TYPES.EIP712Domain, { name: 'verifyingContract', type: 'address' }] };
+  const reordered = { ...SESSION_TYPES, GuardianEvmSession: [...SESSION_TYPES.GuardianEvmSession].reverse() };
+
+  it.each([
+    ['no types', {}],
+    ['a renamed field', renamed],
+    ['a retyped field', retyped],
+    ['an extra field', extraField],
+    ['an extra type', extraType],
+    ['another domain definition', otherDomain],
+    ['reordered fields', reordered],
+    ['types that are not field lists', { ...SESSION_TYPES, GuardianEvmSession: 'address wallet' }],
+  ])('refuses a challenge with %s without calling the signer', async (_, types) => {
+    const fetch = vi.fn(async () => respond(200, challengeBody({ types })));
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    const wallet = signer();
+    await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(wallet.calls).toBe(0);
+  });
+
+  it('hands the signer exactly the session types', async () => {
+    const seen: unknown[] = [];
+    const wallet: EvmSigner = {
+      address: WALLET,
+      async signTypedData(typedData) {
+        seen.push(typedData.types);
+        return `0x${'11'.repeat(65)}`;
+      },
+    };
+    const verified = { network: '31337', signer_id: WALLET, signer_kind: 'ecdsa', signers: [{ signer_id: WALLET, signer_kind: 'ecdsa' }], expires_at: 500 };
+    const replies = [respond(200, challengeBody()), respond(200, verified)];
+    const fetch = vi.fn(async () => replies.shift()!);
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    await client.login(wallet, 31337);
+    expect(seen).toEqual([SESSION_TYPES]);
+  });
+});
+
 describe('session recovery', () => {
-  it('logs out and logs in once when the stored cookie is stale', async () => {
+  it('throws session_changed without retrying, and logout then login recovers', async () => {
     const verified = {
       network: '31337',
       signer_id: WALLET,
@@ -79,19 +137,47 @@ describe('session recovery', () => {
     });
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
     const wallet = signer();
+    await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'session_changed' });
+    expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify']);
+    expect(wallet.calls).toBe(1);
+    await client.logout(31337);
     const session = await client.login(wallet, 31337);
     expect(session.signerId).toBe(WALLET);
     expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify', '/evm/auth/logout', '/evm/auth/challenge', '/evm/auth/verify']);
-    expect(wallet.calls).toBe(2);
   });
 
-  it('gives up after one recovery attempt', async () => {
-    const changed = () => respond(409, { code: 'session_changed', message: 'The session changed.', meta: { retryable: true } });
-    const replies = [respond(200, challengeBody()), changed(), respond(200, { success: true }), respond(200, challengeBody()), changed()];
-    const fetch = vi.fn(async () => replies.shift()!);
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
-    await expect(client.login(signer(), 31337)).rejects.toMatchObject({ code: 'session_changed' });
-    expect(fetch).toHaveBeenCalledTimes(5);
+  it('runs verify and logout under a per-network Web Lock', async () => {
+    const names: string[] = [];
+    const realNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        locks: {
+          request: async (name: string, _o: unknown, fn: () => Promise<unknown>) => {
+            names.push(name);
+            return fn();
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const verified = {
+        network: '31337',
+        signer_id: WALLET,
+        signer_kind: 'ecdsa',
+        signers: [{ signer_id: WALLET, signer_kind: 'ecdsa' }],
+        expires_at: 500,
+      };
+      const replies = [respond(200, challengeBody()), respond(200, verified), respond(200, { success: true })];
+      const fetch = vi.fn(async () => replies.shift()!);
+      const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+      await client.login(signer(), 31337);
+      await client.logout(31337);
+      expect(names).toEqual(['guardian-coordinator:evm:31337', 'guardian-coordinator:evm:31337']);
+    } finally {
+      if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
+    }
   });
 });
 

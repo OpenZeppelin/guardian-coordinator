@@ -16,6 +16,12 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+tokio-postgres = "0.7.10"
+tokio-postgres-rustls = "0.12.0"
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 axum = "0.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -32,6 +38,7 @@ k256 = { version = "0.13.4", features = ["ecdsa"] }
 http = "1"
 futures-util = { version = "0.3", features = ["async-await-macro"] }
 p256 = "0.13.2"
+percent-encoding = "2.3"
 reqwest = { version = "0.12.28", features = ["json"] }
 secrecy = "0.10.3"
 sha2 = "0.10.9"
