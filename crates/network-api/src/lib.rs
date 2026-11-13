@@ -3,7 +3,7 @@ pub mod endpoints;
 pub mod error;
 pub mod network;
 pub mod proposals;
-pub mod secret;
+pub use guardian_secret as secret;
 pub mod telemetry;
 
 pub use endpoints::{EndpointIdentity, ProbeReport, Transition, Usable, Verdict};

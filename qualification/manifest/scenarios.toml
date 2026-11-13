@@ -1,0 +1,226 @@
+# Scenarios of the coordinator's qualification. Read by the TypeScript driver in
+# qualification/driver; the rules that turn results into a verdict come from
+# @openzeppelin/guardian-qualification (guardian-commons).
+#
+# Every scenario runs through the TypeScript clients against the shipped image.
+# Action names are the keys of `actions` in qualification/driver/src/driver.spec.ts.
+
+# --- deterministic: Stellar ---------------------------------------------------
+
+[[scenario]]
+id = "det-status-identity"
+title = "The image reports its own commit, deployment and configured families, and sees its database"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+actions = ["status-identity"]
+step_budget = "30s"
+required = true
+
+[[scenario]]
+id = "det-error-envelope"
+title = "Errors come back in the documented envelope with stable codes"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+actions = ["error-envelope"]
+step_budget = "30s"
+required = true
+
+[[scenario]]
+id = "det-stellar-login-signer-kinds"
+title = "One session holds an Ed25519 signer, a passkey and a delegated wallet"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+actions = ["stellar-login-signer-kinds"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-stellar-passkey-bare-sha-refused"
+title = "A passkey proof over the bare SHA-256 of the session message is refused"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+actions = ["stellar-passkey-bare-sha-refused"]
+step_budget = "30s"
+required = true
+
+[[scenario]]
+id = "det-stellar-proposal-flow"
+title = "Register, propose with Ed25519, approve with a passkey and a wallet, read the bundle, cancel"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+actions = ["stellar-proposal-flow"]
+step_budget = "2m"
+required = true
+
+[[scenario]]
+id = "det-stellar-proposal-after-restart"
+title = "An approved Stellar proposal and its bundle survive a server restart"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+phase = "post-restart"
+restart_of = "det-stellar-proposal-flow"
+actions = ["stellar-proposal-survives-restart"]
+step_budget = "60s"
+required = true
+
+# --- deterministic: EVM -------------------------------------------------------
+
+[[scenario]]
+id = "det-evm-proposal-flow"
+title = "Typed-data login, register, propose, approve to threshold concurrently, bundle, cancel rules, logout"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["evm-proposal-flow"]
+step_budget = "2m"
+required = true
+
+[[scenario]]
+id = "det-evm-wrong-deployment-refused"
+title = "A client expecting another deployment refuses the challenge"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["evm-wrong-deployment-refused"]
+step_budget = "30s"
+required = true
+
+[[scenario]]
+id = "det-evm-proposal-after-restart"
+title = "An approved EVM proposal and its bundle survive a server restart"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+phase = "post-restart"
+restart_of = "det-evm-proposal-flow"
+actions = ["evm-proposal-survives-restart"]
+step_budget = "60s"
+required = true
+
+# --- deterministic: business rules ------------------------------------------
+# Each names the rules it holds the image to; docs/QUALIFICATION.md lists the
+# negative control that proves the scenario fails when a rule is broken.
+
+[[scenario]]
+id = "det-stellar-approval-rules"
+title = "Only rule members approve, each once, with a proof over the proposal digest, as a signer of their own session"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+actions = ["stellar-approval-rules"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-stellar-creation-rules"
+title = "A proposal needs a valid proposer proof, a registered account and an expiration within the maximum lifetime"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-local"]
+actions = ["stellar-creation-rules"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-evm-approval-rules"
+title = "Only snapshot members approve, each once, with their own signature over the user operation hash; non-members cannot read"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["evm-approval-rules"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-evm-creation-rules"
+title = "A proposal needs a member proposer, a valid signature, a registered account, a bounded TTL and payload"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["evm-creation-rules"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-evm-expiry-rules"
+title = "An expired proposal is unreadable, unlisted, and its id can be proposed again without old approvals"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["evm-expiry-rules"]
+step_budget = "30s"
+required = true
+
+# --- live ---------------------------------------------------------------------
+
+[[scenario]]
+id = "live-status-identity"
+title = "The image reports its own commit and deployment against a public network"
+profile = "live"
+sdk = "typescript"
+runtime = "server-side"
+actions = ["status-identity"]
+step_budget = "30s"
+required = true
+
+[[scenario]]
+id = "live-stellar-login-signer-kinds"
+title = "One testnet session holds an Ed25519 signer, a passkey and a delegated wallet"
+profile = "live"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-testnet"]
+actions = ["stellar-login-signer-kinds"]
+step_budget = "2m"
+required = true
+
+[[scenario]]
+id = "live-stellar-passkey-bare-sha-refused"
+title = "A passkey proof over the bare SHA-256 is refused on testnet"
+profile = "live"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-testnet"]
+actions = ["stellar-passkey-bare-sha-refused"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "live-stellar-proposal-flow"
+title = "The Stellar proposal flow on testnet"
+profile = "live"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["stellar-testnet"]
+actions = ["stellar-proposal-flow"]
+step_budget = "5m"
+required = true
+
+[[scenario]]
+id = "live-evm-execute-on-chain"
+title = "A 2-of-3 account on the deployed Sepolia contracts executes a user operation from the coordinator's bundle"
+profile = "live"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-sepolia-fork"]
+actions = ["evm-execute-on-chain"]
+step_budget = "5m"
+required = true

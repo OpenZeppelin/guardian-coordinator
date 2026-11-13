@@ -147,6 +147,7 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
         sweep: options.sweep,
         operator: options.operator,
         metrics: options.metrics,
+        storage_encryption: None,
     })
     .await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

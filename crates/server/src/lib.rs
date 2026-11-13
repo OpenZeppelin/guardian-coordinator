@@ -17,6 +17,7 @@ use coordinator_core::operator::handlers::{
 use coordinator_core::operator::store::OperatorStore;
 use coordinator_core::proposals::store::{ProposalLimits, ProposalStore};
 use coordinator_core::secret::CredentialUrl;
+use coordinator_core::storage::encryption::{self, KeyProvider};
 use coordinator_core::storage::{build_pool_with, run_migrations};
 use coordinator_core::sweep::{SweepConfig, spawn_auth_sweeper, spawn_proposal_sweeper};
 use coordinator_core::{BuildInfo, HttpConfig, StatusState, base_router, http};
@@ -38,6 +39,8 @@ pub struct AppConfig {
     pub sweep: Option<SweepConfig>,
     pub operator: Option<OperatorSettings>,
     pub metrics: Option<MetricsConfig>,
+    /// Keys for encrypting sensitive columns at rest; `None` stores plaintext.
+    pub storage_encryption: Option<KeyProvider>,
 }
 
 static RECORDER: std::sync::OnceLock<
@@ -164,6 +167,7 @@ impl AppConfig {
             rate_limits: rate_limits_from_env()?,
             operator: operator_settings_from_env()?,
             metrics: MetricsConfig::from_env()?,
+            storage_encryption: encryption::key_provider_from_env(|name| std::env::var(name).ok())?,
             sweep: Some(match std::env::var("GUARDIAN_SWEEP_INTERVAL_SECS") {
                 Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(raw.parse().map_err(
                     |_| {
@@ -203,7 +207,11 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     let refresher_pool = pool.clone();
     let store = AuthStore::new(pool.clone());
     let operator_store = OperatorStore::new(pool.clone());
-    let proposals = ProposalStore::new(pool, config.limits);
+    let columns = encryption::prepare(&pool, config.storage_encryption).await?;
+    if columns.is_enabled() {
+        tracing::info!("sensitive columns are encrypted at rest");
+    }
+    let proposals = ProposalStore::new(pool, config.limits).with_encryption(columns);
     let secure_cookies = config.session.secure_cookies;
     let deployment_id = config.session.deployment_id.clone();
     let session = Arc::new(config.session);

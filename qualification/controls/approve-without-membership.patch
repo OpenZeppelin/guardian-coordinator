@@ -1,0 +1,10 @@
+--- a/crates/core/src/proposals/handlers.rs
++++ b/crates/core/src/proposals/handlers.rs
+@@ -413,7 +413,6 @@
+     require_registered(&state, &account).await?;
+     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
+     let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
+-    require_actor_member::<N>(&proposal, &actor)?;
+     if proposal
+         .signatures
+         .iter()

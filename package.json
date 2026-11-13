@@ -5,7 +5,8 @@
   "workspaces": [
     "packages/client-core",
     "packages/evm-client",
-    "packages/stellar-client"
+    "packages/stellar-client",
+    "qualification/driver"
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",

@@ -1,0 +1,69 @@
+# Negative controls: a suite that has never failed is not known to detect
+# anything. Each control is a patch that breaks one business rule. The runner
+# applies it to a throwaway copy of the tree, builds that image, runs the named
+# scenario, and requires it to fail as the product's fault with the named
+# reason. Nothing here ships: the patches are applied only to the copy.
+#
+#   qualification/controls/run.sh              # every control
+#   qualification/controls/run.sh cancel-by-any-member
+#
+# A patch that no longer applies is reported as stale; regenerate it against
+# the current code rather than deleting the control.
+
+[[control]]
+name = "approve-without-membership"
+rule = "Only a member of the proposal's signer snapshot may approve"
+scenario = "det-evm-approval-rules"
+network = "evm-anvil"
+reason = "approval by a non-member was accepted"
+
+[[control]]
+name = "evm-signature-not-bound-to-signer"
+rule = "An EVM approval must be signed by the approving signer's key over the user operation hash"
+scenario = "det-evm-approval-rules"
+network = "evm-anvil"
+reason = "signature over another hash was accepted"
+
+[[control]]
+name = "read-without-membership"
+rule = "Only members of the proposal's signer snapshot may read it"
+scenario = "det-evm-approval-rules"
+network = "evm-anvil"
+reason = "read by a non-member"
+
+[[control]]
+name = "cancel-by-any-member"
+# The rule is checked twice, in the handler and again inside the store's
+# transaction; the patch removes both, since removing one is not a defect.
+rule = "Only the proposer may cancel a proposal"
+scenario = "det-evm-proposal-flow"
+network = "evm-anvil"
+reason = "cancel by a signer who did not propose"
+
+[[control]]
+name = "evm-ttl-unbounded"
+rule = "An EVM proposal's lifetime is at most 608400 seconds"
+scenario = "det-evm-creation-rules"
+network = "evm-anvil"
+reason = "ttl 608401"
+
+[[control]]
+name = "evm-expired-stays-active"
+rule = "An expired EVM proposal is no longer readable or listed"
+scenario = "det-evm-expiry-rules"
+network = "evm-anvil"
+reason = "reading an expired proposal"
+
+[[control]]
+name = "stellar-expiration-unbounded"
+rule = "A Stellar proposal must expire within the network's maximum lifetime"
+scenario = "det-stellar-creation-rules"
+network = "stellar-local"
+reason = "beyond the maximum lifetime"
+
+[[control]]
+name = "acting-signer-not-checked"
+rule = "A caller may act only as a signer of its own session"
+scenario = "det-stellar-approval-rules"
+network = "stellar-local"
+reason = "signer who is not in the caller session"

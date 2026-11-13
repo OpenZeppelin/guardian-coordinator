@@ -5,6 +5,12 @@ Guardian's license, AGPL-3.0 (`LICENSE`, copied from Guardian at `c8621dc5`).
 Each row records where a file came from and how it changed, so that security
 fixes in Guardian can be checked against the copy.
 
+The secret wrappers, the Postgres TLS policy and the storage encryption
+primitives live in
+[guardian-commons](https://github.com/OpenZeppelin/guardian-commons)
+(`guardian-secret`, `guardian-pg-tls`, `guardian-storage-encryption`); their
+provenance is recorded there.
+
 | File here | Guardian source | Guardian commit | Change |
 |---|---|---|---|
 | `LICENSE` | `LICENSE` | `c8621dc5` | none |
@@ -15,12 +21,9 @@ fixes in Guardian can be checked against the copy.
 | `speckit/README.md` | `speckit/README.md` | `c8621dc5` | adapted |
 | `crates/core/src/middleware/body_limit.rs` | `crates/server/src/middleware/body_limit.rs` | `c8621dc5` | none |
 | `crates/core/src/middleware/client_ip.rs` | `crates/server/src/middleware/client_ip.rs` | `c8621dc5` | tonic `TcpConnectInfo` fallback removed (HTTP only); `extract_client_ip` made `pub`; an unreadable `X-Forwarded-For` now falls back to the connection address, not to `X-Real-IP`; tests added |
-| `crates/core/src/storage/tls.rs` | `crates/server/src/storage/postgres.rs` (`TlsPlan`, `parse_tls_plan`, `rebuild_url`, `normalized_sync_url`, `sanitized_async_url`, `load_root_store`, `ChainOnlyVerifier`, `build_tls_client_config`, `establish_tls_connection`) | `ef350b2d` | renamed to `libpq_url`, `async_url`, `client_config`, `Connector`; also refuses `sslcert`, `sslkey`, `sslcrl`, `sslnegotiation`, `hostaddr` and hostless URLs; `require` without a CA still accepts any certificate but checks handshake signatures; pool checkout metrics left out |
+| `crates/core/src/storage/tls.rs` (`Connector` only) | `crates/server/src/storage/postgres.rs` (`establish_tls_connection`) | `ef350b2d` | renamed to `Connector`; the TLS policy it calls lives in `guardian-pg-tls` |
 | `crates/core/src/limits/window.rs` | `crates/server/src/middleware/rate_limit.rs` (fixed-window logic: `RateLimitEntry`, `burst_allows`, `sustained_allows`, cleanup) | `c8621dc5` | rewritten as one generic fixed-window limiter per key, with the remaining window as `retry_after`; no gRPC, metrics, `Stage` or Miden keys |
 | `crates/core/src/middleware/cors.rs` | `crates/server/src/middleware/cors.rs` | `c8621dc5` | allowed methods reduced to GET, POST, OPTIONS; Miden request-signing headers (`x-pubkey`, `x-signature`, `x-timestamp`, `x-auth-format`) removed, only `content-type` allowed; test adjusted |
-| `crates/network-api/src/secret/{ct,digest,wrappers}.rs` (moved from core on 2026-10-22) | `crates/server/src/secret/{ct,digest,wrappers}.rs` | `c8621dc5` | `pub(crate)` made `pub`; `is_empty` added to `SecretBytes` and `SecretString` (clippy `len_without_is_empty` on public types) |
-| `crates/network-api/src/secret/mod.rs` | `crates/server/src/secret/mod.rs` | `c8621dc5` | re-exports made `pub`; doc wording |
-| `crates/network-api/src/secret/tests.rs` | `crates/server/src/secret/tests.rs` | `c8621dc5` | DTO assertions moved to `crates/core/src/lib.rs` (they name core types) |
 | `crates/core/src/error.rs`, `crates/network-api/src/error.rs` | `crates/server/src/error.rs` (envelope and `IntoResponse` only) | `c8621dc5` | rewritten: `WireError` trait and `CommonError` (the shared codes) in `network-api`, so network crates need not depend on core; `ApiError` and `IntoResponse` in core; open `meta` map; code registry with exhaustiveness test; Miden codes and gRPC conversion dropped |
 | `crates/core/src/storage/mod.rs` (`run_migrations`) | `crates/server/src/storage/postgres.rs` (`run_migrations`, `MIGRATION_ADVISORY_LOCK_KEY`) | `c8621dc5` | own advisory lock key; takes a `CredentialUrl` and logs only scheme and host; pool builder without TLS (Guardian's TLS verification is not copied yet) |
 
@@ -35,3 +38,4 @@ fixes in Guardian can be checked against the copy.
 | `crates/stellar/tests/contracts/*.wasm` (account, verifiers, policies, factory) | `openzeppelin-accounts-ui` `apps/accounts-ui/contracts/stellar-artifacts/` | `f5411598` | none; every SHA-256 matches the spec's Table 7-1 |
 | `crates/stellar/tests/contracts/nested-transfer.wasm` (the test contract of the spec's AS-10) | `openzeppelin-accounts-ui` `apps/accounts-ui/e2e/stellar/contracts/nested-transfer.wasm` (private repository) | `9f0d4561` (2026-10-20) | none; SHA-256 `d0410591fba2d7add29062fc36e18e4095163ca4b8202269619a7ec4d83e3241`, as the spec's §0.2 states |
 | `crates/stellar/tests/vectors/guardian-stellar-test-vectors.json` | `openzeppelin-accounts-ui` `docs/specs/guardian-stellar-test-vectors.json` (private repository) | `afdb83b0` (2026-10-20) | none; replaced whole when the Accounts UI team regenerates it (their spec §0.2) |
+| `crates/core/src/storage/encryption.rs` (key env reading, Postgres marker store) | `crates/server/src/builder/storage.rs` (`StorageKeySource`), `crates/server/src/storage/postgres.rs` (`MarkerStore` impl) | `33226e66` | rewritten for the coordinator's tables; same env names; no AWS Secrets Manager source; column-level sealing with coordinator AAD instead of Guardian's storage decorator |

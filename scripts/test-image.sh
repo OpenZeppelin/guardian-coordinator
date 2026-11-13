@@ -13,7 +13,8 @@ migration_lock=5135035202233716308
 
 if [[ "${SKIP_BUILD:-}" != "1" ]]; then
   commit="$(git -C "${root}" rev-parse --short HEAD)"
-  docker build --build-arg "GUARDIAN_GIT_COMMIT=${commit}" -t "${image}" "${root}"
+  docker build --build-context "commons=${GUARDIAN_COMMONS_DIR:-${root}/../guardian-commons}" \
+    --build-arg "GUARDIAN_GIT_COMMIT=${commit}" -t "${image}" "${root}"
 fi
 
 cat > "${config}/stellar.json" <<'JSON'

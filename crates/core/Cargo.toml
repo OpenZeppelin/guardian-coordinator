@@ -7,11 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+guardian-pg-tls.workspace = true
+guardian-storage-encryption.workspace = true
+async-trait.workspace = true
 subtle.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 rustls.workspace = true
-rustls-pemfile.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
 ed25519-dalek.workspace = true
@@ -27,7 +29,6 @@ futures-util.workspace = true
 getrandom.workspace = true
 url.workspace = true
 hex.workspace = true
-percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

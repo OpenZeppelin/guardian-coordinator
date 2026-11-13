@@ -118,6 +118,13 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    storage_metadata (key) {
+        key -> Text,
+        value -> Jsonb,
+    }
+}
+
 diesel::joinable!(proposals -> accounts (account_id));
 diesel::joinable!(proposal_signatures -> proposals (instance_id));
 diesel::joinable!(session_signers -> sessions (session_id));
@@ -132,4 +139,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     operator_challenges,
     operator_sessions,
     operator_actions,
+    storage_metadata,
 );

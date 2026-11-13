@@ -32,6 +32,13 @@ scripts/test-testnet-stellar.sh   # passkey and delegated scenarios on Stellar t
 scripts/test-evm-real.sh          # EVM flow against the deployed OpenZeppelin account contracts on a local fork of Sepolia; needs a Sepolia RPC (EVM_SEPOLIA_RPC_URL, a public one by default)
 ```
 
+Qualification checks the shipped image instead of the code in a test process:
+`qualification/stack/run.sh --profile deterministic` (or `--profile live
+--network evm-sepolia-fork|stellar-testnet`) builds the image, runs it against
+Postgres and the networks, drives the scenarios through the TypeScript clients,
+restarts it, and writes a report with a qualification claim. It needs
+guardian-commons cloned next to this repository; see `docs/QUALIFICATION.md`.
+
 `crates/server/tests/acceptance_map.rs` maps every step of the Stellar spec's
 acceptance scenarios (AS-1 to AS-24) to the test that covers it; `cargo test`
 fails when a step has no test.
@@ -110,6 +117,21 @@ in-flight requests get `GUARDIAN_SHUTDOWN_GRACE_SECS` (default 20, 1 to 300) to
 finish; after that the process exits with status 1. The platform's stop timeout
 must exceed the sum of both. A SIGTERM or SIGINT during startup (for example
 while waiting for the migration lock) ends the process at once with status 0.
+
+Storage encryption is off unless a key is configured. With one,
+`accounts.settings` and the proposal `facts`, `snapshot` and `payload` are
+stored as AES-256-GCM envelopes bound to their row and column; identity,
+routing, expiry and signature columns stay plaintext. Set either
+`GUARDIAN_STORAGE_ENCRYPTION_KEY` (base64 of 32 bytes, key id from
+`GUARDIAN_STORAGE_ENCRYPTION_KEY_ID`, default `k1`) or
+`GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` (an owner-only `0600` JSON file
+`{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation:
+new writes use `active`, older envelopes keep opening by their key id), not both.
+The first encrypted start writes a marker to `storage_metadata`. Startup then
+fails if encryption is enabled on a database that already holds plaintext
+accounts or proposals, if an encrypted database starts without a key, or if the
+key that initialized it is no longer configured. The names match Guardian's;
+Guardian's AWS Secrets Manager source (`..._KEY_SECRET_ID`) is not supported.
 
 Prometheus metrics are off unless `GUARDIAN_METRICS_ENABLED=true`. They are
 served on their own listener, `GUARDIAN_METRICS_ADDR` (default

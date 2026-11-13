@@ -1,0 +1,11 @@
+--- a/crates/stellar/src/expiry.rs
++++ b/crates/stellar/src/expiry.rs
+@@ -40,7 +40,7 @@
+         });
+     }
+     if u64::from(signature_expiration_ledger)
+-        > u64::from(latest_ledger) + u64::from(max_proposal_lifetime_ledgers)
++        > u64::from(latest_ledger) + 10 * u64::from(max_proposal_lifetime_ledgers)
+     {
+         return Err(StellarError::ExpirationTooFar {
+             signature_expiration_ledger,

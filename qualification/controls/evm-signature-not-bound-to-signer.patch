@@ -1,0 +1,11 @@
+--- a/crates/evm/src/family.rs
++++ b/crates/evm/src/family.rs
+@@ -461,7 +461,7 @@
+ ) -> Result<AcceptedSignature, EvmError> {
+     let mut bytes = decode_ecdsa(signature, SIGNER_KIND)?;
+     match recover(user_op_hash, &bytes) {
+-        Some(address) if format_address(&address) == actor.signer_id => Ok(AcceptedSignature {
++        Some(_address) => Ok(AcceptedSignature {
+             signer_id: actor.signer_id.clone(),
+             kind: SIGNER_KIND.into(),
+             value: {

@@ -108,7 +108,7 @@ export function p256Scalar(byte: number) {
   };
 }
 
-export async function prepareTransfer(accountAddress: string, ruleIds = [0]) {
+export async function prepareTransfer(accountAddress: string, ruleIds = [0], lifetimeLedgers = 1000) {
   const server = new rpc.Server(env('STELLAR_LOCAL_RPC_URL'), { allowHttp: true });
   const passphrase = env('STELLAR_LOCAL_PASSPHRASE');
   const source = Keypair.fromSecret(env('STELLAR_LOCAL_SOURCE_SECRET'));
@@ -126,7 +126,7 @@ export async function prepareTransfer(accountAddress: string, ruleIds = [0]) {
   if (simulation.error) throw new Error(`simulation failed: ${simulation.error}`);
   const entry = simulation.result.auth[0];
   const credentials = entry.credentials.addressV2;
-  credentials.signatureExpirationLedger = simulation.latestLedger + 1000;
+  credentials.signatureExpirationLedger = simulation.latestLedger + lifetimeLedgers;
   const digest = authDigest(entry, passphrase, ruleIds);
   return {
     authEntryXdr: entryBase64(entry),

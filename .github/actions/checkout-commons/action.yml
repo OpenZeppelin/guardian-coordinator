@@ -1,0 +1,32 @@
+name: Checkout guardian-commons
+description: >-
+  Clones guardian-commons next to this repository (../guardian-commons), where
+  the workspace's path dependencies and the Docker build's `commons` context
+  expect it. actions/checkout cannot write outside the workspace.
+inputs:
+  token:
+    description: A token with read access to OpenZeppelin/guardian-commons while it is private.
+    required: true
+  ref:
+    description: The commons branch, tag or commit to build against.
+    required: false
+    default: main
+runs:
+  using: composite
+  steps:
+    - name: Clone guardian-commons
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REF: ${{ inputs.ref }}
+      run: |
+        if [[ -z "${TOKEN}" ]]; then
+          echo "::error::GUARDIAN_COMMONS_TOKEN is not available (a fork or Dependabot pull request?)"
+          exit 1
+        fi
+        target="$(cd "${GITHUB_WORKSPACE}/.." && pwd)/guardian-commons"
+        rm -rf "${target}"
+        git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)" \
+          clone --quiet https://github.com/OpenZeppelin/guardian-commons "${target}"
+        git -C "${target}" checkout --quiet "${REF}"
+        echo "guardian-commons at $(git -C "${target}" rev-parse --short HEAD) in ${target}"

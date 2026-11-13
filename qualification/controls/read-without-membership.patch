@@ -1,0 +1,11 @@
+--- a/crates/core/src/proposals/handlers.rs
++++ b/crates/core/src/proposals/handlers.rs
+@@ -377,7 +377,7 @@
+     require_registered(&state, &account).await?;
+     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
+     let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
+-    require_session_member_of::<N>(&proposal, &session)?;
++    let _ = &session;
+     Ok(typed(state.network.proposal_view(&proposal, observed)))
+ }
+ 

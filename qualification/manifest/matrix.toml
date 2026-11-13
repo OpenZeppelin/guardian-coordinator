@@ -1,0 +1,51 @@
+# Coverage matrix of the coordinator's qualification. A network that is merely
+# down stays available and reports environment_blocked at run time;
+# `unavailable` is for a limitation believed to be structural.
+
+not_covered = [
+  "on-chain execution of Stellar bundles through the TypeScript client (the Rust end-to-end suite executes them)",
+  "operator surface (pause, unpause, audit) through the shipped image",
+  "upgrading a database written by an earlier release",
+  "storage encryption through the shipped image",
+  "browser runtime of the Stellar client (the client's Playwright suite covers it)",
+]
+
+[[network]]
+name = "stellar-local"
+profile = "deterministic"
+description = "Stellar quickstart in local mode with the verifier, policy and account fixtures of scripts/stellar-local.sh"
+
+[[network]]
+name = "evm-anvil"
+profile = "deterministic"
+description = "Anvil with the multisig validator and account fixtures of scripts/evm-local.sh"
+
+[[network]]
+name = "stellar-testnet"
+profile = "live"
+description = "Stellar testnet with the fixtures of scripts/stellar-testnet-fixture.sh"
+
+[[network]]
+name = "evm-sepolia-fork"
+profile = "live"
+description = "Anvil forking public Sepolia, against the deployed OpenZeppelin account contracts"
+
+[[pair]]
+network = "stellar-local"
+sdk = "typescript"
+availability = "available"
+
+[[pair]]
+network = "evm-anvil"
+sdk = "typescript"
+availability = "available"
+
+[[pair]]
+network = "stellar-testnet"
+sdk = "typescript"
+availability = "available"
+
+[[pair]]
+network = "evm-sepolia-fork"
+sdk = "typescript"
+availability = "available"

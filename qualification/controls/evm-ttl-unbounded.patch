@@ -1,0 +1,11 @@
+--- a/crates/evm/src/family.rs
++++ b/crates/evm/src/family.rs
+@@ -575,7 +575,7 @@
+             .ok_or_else(|| EvmError::invalid_input("user_op_hash"))?;
+         let nonce = parse_decimal(&request.nonce)
+             .ok_or_else(|| EvmError::invalid_input("nonce is not a canonical uint256 decimal"))?;
+-        if request.ttl_seconds == 0 || request.ttl_seconds > MAX_TTL_SECONDS {
++        if request.ttl_seconds == 0 {
+             return Err(EvmError::InvalidProposal {
+                 reason: "ttl_seconds",
+             });

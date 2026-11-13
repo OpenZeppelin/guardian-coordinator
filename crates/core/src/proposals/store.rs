@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::auth::guard::{GuardError, SessionGuard, lock_session_share};
 use crate::storage::PgPool;
+use crate::storage::encryption::{Aad, ColumnCipher, ProposalColumn};
 use crate::storage::schema::{accounts, proposal_signatures, proposals};
 
 pub const REPRESENTATION_VERSION: i32 = 1;
@@ -67,6 +68,7 @@ pub enum CreateOutcome {
 pub struct ProposalStore {
     pool: PgPool,
     limits: ProposalLimits,
+    columns: ColumnCipher,
 }
 
 #[derive(Queryable)]
@@ -255,7 +257,44 @@ async fn insert_signature(
 
 impl ProposalStore {
     pub fn new(pool: PgPool, limits: ProposalLimits) -> Self {
-        Self { pool, limits }
+        Self {
+            pool,
+            limits,
+            columns: ColumnCipher::plaintext(),
+        }
+    }
+
+    /// Seal sensitive columns with `columns` (see `storage::encryption`).
+    pub fn with_encryption(mut self, columns: ColumnCipher) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    fn open(&self, mut proposal: RawProposal) -> Result<RawProposal, CommonError> {
+        let aad = |column| Aad::Proposal {
+            account_id: &proposal.account.account_id,
+            proposal_id: &proposal.proposal_id,
+            column,
+        };
+        let facts = self
+            .columns
+            .open_json(&aad(ProposalColumn::Facts), proposal.facts.take())
+            .map_err(storage)?;
+        let snapshot = self
+            .columns
+            .open_json(&aad(ProposalColumn::Snapshot), proposal.snapshot.take())
+            .map_err(storage)?;
+        let payload = self
+            .columns
+            .open_text(
+                &aad(ProposalColumn::Payload),
+                std::mem::take(&mut proposal.payload),
+            )
+            .map_err(storage)?;
+        proposal.facts = facts;
+        proposal.snapshot = snapshot;
+        proposal.payload = payload;
+        Ok(proposal)
     }
 
     async fn conn(
@@ -271,6 +310,15 @@ impl ProposalStore {
         account: &AccountTarget,
         settings: Value,
     ) -> Result<DateTime<Utc>, CommonError> {
+        let settings_aad = Aad::AccountSettings {
+            account_id: &account.account_id,
+        };
+        let sealed = self
+            .columns
+            .seal_json(&settings_aad, &settings)
+            .map_err(storage)?;
+        let columns = &self.columns;
+        let settings_aad = &settings_aad;
         let mut conn = self.conn().await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
@@ -283,7 +331,7 @@ impl ProposalStore {
                         accounts::family.eq(guard.family),
                         accounts::network.eq(&account.network),
                         accounts::address.eq(&account.address),
-                        accounts::settings.eq(&settings),
+                        accounts::settings.eq(&sealed),
                         accounts::registered_by.eq(&guard.signer_id),
                         accounts::created_at.eq(now),
                         accounts::updated_at.eq(now),
@@ -302,6 +350,9 @@ impl ProposalStore {
                     .for_update()
                     .first(conn)
                     .await?;
+                let stored = columns
+                    .open_json(settings_aad, stored)
+                    .map_err(|error| TxError(storage(error)))?;
                 if stored != settings {
                     return Err(TxError(CommonError::AccountSettingsConflict));
                 }
@@ -344,15 +395,21 @@ impl ProposalStore {
             .await
             .optional()
             .map_err(storage)?;
-        Ok(row.map(
-            |(address, settings, created_at, paused_at, paused_reason)| AccountRow {
-                address,
-                settings,
-                created_at,
-                paused_at,
-                paused_reason,
+        row.map(
+            |(address, settings, created_at, paused_at, paused_reason)| {
+                Ok(AccountRow {
+                    address,
+                    settings: self
+                        .columns
+                        .open_json(&Aad::AccountSettings { account_id }, settings)
+                        .map_err(storage)?,
+                    created_at,
+                    paused_at,
+                    paused_reason,
+                })
             },
-        ))
+        )
+        .transpose()
     }
 
     pub async fn create(
@@ -363,6 +420,23 @@ impl ProposalStore {
         admission: Admission<Value, Value>,
     ) -> Result<CreateOutcome, CommonError> {
         let limit = self.limits.max_active_per_account;
+        let aad = |column| Aad::Proposal {
+            account_id: &account.account_id,
+            proposal_id: &admission.proposal_id,
+            column,
+        };
+        let facts = self
+            .columns
+            .seal_json(&aad(ProposalColumn::Facts), &admission.facts)
+            .map_err(storage)?;
+        let snapshot = self
+            .columns
+            .seal_json(&aad(ProposalColumn::Snapshot), &admission.snapshot)
+            .map_err(storage)?;
+        let payload = self
+            .columns
+            .seal_text(&aad(ProposalColumn::Payload), &admission.payload)
+            .map_err(storage)?;
         let mut conn = self.conn().await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
@@ -437,9 +511,9 @@ impl ProposalStore {
                         proposals::network_identity.eq(&admission.network_identity),
                         proposals::proposer.eq(&admission.first_signature.signer_id),
                         proposals::proposer_kind.eq(proposer_kind),
-                        proposals::facts.eq(&admission.facts),
-                        proposals::snapshot.eq(&admission.snapshot),
-                        proposals::payload.eq(&admission.payload),
+                        proposals::facts.eq(&facts),
+                        proposals::snapshot.eq(&snapshot),
+                        proposals::payload.eq(&payload),
                         proposals::representation_version.eq(REPRESENTATION_VERSION),
                         proposals::expires_at_ledger.eq(expires_at_ledger),
                         proposals::expires_at_ms.eq(expires_at_ms),
@@ -463,6 +537,13 @@ impl ProposalStore {
         })
         .await
         .map_err(|TxError(error)| error)
+        .and_then(|outcome| {
+            Ok(match outcome {
+                CreateOutcome::Created(proposal) => CreateOutcome::Created(self.open(proposal)?),
+                CreateOutcome::Replaced(proposal) => CreateOutcome::Replaced(self.open(proposal)?),
+                CreateOutcome::Existing(proposal) => CreateOutcome::Existing(self.open(proposal)?),
+            })
+        })
     }
 
     pub async fn load(
@@ -482,7 +563,10 @@ impl ProposalStore {
             .map_err(storage)?;
         match record {
             None => Ok(None),
-            Some(record) => assemble(&mut conn, record).await.map(Some).map_err(storage),
+            Some(record) => {
+                let proposal = assemble(&mut conn, record).await.map_err(storage)?;
+                self.open(proposal).map(Some)
+            }
         }
     }
 
@@ -498,7 +582,8 @@ impl ProposalStore {
             .map_err(storage)?;
         let mut out = Vec::with_capacity(records.len());
         for record in records {
-            out.push(assemble(&mut conn, record).await.map_err(storage)?);
+            let proposal = assemble(&mut conn, record).await.map_err(storage)?;
+            out.push(self.open(proposal)?);
         }
         Ok(out)
     }
@@ -537,6 +622,7 @@ impl ProposalStore {
         })
         .await
         .map_err(|TxError(error)| error)
+        .and_then(|proposal| self.open(proposal))
     }
 
     pub async fn delete_instances(&self, instance_ids: &[i64]) -> Result<(), CommonError> {

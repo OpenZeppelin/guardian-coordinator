@@ -1,0 +1,11 @@
+--- a/crates/evm/src/family.rs
++++ b/crates/evm/src/family.rs
+@@ -646,7 +646,7 @@
+         for proposal in proposals {
+             let state = if proposal.network_identity != chain.config.chain_id.to_string() {
+                 Liveness::Absent
+-            } else if now >= proposal.facts.expires_at_ms {
++            } else if now >= proposal.facts.expires_at_ms + 3_600_000 {
+                 Liveness::Expired
+             } else {
+                 let address = parse_address(&proposal.account.address)

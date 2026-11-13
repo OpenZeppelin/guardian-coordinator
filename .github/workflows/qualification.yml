@@ -1,0 +1,260 @@
+name: Qualification
+
+# Qualifies the shipped image through the TypeScript clients (docs/QUALIFICATION.md).
+# The shared mechanism comes from guardian-commons, checked out next to this
+# repository; GUARDIAN_COMMONS_TOKEN needs read access to it while it is private.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+    - cron: "41 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: deterministic or live
+        default: deterministic
+        type: choice
+        options: [deterministic, live, controls]
+
+# Pull requests cancel their own superseded runs; a push, the nightly live run
+# and the weekly controls run never cancel one another.
+concurrency:
+  group: qualification-${{ github.event_name }}-${{ github.event.schedule || inputs.profile || '' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  STELLAR_CLI_VERSION: 28.1.0
+  STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
+  FOUNDRY_VERSION: v1.5.1
+
+jobs:
+  deterministic:
+    name: Deterministic (local Stellar and Anvil)
+    if: github.repository_owner == 'OpenZeppelin' && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.profile == 'deterministic') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: guardian-coordinator
+    env:
+      PROFILE: deterministic
+      NETWORK: ""
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: guardian-coordinator
+          persist-credentials: false
+
+      - name: Checkout guardian-commons
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: OpenZeppelin/guardian-commons
+          path: guardian-commons
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the Stellar CLI
+        run: |
+          curl -sSfLo "${RUNNER_TEMP}/stellar.tgz" \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${STELLAR_CLI_SHA256}  ${RUNNER_TEMP}/stellar.tgz" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${RUNNER_TEMP}/stellar.tgz" -C "${RUNNER_TEMP}/bin" stellar
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix ../guardian-commons/packages/qualification
+          npm ci
+
+      - name: Qualify
+        env:
+          QUAL_TRIGGER: ${{ github.event_name == 'push' && 'push' || github.event_name == 'pull_request' && 'pull_request' || github.event_name == 'schedule' && 'schedule' || 'dispatch' }}
+        run: |
+          if [[ -n "${NETWORK}" ]]; then
+            qualification/stack/run.sh --profile "${PROFILE}" --network "${NETWORK}" --out "${RUNNER_TEMP}/qualification"
+          else
+            qualification/stack/run.sh --profile "${PROFILE}" --out "${RUNNER_TEMP}/qualification"
+          fi
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: qualification-${{ env.PROFILE }}${{ env.NETWORK && format('-{0}', env.NETWORK) || '' }}
+          path: ${{ runner.temp }}/qualification
+          if-no-files-found: warn
+
+  live:
+    name: Live (${{ matrix.network }})
+    if: github.repository_owner == 'OpenZeppelin' && ((github.event_name == 'schedule' && github.event.schedule == '17 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'live'))
+    strategy:
+      fail-fast: false
+      matrix:
+        network: [evm-sepolia-fork, stellar-testnet]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: guardian-coordinator
+    env:
+      PROFILE: live
+      NETWORK: ${{ matrix.network }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: guardian-coordinator
+          persist-credentials: false
+
+      - name: Checkout guardian-commons
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: OpenZeppelin/guardian-commons
+          path: guardian-commons
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the Stellar CLI
+        run: |
+          curl -sSfLo "${RUNNER_TEMP}/stellar.tgz" \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${STELLAR_CLI_SHA256}  ${RUNNER_TEMP}/stellar.tgz" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${RUNNER_TEMP}/stellar.tgz" -C "${RUNNER_TEMP}/bin" stellar
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix ../guardian-commons/packages/qualification
+          npm ci
+
+      - name: Fund a throwaway testnet source key
+        if: env.NETWORK == 'stellar-testnet'
+        run: |
+          stellar keys generate qualification-source --network testnet --fund --overwrite
+          secret="$(stellar keys secret qualification-source)"
+          echo "::add-mask::${secret}"
+          echo "STELLAR_TESTNET_SOURCE_SECRET=${secret}" >> "${GITHUB_ENV}"
+
+      - name: Qualify
+        env:
+          QUAL_TRIGGER: ${{ github.event_name == 'push' && 'push' || github.event_name == 'pull_request' && 'pull_request' || github.event_name == 'schedule' && 'schedule' || 'dispatch' }}
+        run: |
+          if [[ -n "${NETWORK}" ]]; then
+            qualification/stack/run.sh --profile "${PROFILE}" --network "${NETWORK}" --out "${RUNNER_TEMP}/qualification"
+          else
+            qualification/stack/run.sh --profile "${PROFILE}" --out "${RUNNER_TEMP}/qualification"
+          fi
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: qualification-${{ env.PROFILE }}${{ env.NETWORK && format('-{0}', env.NETWORK) || '' }}
+          path: ${{ runner.temp }}/qualification
+          if-no-files-found: warn
+
+  controls:
+    name: Negative controls
+    if: github.repository_owner == 'OpenZeppelin' && ((github.event_name == 'schedule' && github.event.schedule == '41 4 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'controls'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: guardian-coordinator
+    env:
+      PROFILE: deterministic
+      NETWORK: ""
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: guardian-coordinator
+          persist-credentials: false
+
+      - name: Checkout guardian-commons
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: OpenZeppelin/guardian-commons
+          path: guardian-commons
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install the Stellar CLI
+        run: |
+          curl -sSfLo "${RUNNER_TEMP}/stellar.tgz" \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${STELLAR_CLI_SHA256}  ${RUNNER_TEMP}/stellar.tgz" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${RUNNER_TEMP}/stellar.tgz" -C "${RUNNER_TEMP}/bin" stellar
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix ../guardian-commons/packages/qualification
+          npm ci
+
+      - name: Run the negative controls
+        run: qualification/controls/run.sh
+
+      - name: Upload the control runs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: qualification-controls
+          path: guardian-coordinator/qualification/stack/runs
+          if-no-files-found: warn

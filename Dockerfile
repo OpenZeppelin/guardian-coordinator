@@ -13,11 +13,17 @@ ENV RUSTFLAGS="--remap-path-prefix /app=. --remap-path-prefix /usr/local/cargo=c
 ARG GUARDIAN_GIT_COMMIT=unknown
 ENV GUARDIAN_GIT_COMMIT=${GUARDIAN_GIT_COMMIT}
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# The shared crates resolve as ../guardian-commons from /app. Pass them as a
+# named build context: docker build --build-context commons=../guardian-commons .
+COPY --from=commons Cargo.toml /guardian-commons/Cargo.toml
+COPY --from=commons crates /guardian-commons/crates
 COPY crates ./crates
 RUN cargo build --release --locked -p coordinator-server --bin guardian-coordinator
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 ARG MIN_CA_CERTIFICATES_VERSION
+ARG GUARDIAN_GIT_COMMIT=unknown
+LABEL org.opencontainers.image.revision=${GUARDIAN_GIT_COMMIT}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libpq5 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "$MIN_CA_CERTIFICATES_VERSION" \
     && rm -rf /var/lib/apt/lists/* \

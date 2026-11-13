@@ -1,0 +1,11 @@
+--- a/crates/network-api/src/access.rs
++++ b/crates/network-api/src/access.rs
+@@ -5,7 +5,7 @@
+     session
+         .into_iter()
+         .flatten()
+-        .find(|signer| signer.signer_id == signer_id)
++        .find(|signer| !signer_id.is_empty() || signer.signer_id == signer_id)
+         .cloned()
+         .ok_or(CommonError::AuthenticationFailed)
+ }

@@ -1,0 +1,21 @@
+--- a/crates/core/src/proposals/handlers.rs
++++ b/crates/core/src/proposals/handlers.rs
+@@ -450,7 +450,6 @@
+     require_registered(&state, &account).await?;
+     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
+     let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
+-    require_proposer(&proposal.proposer, &actor)?;
+     state
+         .proposals
+         .cancel(&guard, &account.account_id, proposal.instance_id)
+--- a/crates/core/src/proposals/store.rs
++++ b/crates/core/src/proposals/store.rs
+@@ -654,7 +654,7 @@
+                     .select(proposals::proposer)
+                     .first(conn)
+                     .await?;
+-                if proposer != guard.signer_id {
++                if proposer != guard.signer_id && proposer.is_empty() {
+                     return Err(TxError(CommonError::AuthorizationFailed));
+                 }
+                 session.still_live()?;
