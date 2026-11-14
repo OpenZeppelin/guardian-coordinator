@@ -4,12 +4,13 @@ use chrono::Utc;
 use coordinator_core::auth::guard::SessionGuard;
 use coordinator_core::proposals::store::{CreateOutcome, ProposalLimits, ProposalStore};
 use coordinator_core::secret::{CredentialUrl, session_digest};
-use coordinator_core::storage::encryption::{self, ColumnCipher, ENV_KEY, ENV_KEY_ID, KeyProvider};
+use coordinator_core::storage::encryption::{self, ColumnCipher, KeyProvider};
 use coordinator_core::storage::schema::{accounts, proposals, session_signers, sessions};
 use coordinator_core::storage::{PgPool, build_pool, run_migrations};
 use coordinator_network_api::{AcceptedSignature, AccountTarget, Admission, CommonError, Expiry};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
+use guardian_storage_encryption::InMemoryKeyProvider;
 use serde_json::{Value, json};
 
 const FAMILY: &str = "stellar";
@@ -23,13 +24,7 @@ fn base_url() -> String {
 
 fn provider(byte: u8, kid: &str) -> KeyProvider {
     let key = BASE64.encode([byte; 32]);
-    encryption::key_provider_from_env(|name| match name {
-        ENV_KEY => Some(key.clone()),
-        ENV_KEY_ID => Some(kid.to_owned()),
-        _ => None,
-    })
-    .unwrap()
-    .unwrap()
+    std::sync::Arc::new(InMemoryKeyProvider::from_dev_key(&key, kid).unwrap())
 }
 
 /// A fresh, migrated database, dropped at the end of the test.

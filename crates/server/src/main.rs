@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready_delay = shutdown_ready_delay()?;
     let mut stop = Box::pin(signal());
     let app = tokio::select! {
-        app = build_app(AppConfig::from_env()?) => app?,
+        app = async { build_app(AppConfig::from_env().await?).await } => app?,
         () = &mut stop => {
             tracing::info!("shutdown requested during startup; exiting");
             std::process::exit(0);

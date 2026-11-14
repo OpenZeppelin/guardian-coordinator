@@ -19,7 +19,7 @@ publish = false
 async-trait = "0.1"
 guardian-pg-tls = { path = "../guardian-commons/crates/pg-tls" }
 guardian-secret = { path = "../guardian-commons/crates/secret" }
-guardian-storage-encryption = { path = "../guardian-commons/crates/storage-encryption" }
+guardian-storage-encryption = { path = "../guardian-commons/crates/storage-encryption", features = ["aws"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-postgres = "0.7.10"
 tokio-postgres-rustls = "0.12.0"

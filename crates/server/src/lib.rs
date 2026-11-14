@@ -124,7 +124,7 @@ pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
 }
 
 impl AppConfig {
-    pub fn from_env() -> Result<Self, String> {
+    pub async fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} must be set"));
         let insecure = std::env::var("GUARDIAN_INSECURE_COOKIES").as_deref() == Ok("true");
         let stellar = match std::env::var("GUARDIAN_STELLAR_CONFIG") {
@@ -167,7 +167,8 @@ impl AppConfig {
             rate_limits: rate_limits_from_env()?,
             operator: operator_settings_from_env()?,
             metrics: MetricsConfig::from_env()?,
-            storage_encryption: encryption::key_provider_from_env(|name| std::env::var(name).ok())?,
+            storage_encryption: encryption::key_provider_from_env(|name| std::env::var(name).ok())
+                .await?,
             sweep: Some(match std::env::var("GUARDIAN_SWEEP_INTERVAL_SECS") {
                 Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(raw.parse().map_err(
                     |_| {
@@ -330,7 +331,25 @@ pub fn openapi_documents() -> Vec<(&'static str, String)> {
     ]
 }
 
-pub const SILENCED_LOG_TARGETS: [&str; 5] = ["hyper", "hyper_util", "reqwest", "h2", "rustls"];
+/// HTTP client and AWS SDK internals: at debug and trace they log URLs with
+/// credentials, secret ids, and (aws_sigv4) the canonical request being signed.
+pub const SILENCED_LOG_TARGETS: [&str; 15] = [
+    "hyper",
+    "hyper_util",
+    "reqwest",
+    "h2",
+    "rustls",
+    "aws_config",
+    "aws_runtime",
+    "aws_sigv4",
+    "aws_sdk_secretsmanager",
+    "aws_sdk_sts",
+    "aws_sdk_sso",
+    "aws_sdk_ssooidc",
+    "aws_smithy_runtime",
+    "aws_smithy_runtime_api",
+    "aws_smithy_http_client",
+];
 
 pub fn is_silenced(target: &str) -> bool {
     SILENCED_LOG_TARGETS.iter().any(|silenced| {
@@ -341,9 +360,12 @@ pub fn is_silenced(target: &str) -> bool {
     })
 }
 
+/// `ansi` colors the output; pass whether the writer is a terminal, so log
+/// collectors (CloudWatch, journald) get plain text their filters can match.
 pub fn log_layer<S, W>(
     configured: Option<&str>,
     writer: W,
+    ansi: bool,
 ) -> impl tracing_subscriber::Layer<S> + Send + Sync
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
@@ -357,6 +379,7 @@ where
     let never_http_clients = filter_fn(|metadata| !is_silenced(metadata.target()));
     tracing_subscriber::fmt::layer()
         .with_writer(writer)
+        .with_ansi(ansi)
         .with_filter(configured.and(never_http_clients))
 }
 
@@ -364,7 +387,11 @@ pub fn init_logging(configured: Option<&str>) {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     tracing_subscriber::registry()
-        .with(log_layer(configured, std::io::stdout))
+        .with(log_layer(
+            configured,
+            std::io::stdout,
+            std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        ))
         .init();
 }
 
@@ -410,8 +437,11 @@ mod tests {
         ] {
             let captured = Captured::default();
             let writer = captured.clone();
-            let subscriber =
-                tracing_subscriber::registry().with(log_layer(configured, move || writer.clone()));
+            let subscriber = tracing_subscriber::registry().with(log_layer(
+                configured,
+                move || writer.clone(),
+                false,
+            ));
             tracing::subscriber::with_default(subscriber, || {
                 tracing::error!(target: "hyper", "http://secret-host:1/");
                 tracing::error!(target: "hyper::proto::h1", "http://secret-host:1/");
@@ -419,11 +449,17 @@ mod tests {
                 tracing::error!(target: "reqwest::connect", "http://secret-host:2/");
                 tracing::error!(target: "h2::codec", "http://secret-host:3/");
                 tracing::error!(target: "rustls::client", "http://secret-host:4/");
+                tracing::error!(target: "aws_sigv4::http_request", "secret-host canonical request");
+                tracing::error!(target: "aws_smithy_runtime::client", "secret-host secret id");
                 tracing::info!(target: "coordinator_server", "kept line");
             });
             let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
             assert!(!text.contains("secret-host"), "{configured:?}: {text}");
             assert!(text.contains("kept line"), "{configured:?}: {text}");
+            assert!(
+                !text.contains('\u{1b}'),
+                "no color codes in collected logs: {text:?}"
+            );
         }
     }
 }

@@ -12,15 +12,15 @@
 //! encryption over existing plaintext rows, and refuses to start without a key
 //! on an encrypted database.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use coordinator_network_api::secret::SecretString;
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use guardian_storage_encryption::{
-    Aes256GcmCipher, EncryptionMarker, InMemoryKeyProvider, KeyProviderError, MarkerStore,
-    StorageCipher, StorageKeyProvider, apply_startup_guard,
+    Aes256GcmCipher, EncryptionMarker, KeySettings, KeySource, MarkerStore, StorageCipher,
+    StorageKeyProvider, apply_startup_guard,
 };
 use serde_json::Value;
 
@@ -30,36 +30,39 @@ use super::schema::{accounts, proposals, storage_metadata};
 pub const ENV_KEY: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY";
 pub const ENV_KEY_ID: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY_ID";
 pub const ENV_KEY_FILE: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE";
+pub const ENV_SECRET_ID: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID";
 pub const DEFAULT_KID: &str = "k1";
 const MARKER_KEY: &str = "encryption";
 
 /// A loaded set of storage encryption keys.
 pub type KeyProvider = Arc<dyn StorageKeyProvider>;
 
-/// Reads the key source from the environment, using Guardian's variable names:
-/// `GUARDIAN_STORAGE_ENCRYPTION_KEY` (base64 32-byte key, id from
-/// `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID`, default `k1`) or
-/// `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` (owner-only JSON document
-/// `{"active": kid, "keys": {kid: base64}}`, which supports rotation).
-/// Neither set means encryption is off; both set is an error.
-pub fn key_provider_from_env(
+/// Reads the key source from the environment, using Guardian's variable names,
+/// and loads the keys. Exactly one source may be set:
+///
+/// - `GUARDIAN_STORAGE_ENCRYPTION_KEY`: a base64 32-byte key, its id from
+///   `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` (default `k1`);
+/// - `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE`: an owner-only JSON document
+///   `{"active": kid, "keys": {kid: base64}}`, which supports rotation;
+/// - `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`: the same document in AWS
+///   Secrets Manager, read once at startup with the task's credentials.
+///
+/// None set means encryption is off. Two set, or a key id without a key, is an
+/// error, as is a secret that cannot be read: the server never falls back to
+/// running unencrypted.
+pub async fn key_provider_from_env(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<KeyProvider>, String> {
-    let get = |name: &str| {
-        lookup(name)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+    let settings = KeySettings {
+        key: lookup(ENV_KEY).map(SecretString::new),
+        key_id: lookup(ENV_KEY_ID),
+        key_file: lookup(ENV_KEY_FILE),
+        secret_id: lookup(ENV_SECRET_ID),
     };
-    let provider = match (get(ENV_KEY), get(ENV_KEY_FILE)) {
-        (Some(_), Some(_)) => return Err(KeyProviderError::MultipleKeySources.to_string()),
-        (Some(key), None) => {
-            let kid = get(ENV_KEY_ID).unwrap_or_else(|| DEFAULT_KID.to_owned());
-            InMemoryKeyProvider::from_dev_key(&key, &kid)
-        }
-        (None, Some(path)) => InMemoryKeyProvider::from_document_file(&PathBuf::from(path)),
-        (None, None) => return Ok(None),
-    }
-    .map_err(|error| error.to_string())?;
+    let Some(source) = KeySource::select(settings, DEFAULT_KID).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let provider = source.load().await.map_err(|e| e.to_string())?;
     Ok(Some(Arc::new(provider)))
 }
 
@@ -262,6 +265,7 @@ pub async fn prepare(pool: &PgPool, provider: Option<KeyProvider>) -> Result<Col
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
+    use guardian_storage_encryption::InMemoryKeyProvider;
     use serde_json::json;
 
     use super::*;
@@ -349,8 +353,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn key_source_comes_from_the_environment() {
+    #[tokio::test]
+    async fn key_source_comes_from_the_environment() {
         let key = BASE64.encode([9u8; 32]);
         let env = |pairs: Vec<(&'static str, String)>| {
             move |name: &str| {
@@ -360,13 +364,15 @@ mod tests {
                     .map(|(_, v)| v.clone())
             }
         };
-        assert!(key_provider_from_env(env(vec![])).unwrap().is_none());
+        assert!(key_provider_from_env(env(vec![])).await.unwrap().is_none());
         assert!(
             key_provider_from_env(env(vec![(ENV_KEY, " ".into())]))
+                .await
                 .unwrap()
                 .is_none()
         );
         let provider = key_provider_from_env(env(vec![(ENV_KEY, key.clone())]))
+            .await
             .unwrap()
             .unwrap();
         assert_eq!(provider.active_key_id(), DEFAULT_KID);
@@ -374,15 +380,29 @@ mod tests {
             (ENV_KEY, key.clone()),
             (ENV_KEY_ID, "primary".into()),
         ]))
+        .await
         .unwrap()
         .unwrap();
         assert_eq!(provider.active_key_id(), "primary");
         let both = key_provider_from_env(env(vec![
             (ENV_KEY, key),
             (ENV_KEY_FILE, "/keys.json".into()),
-        ]));
+        ]))
+        .await;
         assert!(both.is_err());
-        let short = key_provider_from_env(env(vec![(ENV_KEY, BASE64.encode([1u8; 16]))]));
+        let with_secret = key_provider_from_env(env(vec![
+            (ENV_KEY, BASE64.encode([2u8; 32])),
+            (ENV_SECRET_ID, "storage-key".into()),
+        ]))
+        .await;
+        assert!(with_secret.is_err());
+        let stray_id = key_provider_from_env(env(vec![
+            (ENV_KEY_ID, "k2".into()),
+            (ENV_KEY_FILE, "/keys.json".into()),
+        ]))
+        .await;
+        assert!(stray_id.is_err());
+        let short = key_provider_from_env(env(vec![(ENV_KEY, BASE64.encode([1u8; 16]))])).await;
         assert!(short.is_err());
     }
 }
