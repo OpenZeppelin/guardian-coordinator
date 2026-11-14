@@ -19,6 +19,9 @@ pub const DB_POOL_CONNECTIONS: &str = "coordinator_db_pool_connections";
 pub const DB_POOL_AVAILABLE: &str = "coordinator_db_pool_available";
 pub const DB_POOL_WAITING: &str = "coordinator_db_pool_waiting";
 pub const OPERATOR_ACTIONS: &str = "coordinator_operator_actions_total";
+/// Constant 1 while the server runs, set on every refresh: the
+/// traffic-independent heartbeat behind a "metrics missing" alarm.
+pub const BUILD_INFO: &str = "coordinator_build_info";
 
 pub const LABELS: [&str; 10] = [
     "family",

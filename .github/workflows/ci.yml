@@ -54,6 +54,50 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  infra:
+    name: Terraform stack
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'OpenZeppelin'
+    env:
+      TERRAFORM_VERSION: 1.15.2
+      # sha256 of terraform_1.15.2_linux_amd64.zip from releases.hashicorp.com.
+      TERRAFORM_SHA256: c56ff2bc7e6ce9b3879a50392b03c2ea074b47688bf503ff966c87fb01b2aab8
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: echo "ref=$(tr -d '[:space:]' < infra/COMMONS_REF)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout guardian-commons (the commit deploys use)
+        uses: ./.github/actions/checkout-commons
+        with:
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          ref: ${{ steps.commons.outputs.ref }}
+
+      - name: Install Terraform (checksum-pinned)
+        run: |
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          unzip -q terraform.zip terraform -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Format, validate and test (mocked)
+        run: |
+          terraform fmt -check -recursive infra
+          terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra validate
+          terraform -chdir=infra test
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

@@ -57,7 +57,7 @@ fn shutdown_ready_delay() -> Result<Duration, String> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    coordinator_server::init_logging(std::env::var("RUST_LOG").ok().as_deref());
+    coordinator_server::init_logging()?;
 
     let addr: SocketAddr = std::env::var("GUARDIAN_HTTP_ADDR")
         .unwrap_or_else(|_| DEFAULT_HTTP_ADDR.to_string())

@@ -1,0 +1,262 @@
+name: Deploy
+
+# Deploys one image to one environment through Terraform, in two jobs:
+#
+#   plan   (GitHub environment <env>-plan, no reviewers): mirrors the image
+#          from GHCR to the stack's ECR repository by digest, plans infra/
+#          and publishes the plan in the run summary;
+#   apply  (GitHub environment <env>, required reviewers): plans again,
+#          refuses if the plan differs from the one published, applies, and
+#          waits until the service runs the expected tasks, all healthy.
+#
+# Each GitHub environment pair holds the variables AWS_DEPLOY_ROLE_ARN
+# (output deploy_role_arn) and AWS_REGION. The role trusts only this workflow
+# file, in these two environments, at the refs the stack allows
+# (docs/DEPLOY.md). guardian-commons (modules and bin/tf) is checked out at
+# the commit in infra/COMMONS_REF, so a deploy runs only reviewed code.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment, the name of infra/envs/<environment>
+        required: true
+        type: string
+      digest:
+        description: Image digest (sha256:...) published by the Image workflow for this commit or an earlier one on it (a rollback)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  ENVIRONMENT: ${{ inputs.environment }}
+  DIGEST: ${{ inputs.digest }}
+  SOURCE_IMAGE: ghcr.io/openzeppelin/guardian-coordinator
+  TF: ../guardian-commons/terraform/bin/tf
+  TERRAFORM_VERSION: 1.15.2
+  # sha256 of terraform_1.15.2_linux_amd64.zip from releases.hashicorp.com.
+  TERRAFORM_SHA256: c56ff2bc7e6ce9b3879a50392b03c2ea074b47688bf503ff966c87fb01b2aab8
+  CRANE_VERSION: v0.22.1
+  # sha256 of go-containerregistry_Linux_x86_64.tar.gz from the release's checksums.txt.
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+
+jobs:
+  plan:
+    name: Plan ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'OpenZeppelin'
+    environment: ${{ inputs.environment }}-plan
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    outputs:
+      image: ${{ steps.mirror.outputs.image }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Check the inputs
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::digest must be sha256:<64 hex>"; exit 1; }
+          [[ "$ENVIRONMENT" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::bad environment name"; exit 1; }
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+          # Full history, to check that the image's commit is on this one.
+          fetch-depth: 0
+
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: |
+          ref=$(tr -d '[:space:]' < infra/COMMONS_REF)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::infra/COMMONS_REF must be a full commit SHA"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout guardian-commons
+        uses: ./.github/actions/checkout-commons
+        with:
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          ref: ${{ steps.commons.outputs.ref }}
+
+      - name: Install Terraform and crane (checksum-pinned)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum -c -
+          unzip -q terraform.zip terraform -d "$RUNNER_TEMP/bin"
+          curl -fsSLo crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  crane.tar.gz" | sha256sum -c -
+          tar -xzf crane.tar.gz -C "$RUNNER_TEMP/bin" crane
+          rm terraform.zip crane.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check the image was built from this commit or an earlier one on it
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          revision=$(crane config "$SOURCE_IMAGE@$DIGEST" | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$revision" "$GITHUB_SHA"; then
+            echo "::error::$SOURCE_IMAGE@$DIGEST was built from '${revision:-unknown}', which is not $GITHUB_SHA or an earlier commit on it"
+            exit 1
+          fi
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            echo "::warning::Deploying the image of an earlier commit ($revision), with the infrastructure of $GITHUB_SHA"
+          fi
+
+      - name: Assume the deploy role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-plan-${{ github.run_id }}
+
+      - name: Mirror the image to ECR by digest
+        id: mirror
+        run: |
+          repository=$("$TF" infra "$ENVIRONMENT" output -raw ecr_repository_url)
+          registry=${repository%%/*}
+          aws ecr get-login-password | crane auth login "$registry" -u AWS --password-stdin
+          # One immutable tag per digest: it keeps the image out of the
+          # lifecycle expiry, and a rebuilt image (new digest) gets its own.
+          tag="sha256-${DIGEST#sha256:}"
+          existing=$(crane digest "$repository:$tag" 2>/dev/null || true)
+          if [[ -z "$existing" ]]; then
+            crane copy "$SOURCE_IMAGE@$DIGEST" "$repository:$tag"
+            existing=$(crane digest "$repository:$tag")
+          fi
+          [[ "$existing" == "$DIGEST" ]] || { echo "::error::$repository:$tag is $existing, not $DIGEST"; exit 1; }
+          echo "image=$repository@$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Plan and publish the plan
+        id: plan
+        env:
+          IMAGE: ${{ steps.mirror.outputs.image }}
+        run: |
+          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -no-color > /dev/null
+          plan="envs/$ENVIRONMENT/$ENVIRONMENT.tfplan"
+          # Every managed change with its before and after values; the apply
+          # job refuses a plan whose digest differs. Hashed, never printed.
+          digest=$(terraform -chdir=infra show -json "$plan" \
+            | jq -S -c '[.resource_changes[]? | select(.change.actions != ["no-op"]) | {address, actions: .change.actions, before: .change.before, after: .change.after, after_unknown: .change.after_unknown}]' \
+            | sha256sum | cut -d' ' -f1)
+          echo "plan_digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Plan for $ENVIRONMENT"
+            echo
+            echo "Image \`$IMAGE\`, plan digest \`$digest\`. Approving the apply job applies exactly this plan."
+            echo
+            echo '```'
+            # Sensitive values are redacted by Terraform; the configuration
+            # secrets never pass through Terraform.
+            terraform -chdir=infra show -no-color "$plan" | head -c 900000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f "infra/$plan"
+
+  apply:
+    name: Apply ${{ inputs.environment }}
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE: ${{ needs.plan.outputs.image }}
+      PLAN_DIGEST: ${{ needs.plan.outputs.plan_digest }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: |
+          ref=$(tr -d '[:space:]' < infra/COMMONS_REF)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::infra/COMMONS_REF must be a full commit SHA"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout guardian-commons
+        uses: ./.github/actions/checkout-commons
+        with:
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+          ref: ${{ steps.commons.outputs.ref }}
+
+      - name: Install Terraform (checksum-pinned)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum -c -
+          unzip -q terraform.zip terraform -d "$RUNNER_TEMP/bin"
+          rm terraform.zip
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Assume the deploy role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-apply-${{ github.run_id }}
+
+      - name: Plan again and refuse anything but the approved plan
+        run: |
+          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -no-color > /dev/null
+          digest=$(terraform -chdir=infra show -json "envs/$ENVIRONMENT/$ENVIRONMENT.tfplan" \
+            | jq -S -c '[.resource_changes[]? | select(.change.actions != ["no-op"]) | {address, actions: .change.actions, before: .change.before, after: .change.after, after_unknown: .change.after_unknown}]' \
+            | sha256sum | cut -d' ' -f1)
+          if [[ "$digest" != "$PLAN_DIGEST" ]]; then
+            echo "::error::The plan changed since it was approved ($PLAN_DIGEST, now $digest); run the workflow again"
+            exit 1
+          fi
+
+      - name: Apply the plan
+        # Waits for the ECS deployment; one the circuit breaker rolls back
+        # fails this step.
+        run: '"$TF" infra "$ENVIRONMENT" apply'
+
+      - name: Wait until the expected tasks run and are healthy
+        # The task count is raised by Application Auto Scaling after the ECS
+        # deployment the apply waited on (always so on the first start), so
+        # the apply alone does not prove that any task serves.
+        run: |
+          expected=$("$TF" infra "$ENVIRONMENT" output -raw expected_task_count)
+          cluster=$("$TF" infra "$ENVIRONMENT" output -raw cluster_name)
+          service=$("$TF" infra "$ENVIRONMENT" output -raw service_name)
+          deadline=$(( $(date +%s) + 900 ))
+          while :; do
+            read -r desired running deployments state tg < <(aws ecs describe-services --cluster "$cluster" --services "$service" \
+              --query 'services[0].[desiredCount, runningCount, length(deployments), deployments[0].rolloutState, loadBalancers[0].targetGroupArn]' \
+              --output text)
+            healthy=$(aws elbv2 describe-target-health --target-group-arn "$tg" \
+              --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)
+            echo "desired $desired, running $running, healthy $healthy, deployments $deployments ($state), expected $expected"
+            if [[ "$desired" -ge "$expected" && "$running" -eq "$desired" && "$healthy" -ge "$expected" && "$deployments" -eq 1 && "$state" == "COMPLETED" ]]; then
+              break
+            fi
+            if (( $(date +%s) > deadline )); then
+              echo "::error::The service did not reach $expected healthy tasks in 15 minutes; see the server log group and the ECS service events"
+              exit 1
+            fi
+            sleep 15
+          done

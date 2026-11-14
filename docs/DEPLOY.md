@@ -1,0 +1,203 @@
+# Deploying the coordinator
+
+`infra/` is the coordinator's AWS stack: ECS Fargate behind an HTTPS load
+balancer, Postgres on RDS, secrets in Secrets Manager, alarms to Slack or email,
+an ECR repository and a GitHub deploy role. It is a thin root module over the
+`guardian-commons` Terraform modules; their guide
+(`guardian-commons/terraform/README.md`) covers state, `bin/tf` and what each
+module enforces.
+
+The module sources point at a `guardian-commons` checkout next to this
+repository, like the Rust workspace. Switch them to tagged git sources when
+`guardian-commons` is published. CI and the Deploy workflow check out
+`guardian-commons` at the commit in `infra/COMMONS_REF`, so a deploy runs only
+module and `bin/tf` code this repository has reviewed; bump it in a pull
+request.
+
+## Once per AWS account
+
+Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
+(an admin role). It prints the backend settings for each stack.
+
+## A new environment
+
+1. Copy `infra/envs/example/` to `infra/envs/<env>/`. Fill in
+   `backend.tfbackend` with the bootstrap's settings (key
+   `<name>/terraform.tfstate`) and `terraform.tfvars`. Replace `rds-ca.pem`
+   with the regional bundle from https://truststore.pki.rds.amazonaws.com.
+   Keep `start_service = false`.
+
+2. First apply, with an admin role. It creates everything, alarms included,
+   but no task runs, and the secrets an operator fills are created empty.
+   `no-healthy-targets` is in alarm until the first task serves:
+
+   ```bash
+   ../guardian-commons/terraform/bin/tf infra <env> plan
+   ../guardian-commons/terraform/bin/tf infra <env> apply
+   ../guardian-commons/terraform/bin/tf infra <env> output secrets_to_fill
+   ```
+
+3. Put a value in each secret from `secrets_to_fill`. Values never pass
+   through Terraform, so they are not in state. Write each one from a file, never
+   on the command line:
+
+   | Secret | Value |
+   |---|---|
+   | `<name>/stellar` | The `GUARDIAN_STELLAR_CONFIG` document |
+   | `<name>/evm` | The `GUARDIAN_EVM_CONFIG` document |
+   | `<name>/operators` | The operator allowlist, when `operators` is set |
+   | `<name>/storage-encryption-key` | `{"active": "k1", "keys": {"k1": "<base64 of 32 random bytes>"}}` |
+
+   ```bash
+   aws secretsmanager put-secret-value --secret-id <name>/stellar \
+     --secret-string file://stellar.json
+   ```
+
+   Generate the storage key with `openssl rand -base64 32` and keep a copy
+   offline: losing it makes every encrypted row unreadable. The secret has
+   `prevent_destroy`.
+
+4. Set up GitHub, once per repository and environment:
+   - the OIDC subject template (`gh api` command in the commons Terraform guide);
+   - two GitHub environments: `<env>-plan` without reviewers (its job plans
+     and publishes the plan) and `<env>` with required reviewers (its job
+     applies). Both hold the variables `AWS_DEPLOY_ROLE_ARN` (output
+     `deploy_role_arn`) and `AWS_REGION`. Restrict both to the `main` branch;
+   - `github.policy_arns` in the tfvars must let the role plan and apply this
+     stack, read secret versions, and push to ECR (`ecr:GetAuthorizationToken`
+     plus the push actions; the repository policy already allows only this role
+     to push).
+
+5. Set `start_service = true` and deploy (below). The plan refuses to start the
+   service while the storage key, or every network configuration, has no
+   value.
+
+6. After the first healthy deploy, set `gate_deployments_on_alarms = true`, so
+   a deployment that raises the 5xx rate is rolled back. Before that the alarm
+   has no traffic to judge.
+
+## Deploying an image
+
+Run the `Deploy` workflow from `main` with the environment and the image
+digest that the `Image` workflow published. The workflow:
+
+1. refuses an image whose `org.opencontainers.image.revision` is neither the
+   commit the workflow runs at nor an earlier commit on it. An earlier one is
+   a rollback: that image with the current infrastructure. The label is
+   checked, not a signed provenance, so whoever can push to the GHCR package
+   can satisfy it;
+2. copies the image by digest from GHCR to the stack's ECR repository (tag
+   `sha256-<digest>`);
+3. plans in the `plan` job and writes the plan to the run summary;
+4. after a reviewer of `<env>` approves the `apply` job, plans again and
+   refuses to continue if that plan differs from the published one, then
+   applies. A deployment the circuit breaker rolls back fails the apply;
+5. waits up to 15 minutes until the service runs `expected_task_count` tasks,
+   all healthy behind the load balancer. This is needed on its own: the task
+   count is raised by Application Auto Scaling after the ECS deployment the
+   apply waits on, so on the first start (and whenever `capacity.min` grows)
+   a crash-looping task would otherwise leave the workflow green.
+
+## Changing a configuration secret
+
+Put the new value, then deploy. Each task reads the version that was current
+when the plan ran, so a changed value reaches the tasks only through a
+reviewed plan, which shows the new version id.
+
+## Adding a family or the operator API to a running stack
+
+Add it to `families` or set `operators`, and deploy. The plan creates the
+empty secret and warns that it is not served yet; the running service keeps
+going without it. Put the value, then deploy again to start serving it.
+
+Storage encryption is different: it is chosen at the first apply. A database
+that already holds plaintext rows refuses to start with a key.
+
+## Secret names
+
+The operator-filled secrets have fixed names (`<name>/stellar`, ...), so the
+plan can read their versions before anything is created. Deleting one keeps
+its name for the 30-day recovery window, so removing and re-adding
+`operators`, or re-creating a stack, within that window fails with "scheduled
+for deletion". Restore it and bring it back under Terraform:
+
+```bash
+aws secretsmanager restore-secret --secret-id <name>/operators
+terraform -chdir=infra import 'aws_secretsmanager_secret.operator_managed["operators"]' <secret arn>
+```
+
+The storage key has `prevent_destroy`, also on a `throwaway` stack. To
+destroy one, first `terraform -chdir=infra state rm
+'aws_secretsmanager_secret.storage_key[0]'` and delete the secret by hand.
+
+## Rotating the storage key
+
+The server reads the key document once at startup, and an older task cannot
+open rows written under a key id it does not have. Rotate in two deploys:
+
+1. Add the new key to `keys`, keep `active` unchanged, and replace every task
+   (`aws ecs update-service --force-new-deployment`, which Terraform does not
+   track, so the next apply does not undo it).
+2. Once every task has the new document, set `active` to the new key id and
+   replace the tasks again.
+
+Never remove an old key while rows still use it.
+
+## Metrics, logs and alarms
+
+The server logs JSON (`GUARDIAN_LOG_FORMAT=json`) and serves Prometheus metrics
+on `127.0.0.1:9464`, reachable only inside the task. A collector sidecar
+scrapes it every minute and publishes the declared metrics (`observability.tf`)
+to CloudWatch under `Guardian/<name>`. A dashboard named `<name>` shows
+requests, latency, RPC outcomes per network, network health, the database pool,
+rate limiting and the load balancer.
+
+Alarms, to the stack's Slack channel or email:
+
+- from `modules/alerting`: no or unhealthy targets, 5xx rate and count, p99
+  latency, CPU, memory, error log lines, database CPU, storage and memory,
+  and `metrics-missing` (no `coordinator_build_info` for 5 minutes: every
+  alarm below is blind);
+- `network-unavailable`: a configured network had no usable RPC URL for 10
+  minutes;
+- `rpc-identity-mismatch`: an RPC URL served another network;
+- `rpc-failure-rate`: over 25% of RPC calls failed for 15 minutes;
+- `db-pool-waiting`: requests waited for a database connection for 5 minutes;
+- `sweep-failed`: three sweeps failed within three sweep intervals (at least
+  3 hours, at most a day), including runs where a network's clock could not
+  be read.
+
+With no task running (the first apply), `metrics-missing` stays OK; the target
+alarms report that state.
+
+## Capacity
+
+Each task opens up to 16 pooled database connections plus the sweepers, and a
+rolling deployment briefly runs twice `capacity.max` tasks. Raise
+`database_instance_class` before `capacity.max` outgrows the instance's
+`max_connections` (about 170 on `db.t4g.small`). `egress_ports` must list the
+port of every chain RPC URL (default 443 only).
+
+## What the stack sets
+
+- `GUARDIAN_HTTP_ADDR` (port 3100), `GUARDIAN_DEPLOYMENT_ID`, and
+  `GUARDIAN_MAX_REPLICAS` from `capacity.max`. Rate limits are kept in each
+  task's memory and divided by it, so the stack-wide limit is approximate: it
+  is the configured one when `capacity.max` tasks run, lower with fewer, up to
+  twice it during a rolling deployment, and never below one per task (a limit
+  of 10 per minute with more than 10 tasks allows more than 10).
+- `GUARDIAN_STELLAR_CONFIG`, `GUARDIAN_EVM_CONFIG` and
+  `GUARDIAN_OPERATOR_ALLOWLIST_PATH` point at read-only files under
+  `/etc/guardian/config`, written from the secrets by an init container.
+- `GUARDIAN_DATABASE_URL` comes from the database module's secret with
+  `sslmode=verify-full`.
+- `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`, with a task-role policy that
+  reads only that secret.
+
+`extra_environment` takes other `GUARDIAN_*` settings and `RUST_LOG`. It
+cannot override the settings above, set a secret, or set
+`GUARDIAN_INSECURE_COOKIES`; in prod it cannot turn the rate limits off.
+
+## Not covered yet
+
+- DNS: point the API hostname at the `load_balancer_dns_name` output.

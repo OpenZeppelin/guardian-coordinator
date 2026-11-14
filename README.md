@@ -59,9 +59,12 @@ URL that serves another network is not used until it serves the configured one.
 An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) is treated as a failed
 read, and RPC redirects are not followed.
 The server refuses to start when a Stellar network's maximum proposal lifetime
-exceeds the network's `maxEntryTTL`. Events of the HTTP client libraries (`hyper`,
-`hyper_util`, `reqwest`, `h2`, `rustls`) are always dropped, whatever `RUST_LOG`
-says, because they can name RPC hosts.
+exceeds the network's `maxEntryTTL`. Logging comes from `guardian-logging`:
+`GUARDIAN_LOG_FORMAT` is `text` (default) or `json` (one object per line, event
+fields at the top level), colour codes appear only on a terminal, and events of
+the HTTP client libraries and the AWS SDK are always dropped, whatever
+`RUST_LOG` says, because they can name RPC hosts, secret ids and signed
+requests. An unknown format or an invalid `RUST_LOG` stops startup.
 
 Rate limits, per instance, divided by `GUARDIAN_MAX_REPLICAS` (default 1):
 `GUARDIAN_RATE_BURST_PER_SEC` (default 200, per client address and route),
@@ -148,7 +151,14 @@ the image (which binds `0.0.0.0:9464`) needs a token to enable metrics. Unknown
 HTTP methods are counted as `unmatched`. Labels are `family`, `network`, `operation` (the
 route template), `method` (the RPC method), `outcome`, `status`, `limit`, `kind`,
 `reason` and `action`; no account, signer, proposal, session or URL appears in a
-label. An invalid metrics setting stops startup.
+label. `coordinator_build_info` is a constant 1, refreshed every 15 seconds:
+a heartbeat that does not depend on traffic. A gauge not set for 60 seconds
+leaves the scrape, so if the refresh stops, the heartbeat and the health and
+pool gauges disappear instead of freezing. `coordinator_sweep_runs_total`
+counts proposal sweeps per family and network and the session sweep as
+`family="core", network="auth"`; a proposal sweep whose network clock could
+not be read counts as `failed`. An invalid metrics setting stops
+startup.
 
 The image is built from `Dockerfile` (`docker build -t guardian-coordinator .`;
 `scripts/test-image.sh` runs it against Postgres). It runs as uid 10001, listens

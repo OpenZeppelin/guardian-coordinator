@@ -331,68 +331,19 @@ pub fn openapi_documents() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// HTTP client and AWS SDK internals: at debug and trace they log URLs with
-/// credentials, secret ids, and (aws_sigv4) the canonical request being signed.
-pub const SILENCED_LOG_TARGETS: [&str; 15] = [
-    "hyper",
-    "hyper_util",
-    "reqwest",
-    "h2",
-    "rustls",
-    "aws_config",
-    "aws_runtime",
-    "aws_sigv4",
-    "aws_sdk_secretsmanager",
-    "aws_sdk_sts",
-    "aws_sdk_sso",
-    "aws_sdk_ssooidc",
-    "aws_smithy_runtime",
-    "aws_smithy_runtime_api",
-    "aws_smithy_http_client",
-];
-
-pub fn is_silenced(target: &str) -> bool {
-    SILENCED_LOG_TARGETS.iter().any(|silenced| {
-        target == *silenced
-            || target
-                .strip_prefix(silenced)
-                .is_some_and(|rest| rest.starts_with("::"))
-    })
+/// Installs logging from `RUST_LOG` and `GUARDIAN_LOG_FORMAT` (`text` by
+/// default, `json` for log pipelines). HTTP-client and AWS SDK internals are
+/// never logged; see `guardian_logging::SILENCED_TARGETS`.
+pub fn init_logging() -> Result<(), String> {
+    let settings = log_settings(|name| std::env::var(name).ok())?;
+    guardian_logging::init(&settings).map_err(|e| e.to_string())
 }
 
-/// `ansi` colors the output; pass whether the writer is a terminal, so log
-/// collectors (CloudWatch, journald) get plain text their filters can match.
-pub fn log_layer<S, W>(
-    configured: Option<&str>,
-    writer: W,
-    ansi: bool,
-) -> impl tracing_subscriber::Layer<S> + Send + Sync
-where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
-{
-    use tracing_subscriber::Layer;
-    use tracing_subscriber::filter::{FilterExt, filter_fn};
-    let configured = configured
-        .and_then(|raw| tracing_subscriber::EnvFilter::try_new(raw).ok())
-        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"));
-    let never_http_clients = filter_fn(|metadata| !is_silenced(metadata.target()));
-    tracing_subscriber::fmt::layer()
-        .with_writer(writer)
-        .with_ansi(ansi)
-        .with_filter(configured.and(never_http_clients))
-}
-
-pub fn init_logging(configured: Option<&str>) {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-    tracing_subscriber::registry()
-        .with(log_layer(
-            configured,
-            std::io::stdout,
-            std::io::IsTerminal::is_terminal(&std::io::stdout()),
-        ))
-        .init();
+pub fn log_settings(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<guardian_logging::LogSettings, String> {
+    guardian_logging::LogSettings::from_lookup(lookup, guardian_logging::LogFormat::Text)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -417,32 +368,36 @@ mod tests {
     }
 
     #[test]
-    fn silenced_targets_match_whole_path_segments_only() {
-        assert!(is_silenced("hyper"));
-        assert!(is_silenced("hyper::client"));
-        assert!(is_silenced("hyper_util::client::legacy"));
-        assert!(!is_silenced("hyperloop"));
-        assert!(!is_silenced("coordinator_server"));
-    }
-
-    #[test]
     fn http_client_logs_stay_off_even_at_trace() {
         use tracing_subscriber::layer::SubscriberExt;
-        for configured in [
-            Some("trace"),
-            Some("hyper_util=trace,info"),
-            Some("reqwest::connect=trace,hyper_util::client::legacy=trace,h2::codec=trace,info"),
-            Some("rustls::client=trace,hyper::proto=trace,info"),
-            None,
+        for (rust_log, format) in [
+            (Some("trace"), "text"),
+            (Some("hyper_util=trace,info"), "json"),
+            (
+                Some(
+                    "reqwest::connect=trace,hyper_util::client::legacy=trace,h2::codec=trace,info",
+                ),
+                "text",
+            ),
+            (Some("rustls::client=trace,hyper::proto=trace,info"), "json"),
+            (None, "text"),
         ] {
+            let settings = log_settings(|name| match name {
+                "RUST_LOG" => rust_log.map(str::to_string),
+                "GUARDIAN_LOG_FORMAT" => Some(format.to_string()),
+                _ => None,
+            })
+            .unwrap();
             let captured = Captured::default();
             let writer = captured.clone();
-            let subscriber = tracing_subscriber::registry().with(log_layer(
-                configured,
-                move || writer.clone(),
-                false,
-            ));
-            tracing::subscriber::with_default(subscriber, || {
+            let mut settings = settings;
+            settings.ansi = false;
+            let layer =
+                guardian_logging::layer::<tracing_subscriber::Registry, _>(&settings, move || {
+                    writer.clone()
+                })
+                .unwrap();
+            tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
                 tracing::error!(target: "hyper", "http://secret-host:1/");
                 tracing::error!(target: "hyper::proto::h1", "http://secret-host:1/");
                 tracing::error!(target: "hyper_util::client::legacy::pool", "http://secret-host:1/");
@@ -454,12 +409,19 @@ mod tests {
                 tracing::info!(target: "coordinator_server", "kept line");
             });
             let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-            assert!(!text.contains("secret-host"), "{configured:?}: {text}");
-            assert!(text.contains("kept line"), "{configured:?}: {text}");
+            assert!(!text.contains("secret-host"), "{rust_log:?}: {text}");
+            assert!(text.contains("kept line"), "{rust_log:?}: {text}");
             assert!(
                 !text.contains('\u{1b}'),
                 "no color codes in collected logs: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unknown_log_format_stops_startup() {
+        let err = log_settings(|name| (name == "GUARDIAN_LOG_FORMAT").then(|| "jsno".to_string()))
+            .unwrap_err();
+        assert!(err.contains("GUARDIAN_LOG_FORMAT"), "{err}");
     }
 }

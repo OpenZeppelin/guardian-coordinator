@@ -82,8 +82,18 @@ impl MetricsConfig {
     }
 }
 
+/// Gauges not set for this long leave the scrape. Every refreshed gauge is set
+/// each `REFRESH_EVERY`, so if the refresher stops, `coordinator_build_info`
+/// and the health and pool gauges disappear instead of freezing at their last
+/// value, and the CloudWatch heartbeat alarm sees it.
+pub const GAUGE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub fn install() -> Result<PrometheusHandle, String> {
     PrometheusBuilder::new()
+        .idle_timeout(
+            metrics_util::MetricKindMask::GAUGE,
+            Some(GAUGE_IDLE_TIMEOUT),
+        )
         .set_buckets_for_metric(Matcher::Suffix("duration_seconds".into()), DURATION_BUCKETS)
         .map_err(|e| e.to_string())?
         .install_recorder()
@@ -202,6 +212,7 @@ pub fn spawn_refresher(health: Arc<HealthRegistry>, pool: PgPool, handle: Promet
         loop {
             ticker.tick().await;
             handle.run_upkeep();
+            metrics::gauge!(telemetry::BUILD_INFO).set(1.0);
             health.export_gauges(chrono::Utc::now());
             let status = pool.status();
             metrics::gauge!(telemetry::DB_POOL_CONNECTIONS).set(status.size as f64);

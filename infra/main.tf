@@ -1,0 +1,195 @@
+# The coordinator's stack, built from the guardian-commons Terraform modules.
+# Module sources point at a guardian-commons checkout next to this repository
+# (the same layout the Rust workspace uses); switch them to tagged git sources
+# when guardian-commons is published.
+
+locals {
+  is_prod    = var.stage == "prod"
+  config_dir = "/etc/guardian/config"
+  http_port  = 3100
+
+  # Until the first image is mirrored, the task definition needs some pinned
+  # image; with start_service = false no task ever runs it.
+  placeholder_image = "public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+
+  autoscaling = var.start_service && var.capacity.max > var.capacity.min ? {
+    min_capacity = var.capacity.min
+    max_capacity = var.capacity.max
+  } : null
+
+  # Settings the stack owns. extra_environment may not override them.
+  managed_environment = merge(
+    {
+      GUARDIAN_HTTP_ADDR     = "0.0.0.0:${local.http_port}"
+      GUARDIAN_DEPLOYMENT_ID = var.deployment_id
+      # Rate limits are per task; dividing by the most tasks that can run keeps
+      # the stack-wide limit at the configured value.
+      GUARDIAN_MAX_REPLICAS = tostring(var.capacity.max)
+    },
+    contains(keys(local.ready), "stellar") ? { GUARDIAN_STELLAR_CONFIG = "${local.config_dir}/stellar.json" } : {},
+    contains(keys(local.ready), "evm") ? { GUARDIAN_EVM_CONFIG = "${local.config_dir}/evm.json" } : {},
+    !contains(keys(local.ready), "operators") ? {} : {
+      GUARDIAN_OPERATOR_ALLOWLIST_PATH = "${local.config_dir}/operators.json"
+      GUARDIAN_OPERATOR_ORIGINS        = join(",", var.operators.origins)
+    },
+    length(var.cors_allowed_origins) == 0 ? {} : { GUARDIAN_CORS_ALLOWED_ORIGINS = join(",", var.cors_allowed_origins) },
+    var.max_active_proposals_per_account == null ? {} : { GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT = tostring(var.max_active_proposals_per_account) },
+    var.storage_encryption ? { GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID = aws_secretsmanager_secret.storage_key[0].arn } : {},
+  )
+
+  # Never set through extra_environment: secrets, settings that weaken any
+  # deployed stack, and in prod turning the rate limits off.
+  forbidden_environment = concat(local.is_prod ? ["GUARDIAN_RATE_LIMIT_ENABLED"] : [], [
+    "GUARDIAN_DATABASE_URL",
+    "GUARDIAN_STORAGE_ENCRYPTION_KEY",
+    "GUARDIAN_STORAGE_ENCRYPTION_KEY_ID",
+    "GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE",
+    "GUARDIAN_METRICS_BEARER_TOKEN",
+    "GUARDIAN_INSECURE_COOKIES",
+  ])
+}
+
+module "kms" {
+  source = "../../guardian-commons/terraform/modules/kms"
+  name   = var.name
+}
+
+module "network" {
+  source             = "../../guardian-commons/terraform/modules/network"
+  name               = var.name
+  kms_key_arn        = module.kms.key_arn
+  single_nat_gateway = var.throwaway
+}
+
+module "postgres" {
+  source              = "../../guardian-commons/terraform/modules/postgres"
+  name                = var.name
+  vpc_id              = module.network.vpc_id
+  subnet_ids          = module.network.database_subnet_ids
+  kms_key_arn         = module.kms.key_arn
+  ca_bundle_pem       = file("${path.root}/${var.ca_bundle_file}")
+  multi_az            = !var.throwaway
+  deletion_protection = !var.throwaway
+  skip_final_snapshot = var.throwaway
+  instance_class      = var.database_instance_class
+}
+
+module "ecr" {
+  source         = "../../guardian-commons/terraform/modules/ecr"
+  name           = var.name
+  kms_key_arn    = module.kms.key_arn
+  push_role_arns = var.github == null ? [] : [module.deploy_role[0].role_arn]
+}
+
+module "service" {
+  source             = "../../guardian-commons/terraform/modules/service"
+  name               = var.name
+  vpc_id             = module.network.vpc_id
+  public_subnet_ids  = module.network.public_subnet_ids
+  private_subnet_ids = module.network.private_subnet_ids
+  kms_key_arn        = module.kms.key_arn
+  image              = coalesce(var.image, local.placeholder_image)
+  container_port     = local.http_port
+  cpu                = var.task_size.cpu
+  memory             = var.task_size.memory
+  certificate_arn    = var.certificate_arn
+  ingress_cidrs      = var.ingress_cidrs
+  health_check_path  = "/ready"
+  egress_ports       = var.egress_ports
+
+  environment = merge(var.extra_environment, local.managed_environment, local.metrics_environment)
+  secrets = {
+    GUARDIAN_DATABASE_URL = module.postgres.database_url_secret
+  }
+  files     = local.files
+  ca_bundle = module.postgres.ca_bundle
+  metrics_sidecar = {
+    namespace           = local.metrics_namespace
+    port                = local.metrics_port
+    histogram_metrics   = local.histogram_metrics
+    metric_declarations = local.metric_declarations
+  }
+  extra_security_group_ids = [module.postgres.client_security_group_id]
+  task_role_policies       = var.storage_encryption ? { read-storage-key = data.aws_iam_policy_document.read_storage_key[0].json } : {}
+
+  desired_count                     = var.start_service ? var.capacity.min : 0
+  autoscaling                       = local.autoscaling
+  load_balancer_deletion_protection = !var.throwaway
+  force_destroy_access_logs         = var.throwaway
+  # The alarms are created after the service (they need its load balancer),
+  # so they gate deployments only from the apply after the first one.
+  deployment_alarm_names = var.gate_deployments_on_alarms ? ["${var.name}-target-5xx-rate"] : []
+}
+
+module "alerting" {
+  source                   = "../../guardian-commons/terraform/modules/alerting"
+  name                     = var.name
+  kms_key_arn              = module.kms.key_arn
+  slack                    = var.slack
+  email_addresses          = var.alarm_emails
+  load_balancer_arn_suffix = module.service.load_balancer_arn_suffix
+  target_group_arn_suffix  = module.service.target_group_arn_suffix
+  cluster_name             = module.service.cluster_name
+  service_name             = module.service.service_name
+  log_group_name           = module.service.log_group_name
+  db_instance_identifier   = module.postgres.instance_identifier
+  metrics_heartbeat        = { namespace = local.metrics_namespace, metric_name = "coordinator_build_info" }
+}
+
+module "deploy_role" {
+  count           = var.github == null ? 0 : 1
+  source          = "../../guardian-commons/terraform/modules/github-oidc"
+  create_provider = var.github.create_provider
+  role_name       = "${var.name}-deploy"
+  repository      = var.github.repository
+  environment     = var.github.environment
+  # The Deploy workflow's plan job runs here without reviewers and publishes
+  # the plan; reviewers of the protected environment approve the apply job.
+  additional_environments = [coalesce(var.github.plan_environment, "${var.github.environment}-plan")]
+  workflow_path           = ".github/workflows/deploy.yml"
+  workflow_refs           = var.github.workflow_refs
+  state_bucket_arn        = var.github.state_bucket_arn
+  state_key_prefix        = "${var.name}/"
+  state_kms_key_arn       = var.github.state_kms_key
+  policy_arns             = var.github.policy_arns
+}
+
+# Plan-time checks on the whole stack's inputs.
+resource "terraform_data" "checks" {
+  input = var.name
+
+  lifecycle {
+    precondition {
+      condition     = length(setintersection(toset(keys(var.extra_environment)), toset(local.forbidden_environment))) == 0
+      error_message = "extra_environment may not set ${join(", ", local.forbidden_environment)}."
+    }
+    precondition {
+      condition     = length(setintersection(toset(keys(var.extra_environment)), toset(concat(keys(local.managed_environment), keys(local.metrics_environment), ["GUARDIAN_METRICS_PATH", "GUARDIAN_METRICS_BEARER_TOKEN"])))) == 0
+      error_message = "extra_environment may not override what the stack sets: ${join(", ", sort(concat(keys(local.managed_environment), keys(local.metrics_environment), ["GUARDIAN_METRICS_PATH"])))}."
+    }
+    precondition {
+      condition     = alltrue([for k in keys(var.extra_environment) : startswith(k, "GUARDIAN_") || k == "RUST_LOG"])
+      error_message = "extra_environment takes only GUARDIAN_* settings and RUST_LOG."
+    }
+    precondition {
+      condition     = !var.start_service || var.image != null
+      error_message = "start_service needs image: the deploy workflow passes the digest it mirrored to ECR."
+    }
+    precondition {
+      condition     = var.image == null || can(regex("^${module.ecr.repository_url}@sha256:[0-9a-f]{64}$", var.image))
+      error_message = "image must be this stack's ECR repository (${module.ecr.repository_url}) pinned by digest."
+    }
+    precondition {
+      condition     = !var.start_service || !var.storage_encryption || local.current_versions.storage_key != null
+      error_message = "${local.secret_names.storage_key} does not exist or holds no value. On a first apply set start_service = false; otherwise put the key document (docs/DEPLOY.md). Encryption is a first-apply choice: a database with plaintext rows refuses it."
+    }
+    precondition {
+      condition     = !var.start_service || length(setintersection(toset(keys(local.ready)), var.families)) > 0
+      error_message = "No network configuration secret holds a value; the server would serve no family. Put at least one of: ${join(", ", [for f in var.families : local.secret_names[f]])}."
+    }
+    precondition {
+      condition     = !local.is_prod || var.capacity.min >= 2
+      error_message = "prod runs at least two tasks."
+    }
+  }
+}

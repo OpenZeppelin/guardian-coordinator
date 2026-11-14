@@ -198,6 +198,14 @@ pub async fn sweep_auth(url: &CredentialUrl) -> Result<Option<AuthSwept>, String
 pub async fn sweep_family<N: Network>(url: &CredentialUrl, network: &N) {
     for name in network.networks() {
         let cutoff = network.expiry_cutoff(&name).await.map_err(|_| ());
+        if cutoff.is_err() {
+            // The network's clock could not be read, so nothing can be
+            // judged expired; counted as a failure, because expired
+            // proposals pile up while it lasts.
+            sweep_run(N::FAMILY, &name, "failed");
+            tracing::warn!(family = N::FAMILY, network = %name, "proposal sweep failed: the expiry cutoff could not be read");
+            continue;
+        }
         match sweep_proposals(url, N::FAMILY, &name, cutoff).await {
             Ok(Outcome::Swept(deleted)) => {
                 sweep_run(N::FAMILY, &name, "swept");
@@ -249,14 +257,21 @@ pub fn spawn_auth_sweeper(url: CredentialUrl, config: SweepConfig) {
                         .increment(swept.challenges);
                     metrics::counter!(telemetry::SWEEP_DELETED, "kind" => "sessions")
                         .increment(swept.sessions);
+                    sweep_run("core", "auth", "swept");
                     tracing::info!(
                         challenges = swept.challenges,
                         sessions = swept.sessions,
                         "session sweep finished"
                     )
                 }
-                Ok(None) => tracing::info!("session sweep skipped"),
-                Err(error) => tracing::warn!(%error, "session sweep failed"),
+                Ok(None) => {
+                    sweep_run("core", "auth", "skipped");
+                    tracing::info!("session sweep skipped")
+                }
+                Err(error) => {
+                    sweep_run("core", "auth", "failed");
+                    tracing::warn!(%error, "session sweep failed")
+                }
             }
         }
     });

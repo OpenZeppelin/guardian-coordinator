@@ -229,6 +229,7 @@ async fn the_scrape_covers_every_family_and_carries_no_identifiers() {
         "coordinator_lifecycle_reads_refused_total",
         "coordinator_rpc_identity_mismatches_total",
         "coordinator_operator_actions_total",
+        "coordinator_build_info",
     ] {
         assert!(text.contains(name), "{name} missing from the scrape");
     }

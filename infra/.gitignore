@@ -1,0 +1,7 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+backend_override.tf
+crash.log
+# Root modules commit .terraform.lock.hcl so every run uses the same provider builds.

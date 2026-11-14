@@ -13,6 +13,7 @@ async-trait.workspace = true
 subtle.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+metrics-util.workspace = true
 rustls.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
