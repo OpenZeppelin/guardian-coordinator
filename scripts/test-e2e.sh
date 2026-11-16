@@ -25,4 +25,7 @@ export COORDINATOR_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:${port}
 export COORDINATOR_TEST_RPC_TIMEOUT_SECS="${COORDINATOR_TEST_RPC_TIMEOUT_SECS:-5}"
 
 cd "${root}"
-cargo test -p coordinator-server -- --ignored "$@"
+# Arguments go to the test binary (test name filters); cargo options such as
+# --no-fail-fast go in CARGO_TEST_ARGS.
+# shellcheck disable=SC2086
+cargo test -p coordinator-server ${CARGO_TEST_ARGS:-} -- --ignored "$@"
