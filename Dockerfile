@@ -2,7 +2,7 @@
 # the compromised eMudhra intermediates.
 ARG MIN_CA_CERTIFICATES_VERSION=20250419~deb12u2
 
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
+FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS builder
 ARG MIN_CA_CERTIFICATES_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libpq-dev \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "$MIN_CA_CERTIFICATES_VERSION" \
