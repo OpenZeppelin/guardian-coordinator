@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coordinator smoke page</title>
+  <script type="importmap">
+    { "imports": { "@noble/hashes/": "/vendor/noble-hashes/" } }
+  </script>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 1100px; }
+    section { border: 1px solid #ccc; border-radius: 6px; padding: 12px; margin-bottom: 12px; }
+    h2 { margin: 0 0 8px; font-size: 16px; }
+    button { margin: 2px 4px 2px 0; }
+    pre { background: #f5f5f5; padding: 8px; overflow: auto; max-height: 420px; white-space: pre-wrap; }
+    .ok { color: #176f2c; } .fail { color: #b3261e; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111; color: #ddd; } pre { background: #1d1d1d; } section { border-color: #444; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Coordinator smoke page</h1>
+  <p>Local fixture accounts and keys; for checking the coordinator and its clients in a browser. Not for real keys.</p>
+
+  <section>
+    <h2>Coordinator</h2>
+    <button data-action="status">Status</button>
+    <span id="families"></span>
+  </section>
+
+  <section>
+    <h2>Stellar (<span id="stellar-account"></span>)</h2>
+    <button data-action="stellar-login">Log in a, passkey, wallet</button>
+    <button data-action="stellar-register">Register account</button>
+    <button data-action="stellar-create">Create proposal (a)</button>
+    <button data-action="stellar-approve-passkey">Approve (passkey)</button>
+    <button data-action="stellar-approve-wallet">Approve (wallet)</button>
+    <button data-action="stellar-list">List</button>
+    <button data-action="stellar-bundle">Executable bundle</button>
+    <button data-action="stellar-cancel">Cancel (a)</button>
+    <button data-action="stellar-logout">Log out</button>
+    <button data-action="stellar-flow"><b>Run the whole flow</b></button>
+  </section>
+
+  <section>
+    <h2>EVM (<span id="evm-account"></span>)</h2>
+    <button data-action="evm-login">Log in signers 0, 1, 2</button>
+    <button data-action="evm-wallet-login">Log in a browser wallet</button>
+    <button data-action="evm-register">Register account</button>
+    <button data-action="evm-create">Create proposal (0)</button>
+    <button data-action="evm-approve">Approve (1)</button>
+    <button data-action="evm-list">List</button>
+    <button data-action="evm-bundle">Executable bundle</button>
+    <button data-action="evm-cancel">Cancel (0)</button>
+    <button data-action="evm-logout">Log out</button>
+    <button data-action="evm-flow"><b>Run the whole flow</b></button>
+  </section>
+
+  <p id="result"></p>
+  <pre id="log"></pre>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

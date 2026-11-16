@@ -55,6 +55,12 @@ guardian-commons `observability/local`) with the coordinator dashboard
 `LOAD_OBSERVE=1 scripts/load-local.sh` runs the load test with metrics exposed
 to it.
 
+Try it in a browser: `scripts/smoke-web.sh` starts local Stellar and Anvil,
+Postgres and the coordinator, and serves a smoke page
+(`examples/smoke-web/`) that logs in, registers, creates, approves, lists and
+cancels proposals for both families through the TypeScript clients. It has no
+npm dependencies of its own.
+
 Adding a chain family: `docs/ADDING_A_NETWORK.md`.
 
 Operating it: `docs/CONFIGURATION.md` (every setting), `docs/DEPLOY.md` (the

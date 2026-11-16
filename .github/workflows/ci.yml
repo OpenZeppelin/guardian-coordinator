@@ -340,10 +340,13 @@ jobs:
       - name: Run the Stellar TypeScript client against the server on local Stellar, in Node and Chromium
         run: ./scripts/test-stellar-client.sh
 
+      - name: Run both families' flows from the smoke page in Chromium
+        run: ./scripts/smoke-web.sh --check
+
       - name: Show server and chain logs
         if: failure()
         run: |
-          tail -n 200 target/evm-client-server.log target/stellar-client-server.log target/anvil.log 2>/dev/null || true
+          tail -n 200 target/evm-client-server.log target/stellar-client-server.log target/smoke-web/server.log target/anvil.log 2>/dev/null || true
           docker logs --tail 200 coordinator-stellar-local 2>/dev/null || true
 
       - name: Upload Playwright traces

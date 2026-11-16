@@ -33,6 +33,7 @@ an acceptance test breaks it), `family_lists.rs` and `family_dependencies.rs`.
 | Handlers, stores, sessions, families, startup (anything a request reaches) | `scripts/test-e2e.sh` (Docker: local Stellar, Anvil and Postgres; about 5 minutes). Arguments filter tests by name; cargo options go in `CARGO_TEST_ARGS`, for example `CARGO_TEST_ARGS=--no-fail-fast scripts/test-e2e.sh` |
 | Migrations, schema, store SQL, Postgres TLS | `scripts/check-schema.sh`, `scripts/test-postgres.sh`, `scripts/test-postgres-tls.sh` |
 | Request or response shapes, error codes | `cargo run -q -p coordinator-server --bin gen-openapi -- --check` (drop `--check` to regenerate `docs/openapi/`), then the TypeScript rows; follow `coordinator-contract-change` |
+| `examples/smoke-web/`, or client behavior in a browser | `scripts/smoke-web.sh --check` (both flows in headless Chromium) |
 | `packages/` (TypeScript clients) | `npm ci`, `npm run typecheck`, `npm run build`, `npm test`; against a server: `scripts/test-evm-client.sh`, `scripts/test-stellar-client.sh` (Chromium via Playwright) |
 | Soroban RPC client (`crates/stellar/src/rpc.rs`) | `scripts/test-stellar-local.sh` |
 | `infra/` | `terraform -chdir=infra fmt -check -recursive`, `terraform -chdir=infra init -backend=false -input=false -lockfile=readonly` (as CI; never commit a rewritten `.terraform.lock.hcl` by accident), `terraform -chdir=infra validate`, `terraform -chdir=infra test` |
