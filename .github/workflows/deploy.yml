@@ -13,7 +13,7 @@ name: Deploy
 # (output deploy_role_arn) and AWS_REGION. The role trusts only this workflow
 # file, in these two environments, at the refs the stack allows
 # (docs/DEPLOY.md). guardian-commons (modules and bin/tf) is checked out at
-# the commit in infra/COMMONS_REF, so a deploy runs only reviewed code.
+# the commit in COMMONS_REF, so a deploy runs only reviewed code.
 
 on:
   workflow_dispatch:
@@ -23,7 +23,7 @@ on:
         required: true
         type: string
       digest:
-        description: Image digest (sha256:...) published by the Image workflow for this commit or an earlier one on it (a rollback)
+        description: Image digest (sha256:...) published and attested by the Image workflow for this commit or an earlier one on it (a rollback)
         required: true
         type: string
 
@@ -57,6 +57,7 @@ jobs:
       contents: read
       id-token: write
       packages: read
+      attestations: read
     outputs:
       image: ${{ steps.mirror.outputs.image }}
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
@@ -78,18 +79,10 @@ jobs:
           # Full history, to check that the image's commit is on this one.
           fetch-depth: 0
 
-      - name: Read the pinned guardian-commons commit
-        id: commons
-        run: |
-          ref=$(tr -d '[:space:]' < infra/COMMONS_REF)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::infra/COMMONS_REF must be a full commit SHA"; exit 1; }
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
         with:
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
-          ref: ${{ steps.commons.outputs.ref }}
 
       - name: Install Terraform and crane (checksum-pinned)
         run: |
@@ -103,14 +96,34 @@ jobs:
           rm terraform.zip crane.tar.gz
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Check the image was built from this commit or an earlier one on it
+      - name: Check the run's ref
+        run: |
+          # Prod's deploy role trusts only release tags (refs/tags/v*); a tag
+          # must also point at a commit on main.
+          if [[ "$GITHUB_REF" == refs/tags/* ]] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF is not on main"
+            exit 1
+          fi
+
+      - name: Verify the image's build provenance
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          revision=$(crane config "$SOURCE_IMAGE@$DIGEST" | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+          # Signed by this repository's Image workflow running on main or a
+          # release tag (the certificate identity pins file and ref), and the
+          # commit is read from the certificate, which Fulcio fills from the
+          # workflow's OIDC token; the predicate is written by the workflow
+          # itself and is not trusted for it.
+          identity="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/image\\.yml@refs/(heads/main|tags/v[0-9]+\\.[0-9]+\\.[0-9]+)$"
+          revision=$(gh attestation verify "oci://$SOURCE_IMAGE@$DIGEST" \
+              --repo "$GITHUB_REPOSITORY" \
+              --cert-identity-regex "$identity" \
+              --format json \
+            | jq -r '[.[].verificationResult.signature.certificate.sourceRepositoryDigest // empty] | first // empty')
           if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$revision" "$GITHUB_SHA"; then
-            echo "::error::$SOURCE_IMAGE@$DIGEST was built from '${revision:-unknown}', which is not $GITHUB_SHA or an earlier commit on it"
+            echo "::error::$SOURCE_IMAGE@$DIGEST has no provenance from this repository's Image workflow for $GITHUB_SHA or an earlier commit on it (found '${revision:-none}')"
             exit 1
           fi
           if [[ "$revision" != "$GITHUB_SHA" ]]; then
@@ -190,18 +203,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read the pinned guardian-commons commit
-        id: commons
-        run: |
-          ref=$(tr -d '[:space:]' < infra/COMMONS_REF)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::infra/COMMONS_REF must be a full commit SHA"; exit 1; }
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
         with:
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
-          ref: ${{ steps.commons.outputs.ref }}
 
       - name: Install Terraform (checksum-pinned)
         run: |

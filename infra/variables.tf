@@ -67,6 +67,10 @@ variable "operators" {
     origins = optional(list(string), [])
   })
   default = null
+  validation {
+    condition     = var.operators == null || alltrue([for o in try(var.operators.origins, []) : startswith(o, "https://")])
+    error_message = "operator origins must be https."
+  }
 }
 
 variable "storage_encryption" {
@@ -85,6 +89,10 @@ variable "cors_allowed_origins" {
   description = "GUARDIAN_CORS_ALLOWED_ORIGINS: the wallet front ends allowed to call the API from a browser."
   type        = list(string)
   default     = []
+  validation {
+    condition     = alltrue([for o in var.cors_allowed_origins : startswith(o, "https://")])
+    error_message = "CORS origins must be https."
+  }
 }
 
 variable "max_active_proposals_per_account" {

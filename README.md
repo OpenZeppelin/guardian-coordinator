@@ -32,6 +32,24 @@ scripts/test-testnet-stellar.sh   # passkey and delegated scenarios on Stellar t
 scripts/test-evm-real.sh          # EVM flow against the deployed OpenZeppelin account contracts on a local fork of Sepolia; needs a Sepolia RPC (EVM_SEPOLIA_RPC_URL, a public one by default)
 ```
 
+`scripts/load-local.sh [--users N] [--duration S] [--warmup S]` is the load
+test: a release build against a fresh Postgres and the Anvil fixture, rate
+limits off, with virtual users each running create, approve, executable,
+cancel and list through the TypeScript client (`loadtest/run.ts`). It writes
+per-operation successful requests per second, p50/p95/p99 and error codes to
+`target/loadtest/`, and exits 1 when over 1% of requests fail. Every user works
+on the fixture's single account, so writes serialise on that account: it
+measures one very busy account, with client, server, database and chain on one
+machine. On an Apple M5 laptop (10 cores) a 15-second run at 5 users gave about
+123 lifecycles per second, and a 60-second run at 50 users about 174 (870
+requests per second) with p95 at 39 to 58 ms for reads and 141 to 150 ms for
+create and approve. Use it to compare builds, not to size production. Pointing
+it at another deployment (`COORDINATOR_URL`) needs that deployment's rate
+limits off, which `GUARDIAN_ENV=prod` refuses, so only dev stacks.
+
+Operating it: `docs/DEPLOY.md` (the AWS stack and deploys) and
+`docs/RUNBOOK.md` (alarms, backups, restore).
+
 Qualification checks the shipped image instead of the code in a test process:
 `qualification/stack/run.sh --profile deterministic` (or `--profile live
 --network evm-sepolia-fork|stellar-testnet`) builds the image, runs it against
@@ -47,6 +65,15 @@ CI (`.github/workflows/ci.yml`) runs all of these except the testnet script and 
 every pull request and push to `main`, with the Stellar CLI, Foundry, the quickstart image and
 tla2tools pinned to the versions used locally. The testnet script runs from
 the manual `Testnet Stellar` workflow.
+
+`GUARDIAN_ENV=prod` (case-insensitive; `dev` or unset otherwise; any other
+value is a startup error, where Guardian would treat it as dev) logs JSON by default and refuses to
+start, listing every reason at once, unless: the database URL uses
+`sslmode=verify-full`; `GUARDIAN_INSECURE_COOKIES` is unset; rate limits are on;
+`GUARDIAN_MAX_REPLICAS` is set and no rate limit is below it; at least one
+network is configured; storage encryption is configured; and every CORS
+origin, and every operator origin when the operator API is on, is `https://`. The AWS stack (`infra/`) sets it for staging and
+prod.
 
 Running the server needs `GUARDIAN_DATABASE_URL` and `GUARDIAN_DEPLOYMENT_ID`;
 `GUARDIAN_STELLAR_CONFIG` and `GUARDIAN_EVM_CONFIG` point at JSON files of

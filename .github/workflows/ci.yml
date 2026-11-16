@@ -73,15 +73,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read the pinned guardian-commons commit
-        id: commons
-        run: echo "ref=$(tr -d '[:space:]' < infra/COMMONS_REF)" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout guardian-commons (the commit deploys use)
+      - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
         with:
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
-          ref: ${{ steps.commons.outputs.ref }}
 
       - name: Install Terraform (checksum-pinned)
         run: |

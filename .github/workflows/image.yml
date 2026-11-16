@@ -67,6 +67,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Signed build provenance: the Deploy workflow verifies it instead of
+      # trusting the image's own revision label.
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -77,6 +83,22 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check a release tag before publishing under it
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$version" ]]; then
+            echo "::error::tag $TAG must be vX.Y.Z matching the workspace version $version (Cargo.toml), which /status reports"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG is not on main"
+            exit 1
+          fi
 
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
@@ -104,6 +126,7 @@ jobs:
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and push
+        id: push
         uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
         with:
           context: .
@@ -114,3 +137,46 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: GUARDIAN_GIT_COMMIT=${{ github.sha }}
           cache-from: type=gha
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/openzeppelin/guardian-coordinator
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    name: Release ${{ github.ref_name }}
+    needs: publish
+    if: github.repository_owner == 'OpenZeppelin' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "Image: \`ghcr.io/openzeppelin/guardian-coordinator@$DIGEST\`"
+            echo
+            echo "guardian-commons: \`$(tr -d '[:space:]' < COMMONS_REF)\`"
+            echo
+            echo "Verify: \`gh attestation verify oci://ghcr.io/openzeppelin/guardian-coordinator@$DIGEST --repo $GITHUB_REPOSITORY\`"
+          } > notes.md
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md --generate-notes

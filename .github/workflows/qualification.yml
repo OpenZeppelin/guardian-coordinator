@@ -58,10 +58,15 @@ jobs:
           path: guardian-coordinator
           persist-credentials: false
 
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: echo "ref=$(tr -d '[:space:]' < COMMONS_REF)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout guardian-commons
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           repository: OpenZeppelin/guardian-commons
+          ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false
@@ -135,10 +140,15 @@ jobs:
           path: guardian-coordinator
           persist-credentials: false
 
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: echo "ref=$(tr -d '[:space:]' < COMMONS_REF)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout guardian-commons
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           repository: OpenZeppelin/guardian-commons
+          ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false
@@ -216,10 +226,15 @@ jobs:
           path: guardian-coordinator
           persist-credentials: false
 
+      - name: Read the pinned guardian-commons commit
+        id: commons
+        run: echo "ref=$(tr -d '[:space:]' < COMMONS_REF)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout guardian-commons
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           repository: OpenZeppelin/guardian-commons
+          ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false

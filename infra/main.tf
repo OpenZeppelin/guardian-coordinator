@@ -20,7 +20,10 @@ locals {
   # Settings the stack owns. extra_environment may not override them.
   managed_environment = merge(
     {
-      GUARDIAN_HTTP_ADDR     = "0.0.0.0:${local.http_port}"
+      GUARDIAN_HTTP_ADDR = "0.0.0.0:${local.http_port}"
+      # Staging runs the same startup checks as prod, so a setting prod would
+      # refuse fails there first.
+      GUARDIAN_ENV           = var.stage == "dev" ? "dev" : "prod"
       GUARDIAN_DEPLOYMENT_ID = var.deployment_id
       # Rate limits are per task; dividing by the most tasks that can run keeps
       # the stack-wide limit at the configured value.
@@ -37,9 +40,26 @@ locals {
     var.storage_encryption ? { GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID = aws_secretsmanager_secret.storage_key[0].arn } : {},
   )
 
+  # The server's rate-limit defaults (crates/core/src/limits), with any
+  # extra_environment override. GUARDIAN_ENV=prod refuses a limit below
+  # GUARDIAN_MAX_REPLICAS, so the plan refuses it first.
+  rate_limits = {
+    for name, default in {
+      GUARDIAN_RATE_BURST_PER_SEC           = 200
+      GUARDIAN_RATE_PER_MIN                 = 5000
+      GUARDIAN_RATE_VERIFY_PER_MIN          = 10
+      GUARDIAN_RATE_REGISTER_PER_MIN        = 10
+      GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN = 60
+    } : name => try(tonumber(var.extra_environment[name]), default)
+  }
+
   # Never set through extra_environment: secrets, settings that weaken any
-  # deployed stack, and in prod turning the rate limits off.
-  forbidden_environment = concat(local.is_prod ? ["GUARDIAN_RATE_LIMIT_ENABLED"] : [], [
+  # deployed stack, settings with their own checked variable, and outside dev
+  # turning the rate limits off.
+  forbidden_environment = concat(var.stage == "dev" ? [] : ["GUARDIAN_RATE_LIMIT_ENABLED"], [
+    # Set through cors_allowed_origins and operators, which check https.
+    "GUARDIAN_CORS_ALLOWED_ORIGINS",
+    "GUARDIAN_OPERATOR_ORIGINS",
     "GUARDIAN_DATABASE_URL",
     "GUARDIAN_STORAGE_ENCRYPTION_KEY",
     "GUARDIAN_STORAGE_ENCRYPTION_KEY_ID",
@@ -180,12 +200,22 @@ resource "terraform_data" "checks" {
       error_message = "image must be this stack's ECR repository (${module.ecr.repository_url}) pinned by digest."
     }
     precondition {
-      condition     = !var.start_service || !var.storage_encryption || local.current_versions.storage_key != null
-      error_message = "${local.secret_names.storage_key} does not exist or holds no value. On a first apply set start_service = false; otherwise put the key document (docs/DEPLOY.md). Encryption is a first-apply choice: a database with plaintext rows refuses it."
+      # try(): Terraform evaluates both sides of ||, and without encryption
+      # there is no storage_key entry.
+      condition     = !var.start_service || !var.storage_encryption || try(local.current_versions.storage_key, null) != null
+      error_message = "${lookup(local.secret_names, "storage_key", "The storage key secret")} does not exist or holds no value. On a first apply set start_service = false; otherwise put the key document (docs/DEPLOY.md). Encryption is a first-apply choice: a database with plaintext rows refuses it."
     }
     precondition {
       condition     = !var.start_service || length(setintersection(toset(keys(local.ready)), var.families)) > 0
       error_message = "No network configuration secret holds a value; the server would serve no family. Put at least one of: ${join(", ", [for f in var.families : local.secret_names[f]])}."
+    }
+    precondition {
+      condition     = var.stage == "dev" || alltrue([for name, value in local.rate_limits : value >= var.capacity.max])
+      error_message = "GUARDIAN_ENV=prod refuses a rate limit below GUARDIAN_MAX_REPLICAS (capacity.max = ${var.capacity.max}): ${join(", ", [for name, value in local.rate_limits : "${name}=${value}" if value < var.capacity.max])}. Raise those in extra_environment or lower capacity.max."
+    }
+    precondition {
+      condition     = var.stage == "dev" || var.storage_encryption
+      error_message = "staging and prod need storage_encryption: GUARDIAN_ENV=prod refuses to start without it."
     }
     precondition {
       condition     = !local.is_prod || var.capacity.min >= 2

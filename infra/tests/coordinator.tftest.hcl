@@ -243,3 +243,69 @@ run "the_metrics_endpoint_cannot_be_moved_off_loopback" {
   }
   expect_failures = [terraform_data.checks]
 }
+
+run "staging_and_prod_need_storage_encryption" {
+  command = plan
+  variables {
+    stage              = "staging"
+    storage_encryption = false
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "plain_http_origins_are_refused" {
+  command = plan
+  variables {
+    cors_allowed_origins = ["http://wallet.example"]
+  }
+  expect_failures = [var.cors_allowed_origins]
+}
+
+run "a_dev_stack_runs_without_storage_encryption" {
+  command = plan
+  variables {
+    stage              = "dev"
+    storage_encryption = false
+  }
+  assert {
+    condition     = !strcontains(module.service.container_definitions, "GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID") && strcontains(module.service.container_definitions, "\"GUARDIAN_ENV\",\"value\":\"dev\"")
+    error_message = "dev runs without encryption and without the production checks"
+  }
+}
+
+run "outside_dev_capacity_cannot_outgrow_the_rate_limits" {
+  command = plan
+  variables {
+    capacity = { min = 2, max = 12 }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "raised_limits_allow_more_tasks" {
+  command = plan
+  variables {
+    capacity          = { min = 2, max = 12 }
+    extra_environment = { GUARDIAN_RATE_VERIFY_PER_MIN = "24", GUARDIAN_RATE_REGISTER_PER_MIN = "24" }
+  }
+  assert {
+    condition     = strcontains(module.service.container_definitions, "\"GUARDIAN_MAX_REPLICAS\",\"value\":\"12\"")
+    error_message = "the replica count follows capacity.max"
+  }
+}
+
+run "staging_cannot_turn_rate_limits_off" {
+  command = plan
+  variables {
+    stage             = "staging"
+    extra_environment = { GUARDIAN_RATE_LIMIT_ENABLED = "false" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "origins_go_through_their_checked_variables" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_CORS_ALLOWED_ORIGINS = "http://wallet.example" }
+  }
+  expect_failures = [terraform_data.checks]
+}

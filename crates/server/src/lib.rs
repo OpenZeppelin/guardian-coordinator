@@ -1,3 +1,5 @@
+pub mod stage;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -141,7 +143,7 @@ impl AppConfig {
             )?,
             Err(_) => EvmConfig::default(),
         };
-        Ok(Self {
+        let config = Self {
             database_url: CredentialUrl::new(var("GUARDIAN_DATABASE_URL")?),
             pool_size: 16,
             session: SessionConfig::new(var("GUARDIAN_DEPLOYMENT_ID")?, !insecure)?,
@@ -188,7 +190,31 @@ impl AppConfig {
                     Err(_) => None,
                 },
             },
-        })
+        };
+        let lookup = |name: &str| std::env::var(name).ok();
+        if stage::Stage::from_lookup(lookup)? == stage::Stage::Prod {
+            let problems = stage::production_problems(&stage::ProductionInputs {
+                database_url: config.database_url.expose_secret(),
+                secure_cookies: config.session.secure_cookies,
+                rate_limits: &config.rate_limits,
+                max_replicas_set: lookup("GUARDIAN_MAX_REPLICAS").is_some(),
+                networks: config.stellar.networks.len() + config.evm.chains.len(),
+                storage_encrypted: config.storage_encryption.is_some(),
+                cors_origins: lookup("GUARDIAN_CORS_ALLOWED_ORIGINS"),
+                operator_origins: config
+                    .operator
+                    .as_ref()
+                    .and_then(|_| lookup("GUARDIAN_OPERATOR_ORIGINS")),
+            });
+            if !problems.is_empty() {
+                return Err(format!(
+                    "{} is prod, and the configuration is not safe for production:\n- {}",
+                    stage::STAGE_ENV,
+                    problems.join("\n- ")
+                ));
+            }
+        }
+        Ok(config)
     }
 }
 
@@ -332,18 +358,19 @@ pub fn openapi_documents() -> Vec<(&'static str, String)> {
 }
 
 /// Installs logging from `RUST_LOG` and `GUARDIAN_LOG_FORMAT` (`text` by
-/// default, `json` for log pipelines). HTTP-client and AWS SDK internals are
+/// default, `json` under `GUARDIAN_ENV=prod`). HTTP-client and AWS SDK internals are
 /// never logged; see `guardian_logging::SILENCED_TARGETS`.
 pub fn init_logging() -> Result<(), String> {
     let settings = log_settings(|name| std::env::var(name).ok())?;
     guardian_logging::init(&settings).map_err(|e| e.to_string())
 }
 
+/// `text` by default, `json` when `GUARDIAN_ENV=prod`.
 pub fn log_settings(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<guardian_logging::LogSettings, String> {
-    guardian_logging::LogSettings::from_lookup(lookup, guardian_logging::LogFormat::Text)
-        .map_err(|e| e.to_string())
+    let default = stage::Stage::from_lookup(&lookup)?.default_log_format();
+    guardian_logging::LogSettings::from_lookup(lookup, default).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -416,6 +443,25 @@ mod tests {
                 "no color codes in collected logs: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn prod_logs_json_unless_told_otherwise() {
+        let env = |format: Option<&'static str>| {
+            move |name: &str| match name {
+                "GUARDIAN_ENV" => Some("prod".to_string()),
+                "GUARDIAN_LOG_FORMAT" => format.map(str::to_string),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            log_settings(env(None)).unwrap().format,
+            guardian_logging::LogFormat::Json
+        );
+        assert_eq!(
+            log_settings(env(Some("text"))).unwrap().format,
+            guardian_logging::LogFormat::Text
+        );
     }
 
     #[test]

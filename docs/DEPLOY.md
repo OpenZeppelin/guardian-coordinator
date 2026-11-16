@@ -10,7 +10,7 @@ module enforces.
 The module sources point at a `guardian-commons` checkout next to this
 repository, like the Rust workspace. Switch them to tagged git sources when
 `guardian-commons` is published. CI and the Deploy workflow check out
-`guardian-commons` at the commit in `infra/COMMONS_REF`, so a deploy runs only
+`guardian-commons` at the commit in `COMMONS_REF` (repository root; the Rust build and the image use it too), so a deploy runs only
 module and `bin/tf` code this repository has reviewed; bump it in a pull
 request.
 
@@ -62,7 +62,8 @@ Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
    - two GitHub environments: `<env>-plan` without reviewers (its job plans
      and publishes the plan) and `<env>` with required reviewers (its job
      applies). Both hold the variables `AWS_DEPLOY_ROLE_ARN` (output
-     `deploy_role_arn`) and `AWS_REGION`. Restrict both to the `main` branch;
+     `deploy_role_arn`) and `AWS_REGION`. Restrict both to the `main` branch,
+     except prod's, which deploys from release tags: allow only `v*` tags there;
    - `github.policy_arns` in the tfvars must let the role plan and apply this
      stack, read secret versions, and push to ECR (`ecr:GetAuthorizationToken`
      plus the push actions; the repository policy already allows only this role
@@ -78,14 +79,15 @@ Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
 
 ## Deploying an image
 
-Run the `Deploy` workflow from `main` with the environment and the image
-digest that the `Image` workflow published. The workflow:
+Run the `Deploy` workflow with the environment and the image digest that the
+`Image` workflow published: from `main` for dev and staging, from a release
+tag for prod (below). The workflow:
 
-1. refuses an image whose `org.opencontainers.image.revision` is neither the
-   commit the workflow runs at nor an earlier commit on it. An earlier one is
-   a rollback: that image with the current infrastructure. The label is
-   checked, not a signed provenance, so whoever can push to the GHCR package
-   can satisfy it;
+1. verifies the image's signed build provenance (`gh attestation verify`,
+   signed by this repository's `Image` workflow) and refuses an image built
+   from any commit other than the one the workflow runs at or an earlier one
+   on it. An earlier one is a rollback: that image with the current
+   infrastructure. Run from a tag, the tag must point at a commit on `main`;
 2. copies the image by digest from GHCR to the stack's ECR repository (tag
    `sha256-<digest>`);
 3. plans in the `plan` job and writes the plan to the run summary;
@@ -97,6 +99,22 @@ digest that the `Image` workflow published. The workflow:
    count is raised by Application Auto Scaling after the ECS deployment the
    apply waits on, so on the first start (and whenever `capacity.min` grows)
    a crash-looping task would otherwise leave the workflow green.
+
+## Releases
+
+Every image the `Image` workflow publishes (pushes to `main` and `v*` tags)
+carries a signed build-provenance attestation. A release is a `vX.Y.Z` tag on a
+commit on `main`, matching the workspace version in `Cargo.toml` (which
+`/status` reports); the workflow then creates the GitHub release with the image
+digest and the pinned guardian-commons commit.
+
+Prod deploys from release tags only: set the prod stack's
+`github.workflow_refs = ["refs/tags/v*"]`, and protect `v*` tags with a GitHub
+tag ruleset (who may create them, no updates or deletions). Dev and staging
+keep `["refs/heads/main"]`.
+
+Artifact attestations for a private repository need GitHub Enterprise Cloud;
+without it the `Image` workflow's attest step fails, and so does every deploy.
 
 ## Changing a configuration secret
 
@@ -175,11 +193,20 @@ alarms report that state.
 Each task opens up to 16 pooled database connections plus the sweepers, and a
 rolling deployment briefly runs twice `capacity.max` tasks. Raise
 `database_instance_class` before `capacity.max` outgrows the instance's
-`max_connections` (about 170 on `db.t4g.small`). `egress_ports` must list the
+`max_connections` (about 170 on `db.t4g.small`). Outside dev every rate limit
+must be at least `capacity.max` (the server divides them by it); the default
+verify and register limits are 10 per minute, so above 10 tasks raise them in
+`extra_environment`. `start_service = false` is for a first apply only: on a
+running staging or prod stack its deployment fails and the old tasks keep
+serving (to stop a running stack, see RUNBOOK.md, Restoring the database).
+`egress_ports` must list the
 port of every chain RPC URL (default 443 only).
 
 ## What the stack sets
 
+- `GUARDIAN_ENV=prod` for staging and prod (`dev` for dev): the server refuses
+  to start with settings unsafe for production (README); staging and prod
+  therefore need `storage_encryption`.
 - `GUARDIAN_HTTP_ADDR` (port 3100), `GUARDIAN_DEPLOYMENT_ID`, and
   `GUARDIAN_MAX_REPLICAS` from `capacity.max`. Rate limits are kept in each
   task's memory and divided by it, so the stack-wide limit is approximate: it
@@ -195,8 +222,10 @@ port of every chain RPC URL (default 443 only).
   reads only that secret.
 
 `extra_environment` takes other `GUARDIAN_*` settings and `RUST_LOG`. It
-cannot override the settings above, set a secret, or set
-`GUARDIAN_INSECURE_COOKIES`; in prod it cannot turn the rate limits off.
+cannot override the settings above, set a secret, set
+`GUARDIAN_INSECURE_COOKIES` or the origins (use `cors_allowed_origins` and
+`operators`), and outside dev it cannot turn the rate limits off or leave one
+below `capacity.max`.
 
 ## Not covered yet
 

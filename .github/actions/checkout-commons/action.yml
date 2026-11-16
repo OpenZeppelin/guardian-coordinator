@@ -1,16 +1,18 @@
 name: Checkout guardian-commons
 description: >-
   Clones guardian-commons next to this repository (../guardian-commons), where
-  the workspace's path dependencies and the Docker build's `commons` context
-  expect it. actions/checkout cannot write outside the workspace.
+  the workspace's path dependencies, the Docker build's `commons` context and
+  infra/'s module sources expect it, at the commit pinned in COMMONS_REF, so a
+  commit of this repository always builds and deploys the same commons code.
+  actions/checkout cannot write outside the workspace.
 inputs:
   token:
     description: A token with read access to OpenZeppelin/guardian-commons while it is private.
     required: true
   ref:
-    description: The commons branch, tag or commit to build against.
+    description: The commons commit to check out; empty means the one pinned in COMMONS_REF at the repository root.
     required: false
-    default: main
+    default: ""
 runs:
   using: composite
   steps:
@@ -20,6 +22,13 @@ runs:
         TOKEN: ${{ inputs.token }}
         REF: ${{ inputs.ref }}
       run: |
+        if [[ -z "${REF}" ]]; then
+          REF=$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/COMMONS_REF")
+        fi
+        if [[ ! "${REF}" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::the guardian-commons ref must be a full commit SHA (COMMONS_REF), not '${REF}'"
+          exit 1
+        fi
         if [[ -z "${TOKEN}" ]]; then
           echo "::error::GUARDIAN_COMMONS_TOKEN is not available (a fork or Dependabot pull request?)"
           exit 1

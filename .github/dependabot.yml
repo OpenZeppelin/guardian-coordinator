@@ -1,0 +1,58 @@
+---
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: monthly
+    groups:
+      actions-deps:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps): "
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      docker-deps:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps): "
+
+  # The workspace depends on guardian-commons by path (../guardian-commons),
+  # which Dependabot cannot see, so its cargo update jobs may fail until
+  # those become git dependencies. Its pull requests also need the
+  # GUARDIAN_COMMONS_TOKEN Dependabot secret for CI.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "chore(deps): "
+    labels: [dependabot, dependencies]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-deps:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps): "
+
+  - package-ecosystem: terraform
+    directory: /infra
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "chore(deps): "
