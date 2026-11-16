@@ -1,3 +1,6 @@
+// The committed documents cover both families.
+#![cfg(all(feature = "stellar", feature = "evm"))]
+
 use coordinator_server::openapi_documents;
 use serde_json::Value;
 

@@ -754,6 +754,7 @@ dependencies = [
  "chrono",
  "coordinator-core",
  "coordinator-evm",
+ "coordinator-network-api",
  "coordinator-stellar",
  "diesel",
  "diesel-async",

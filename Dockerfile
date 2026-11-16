@@ -18,12 +18,22 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY --from=commons Cargo.toml /guardian-commons/Cargo.toml
 COPY --from=commons crates /guardian-commons/crates
 COPY crates ./crates
-RUN cargo build --release --locked -p coordinator-server --bin guardian-coordinator
+# Network families compiled in (Cargo features of coordinator-server). The
+# released image has all of them; scripts/image-families.sh normalizes a
+# selection for a variant.
+ARG FAMILIES=stellar,evm
+RUN case "$FAMILIES" in ""|*[!a-z,]*) echo "FAMILIES must be comma-separated family names" >&2; exit 1;; esac \
+    && cargo build --release --locked -p coordinator-server --bin guardian-coordinator \
+       --no-default-features --features "$FAMILIES"
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 ARG MIN_CA_CERTIFICATES_VERSION
 ARG GUARDIAN_GIT_COMMIT=unknown
-LABEL org.opencontainers.image.revision=${GUARDIAN_GIT_COMMIT}
+ARG FAMILIES=stellar,evm
+# The Deploy workflow reads this to refuse a stack that serves a family the
+# image lacks.
+LABEL org.opencontainers.image.revision=${GUARDIAN_GIT_COMMIT} \
+      io.openzeppelin.guardian-coordinator.families=${FAMILIES}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libpq5 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "$MIN_CA_CERTIFICATES_VERSION" \
     && rm -rf /var/lib/apt/lists/* \

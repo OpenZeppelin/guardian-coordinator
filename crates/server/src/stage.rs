@@ -102,9 +102,14 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
         }
     }
     if inputs.networks == 0 {
-        problems.push(
-            "no network is configured (GUARDIAN_STELLAR_CONFIG, GUARDIAN_EVM_CONFIG)".to_string(),
-        );
+        let variables: Vec<&str> = crate::KNOWN_FAMILIES
+            .iter()
+            .map(|(_, variable)| *variable)
+            .collect();
+        problems.push(format!(
+            "no network is configured ({})",
+            variables.join(", ")
+        ));
     }
     if !inputs.storage_encrypted {
         problems.push(

@@ -31,6 +31,14 @@ no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 
 ## Networks
 
+A family is served when its variable names a file listing at least one
+network; unset, the family is off (no routes, no prober, no sweeper, no
+`/status` block). The file must name a network: an empty list stops startup,
+and so does the variable of a family the binary was built without (Cargo
+features `stellar` and `evm`, both in the released image; see
+`docs/ADDING_A_NETWORK.md`). Startup logs `network families` with what is
+compiled and what is served.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file. Each network lists `account_wasm_hashes`: the account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`) |

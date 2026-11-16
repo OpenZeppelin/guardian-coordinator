@@ -116,6 +116,43 @@ keep `["refs/heads/main"]`.
 Artifact attestations for a private repository need GitHub Enterprise Cloud;
 without it the `Image` workflow's attest step fails, and so does every deploy.
 
+## Images and families
+
+Pushes and tags build the image with every family. A variant with only some
+families is built by running the `Image` workflow by hand with `families`
+(for example `stellar`), from `main` or a release tag. It is smoke-tested,
+attested like any other image, and tagged with its families as a suffix:
+`v1.2.0-stellar`, `main-stellar`, `sha-<commit>-stellar`. A variant never
+takes `latest`, and a release variant is built once: a second run for the same
+tag and families is refused. The run's summary gives the digest to deploy. The
+GitHub release names only the image with every family, and qualification
+(`docs/QUALIFICATION.md`) runs against that image, not against variants.
+A hand run that names every family is skipped: pushes publish that image.
+Start one hand run per ref at a time: GitHub keeps one queued run per ref and
+cancels an older queued one. Update tooling may read `v1.2.0-stellar` as a
+semver prerelease; pin variants by digest.
+
+Variants are for dev and staging. Prod deploys only the image with every
+family, the one qualification covers, until variants are qualified too
+(`docs/AGREEMENTS.md`).
+
+Each image carries the label `io.openzeppelin.guardian-coordinator.families`.
+The Deploy workflow reads it from the attested image, refuses an image
+without it, and passes it to Terraform. Terraform refuses a plan whose
+`families` include one the image lacks (the server would refuse that family's
+configuration at startup anyway) and, in prod, any image but the one with
+every family.
+
+Upgrading from an image built before families were optional: a configuration
+file that lists no network now stops startup. Remove the family from
+`families` instead.
+
+`scripts/test-image.sh` with `FAMILIES=stellar` builds and checks a variant
+locally.
+
+Whether a family gets its own release line (its own tags and cadence) is not
+decided yet; see `docs/AGREEMENTS.md`.
+
 ## Changing a configuration secret
 
 Put the new value, then deploy. Each task reads the version that was current
@@ -123,6 +160,9 @@ when the plan ran, so a changed value reaches the tasks only through a
 reviewed plan, which shows the new version id.
 
 ## Adding a family or the operator API to a running stack
+
+The released image contains every family; `families` chooses which ones a
+stack serves. A variant image must contain every family in `families`. To isolate families from each other, run one stack per family.
 
 Add it to `families` or set `operators`, and deploy. The plan creates the
 empty secret and warns that it is not served yet; the running service keeps

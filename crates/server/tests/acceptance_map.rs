@@ -75,7 +75,7 @@ const MAP: &[Row] = &[
     row(
         "AS-1.2",
         ACCEPTANCE,
-        "async fn status_omits_a_family_without_networks()",
+        "async fn a_family_without_networks_is_not_served()",
     ),
     row(
         "AS-2.1",

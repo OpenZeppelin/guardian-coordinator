@@ -60,6 +60,7 @@ jobs:
       attestations: read
     outputs:
       image: ${{ steps.mirror.outputs.image }}
+      image_families: ${{ steps.families.outputs.image_families }}
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -154,12 +155,29 @@ jobs:
           [[ "$existing" == "$DIGEST" ]] || { echo "::error::$repository:$tag is $existing, not $DIGEST"; exit 1; }
           echo "image=$repository@$DIGEST" >> "$GITHUB_OUTPUT"
 
+      - name: Read the image's families
+        id: families
+        run: |
+          # Part of the attested image's configuration, read by the digest
+          # verified above. Terraform refuses a family the image lacks, and
+          # in prod any image but the one with every family.
+          config=$(crane config "$SOURCE_IMAGE@$DIGEST")
+          label=$(jq -r '.config.Labels["io.openzeppelin.guardian-coordinator.families"] // empty' <<<"$config")
+          if [[ ! "$label" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
+            echo "::error::the image's families label is missing or malformed: '$label'"
+            exit 1
+          fi
+          echo "image_families=$(jq -cn --arg f "$label" '$f | split(",")')" >> "$GITHUB_OUTPUT"
+          echo "Image families: $label"
+
       - name: Plan and publish the plan
         id: plan
         env:
           IMAGE: ${{ steps.mirror.outputs.image }}
+          IMAGE_FAMILIES: ${{ steps.families.outputs.image_families }}
         run: |
-          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -no-color > /dev/null
+          # Terraform refuses a stack that serves a family the image lacks.
+          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -var "image_families=$IMAGE_FAMILIES" -no-color > /dev/null
           plan="envs/$ENVIRONMENT/$ENVIRONMENT.tfplan"
           # Every managed change with its before and after values; the apply
           # job refuses a plan whose digest differs. Hashed, never printed.
@@ -191,6 +209,7 @@ jobs:
       id-token: write
     env:
       IMAGE: ${{ needs.plan.outputs.image }}
+      IMAGE_FAMILIES: ${{ needs.plan.outputs.image_families }}
       PLAN_DIGEST: ${{ needs.plan.outputs.plan_digest }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -226,7 +245,7 @@ jobs:
 
       - name: Plan again and refuse anything but the approved plan
         run: |
-          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -no-color > /dev/null
+          "$TF" infra "$ENVIRONMENT" plan -var "image=$IMAGE" -var "image_families=$IMAGE_FAMILIES" -no-color > /dev/null
           digest=$(terraform -chdir=infra show -json "envs/$ENVIRONMENT/$ENVIRONMENT.tfplan" \
             | jq -S -c '[.resource_changes[]? | select(.change.actions != ["no-op"]) | {address, actions: .change.actions, before: .change.before, after: .change.after, after_unknown: .change.after_unknown}]' \
             | sha256sum | cut -d' ' -f1)

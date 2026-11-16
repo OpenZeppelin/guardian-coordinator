@@ -53,6 +53,8 @@ guardian-commons `observability/local`) with the coordinator dashboard
 `LOAD_OBSERVE=1 scripts/load-local.sh` runs the load test with metrics exposed
 to it.
 
+Adding a chain family: `docs/ADDING_A_NETWORK.md`.
+
 Operating it: `docs/CONFIGURATION.md` (every setting), `docs/DEPLOY.md` (the
 AWS stack and deploys), `docs/RUNBOOK.md` (alarms, secrets, backups, restore)
 and `docs/TROUBLESHOOTING.md` (startup and request errors). What still needs

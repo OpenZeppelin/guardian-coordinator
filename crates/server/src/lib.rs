@@ -1,5 +1,8 @@
 pub mod stage;
 
+#[cfg(not(any(feature = "stellar", feature = "evm")))]
+compile_error!("build at least one network family: enable the `stellar` or `evm` feature");
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -23,18 +26,22 @@ use coordinator_core::storage::encryption::{self, KeyProvider};
 use coordinator_core::storage::{build_pool_with, run_migrations};
 use coordinator_core::sweep::{SweepConfig, spawn_auth_sweeper, spawn_proposal_sweeper};
 use coordinator_core::{BuildInfo, HttpConfig, StatusState, base_router, http};
-use coordinator_evm::config::EvmConfig;
-use coordinator_evm::family::EvmFamily;
-use coordinator_stellar::config::StellarConfig;
-use coordinator_stellar::family::{EntryTtlCheck, StellarFamily};
+#[cfg(feature = "evm")]
+use coordinator_evm::{config::EvmConfig, family::EvmFamily};
+use coordinator_network_api::Family;
+#[cfg(feature = "stellar")]
+use coordinator_stellar::{config::StellarConfig, family::StellarFamily};
 
 pub struct AppConfig {
     pub database_url: CredentialUrl,
     pub pool_size: usize,
     pub session: SessionConfig,
     pub http: HttpConfig,
-    pub stellar: StellarConfig,
-    pub evm: EvmConfig,
+    /// `None` leaves the family off: no routes, no prober, no sweeper.
+    #[cfg(feature = "stellar")]
+    pub stellar: Option<StellarConfig>,
+    #[cfg(feature = "evm")]
+    pub evm: Option<EvmConfig>,
     pub health: HealthConfig,
     pub limits: ProposalLimits,
     pub rate_limits: RateLimitConfig,
@@ -43,6 +50,60 @@ pub struct AppConfig {
     pub metrics: Option<MetricsConfig>,
     /// Keys for encrypting sensitive columns at rest; `None` stores plaintext.
     pub storage_encryption: Option<KeyProvider>,
+}
+
+/// Every family the coordinator knows, compiled into this build or not, with
+/// the variable naming its configuration file. A build refuses the variable
+/// of a family it does not contain instead of ignoring it.
+pub const KNOWN_FAMILIES: [(&str, &str); 2] = [
+    ("stellar", "GUARDIAN_STELLAR_CONFIG"),
+    ("evm", "GUARDIAN_EVM_CONFIG"),
+];
+
+/// The families compiled into this build.
+pub fn compiled_families() -> Vec<&'static str> {
+    vec![
+        #[cfg(feature = "stellar")]
+        <StellarFamily as coordinator_network_api::Network>::FAMILY,
+        #[cfg(feature = "evm")]
+        <EvmFamily as coordinator_network_api::Network>::FAMILY,
+    ]
+}
+
+/// Refuses the configuration variable of a known family this build does not
+/// contain.
+pub fn refuse_uncompiled_families(lookup: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    let compiled = compiled_families();
+    for (family, variable) in KNOWN_FAMILIES {
+        if lookup(variable).is_some() && !compiled.contains(&family) {
+            return Err(format!(
+                "{variable} is set, but this build has no {family} family (built with: {})",
+                compiled.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the family's configuration file when its variable is set; `None`
+/// leaves the family off. A file that names no network is refused.
+pub fn load_family<F: Family>(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<F::Config>, String> {
+    let Some(path) = lookup(F::CONFIG_VAR) else {
+        return Ok(None);
+    };
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", F::CONFIG_VAR))?;
+    let config = F::parse_config(&json)?;
+    if F::network_count(&config) == 0 {
+        return Err(format!(
+            "{} names no network; leave it unset to turn the {} family off",
+            F::CONFIG_VAR,
+            F::FAMILY
+        ));
+    }
+    Ok(Some(config))
 }
 
 static RECORDER: std::sync::OnceLock<
@@ -165,27 +226,16 @@ impl AppConfig {
     pub async fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} must be set"));
         let insecure = std::env::var("GUARDIAN_INSECURE_COOKIES").as_deref() == Ok("true");
-        let stellar = match std::env::var("GUARDIAN_STELLAR_CONFIG") {
-            Ok(path) => StellarConfig::from_json(
-                &std::fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read GUARDIAN_STELLAR_CONFIG: {e}"))?,
-            )?,
-            Err(_) => StellarConfig::default(),
-        };
-        let evm = match std::env::var("GUARDIAN_EVM_CONFIG") {
-            Ok(path) => EvmConfig::from_json(
-                &std::fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read GUARDIAN_EVM_CONFIG: {e}"))?,
-            )?,
-            Err(_) => EvmConfig::default(),
-        };
+        refuse_uncompiled_families(|name| std::env::var(name).ok())?;
         let config = Self {
             database_url: CredentialUrl::new(var("GUARDIAN_DATABASE_URL")?),
             pool_size: pool_size_from(|name| std::env::var(name).ok())?,
             session: SessionConfig::new(var("GUARDIAN_DEPLOYMENT_ID")?, !insecure)?,
             http: HttpConfig::from_env()?,
-            stellar,
-            evm,
+            #[cfg(feature = "stellar")]
+            stellar: load_family::<StellarFamily>(|name| std::env::var(name).ok())?,
+            #[cfg(feature = "evm")]
+            evm: load_family::<EvmFamily>(|name| std::env::var(name).ok())?,
             health: match std::env::var("GUARDIAN_RPC_IDENTITY_RECHECK_SECS") {
                 Ok(raw) => {
                     let secs: u64 = raw.parse().map_err(|_| {
@@ -227,7 +277,7 @@ impl AppConfig {
                 secure_cookies: config.session.secure_cookies,
                 rate_limits: &config.rate_limits,
                 max_replicas_set: lookup("GUARDIAN_MAX_REPLICAS").is_some(),
-                networks: config.stellar.networks.len() + config.evm.chains.len(),
+                networks: config.network_count(),
                 storage_encrypted: config.storage_encryption.is_some(),
                 cors_origins: lookup("GUARDIAN_CORS_ALLOWED_ORIGINS"),
                 operator_origins: config
@@ -244,6 +294,91 @@ impl AppConfig {
             }
         }
         Ok(config)
+    }
+}
+
+impl AppConfig {
+    /// Networks across the configured families.
+    pub fn network_count(&self) -> usize {
+        #[allow(unused_mut)]
+        let mut count = 0;
+        #[cfg(feature = "stellar")]
+        {
+            count += self
+                .stellar
+                .as_ref()
+                .map_or(0, StellarFamily::network_count);
+        }
+        #[cfg(feature = "evm")]
+        {
+            count += self.evm.as_ref().map_or(0, EvmFamily::network_count);
+        }
+        count
+    }
+}
+
+/// A configured family, built and checked, with its `/status` block.
+struct Prepared<F> {
+    family: Arc<F>,
+    status: serde_json::Value,
+}
+
+/// Builds a configured family, runs its startup check and renders its
+/// `/status` block, starting nothing, so a family that fails leaves no task
+/// of another one running.
+async fn prepare<F: Family>(
+    config: Option<F::Config>,
+    session: &SessionConfig,
+) -> Result<Option<Prepared<F>>, String> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let family = F::from_config(config)?;
+    family.startup_check().await?;
+    let status = family.status_json(&session.deployment_id, session.session_ttl.as_secs())?;
+    Ok(Some(Prepared {
+        family: Arc::new(family),
+        status,
+    }))
+}
+
+/// What every family shares when it is mounted.
+struct Mounting<'a> {
+    store: &'a AuthStore,
+    proposals: &'a ProposalStore,
+    session: &'a Arc<SessionConfig>,
+    limits: &'a Arc<RateLimits>,
+    health: &'a Arc<HealthRegistry>,
+    sweep: Option<SweepConfig>,
+    database_url: &'a CredentialUrl,
+    domains: BTreeMap<&'static str, serde_json::Value>,
+    routers: Vec<Router>,
+    serving: Vec<String>,
+}
+
+impl Mounting<'_> {
+    /// Starts one prepared family: its sweeper, prober, `/status` block and
+    /// routes. An unconfigured family gets none of them, so its paths answer
+    /// `404 not_found`.
+    fn start<F: Family>(&mut self, prepared: Option<Prepared<F>>) {
+        let Some(Prepared { family, status }) = prepared else {
+            return;
+        };
+        self.domains.insert(F::FAMILY, status);
+        if let Some(sweep) = self.sweep {
+            spawn_proposal_sweeper(self.database_url.clone(), sweep, family.clone());
+        }
+        self.health.spawn_prober(family.clone());
+        let networks = family.networks();
+        self.serving
+            .push(format!("{} ({})", F::FAMILY, networks.join(", ")));
+        self.routers.push(family_router(FamilyState {
+            network: family,
+            store: self.store.clone(),
+            proposals: self.proposals.clone(),
+            config: self.session.clone(),
+            limits: self.limits.clone(),
+        }));
     }
 }
 
@@ -274,15 +409,10 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     let secure_cookies = config.session.secure_cookies;
     let deployment_id = config.session.deployment_id.clone();
     let session = Arc::new(config.session);
-    let stellar = Arc::new(StellarFamily::new(config.stellar)?);
-    let evm = Arc::new(EvmFamily::new(config.evm)?);
-    for check in stellar.check_entry_ttl().await {
-        match check {
-            EntryTtlCheck::Fits { .. } => {}
-            EntryTtlCheck::TooLong { .. } => return Err(check.describe()),
-            EntryTtlCheck::NotRead { .. } => tracing::warn!("{}", check.describe()),
-        }
-    }
+    #[cfg(feature = "stellar")]
+    let stellar = prepare::<StellarFamily>(config.stellar, &session).await?;
+    #[cfg(feature = "evm")]
+    let evm = prepare::<EvmFamily>(config.evm, &session).await?;
     let health = Arc::new(HealthRegistry::new(config.health));
     if let Some(metrics) = &config.metrics {
         let handle = recorder()?;
@@ -298,28 +428,39 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
         coordinator_core::metrics::spawn_refresher(health.clone(), refresher_pool.clone(), handle);
     }
     if let Some(sweep) = config.sweep {
-        spawn_proposal_sweeper(config.database_url.clone(), sweep, stellar.clone());
-        spawn_proposal_sweeper(config.database_url.clone(), sweep, evm.clone());
         spawn_auth_sweeper(config.database_url.clone(), sweep);
     }
-    health.spawn_prober(stellar.clone());
-    health.spawn_prober(evm.clone());
+    let limits = Arc::new(RateLimits::new(config.rate_limits));
+    limits.warn_if_disabled();
 
-    let mut domains = BTreeMap::new();
-    let stellar_block = stellar.status_block(&session.deployment_id, session.session_ttl.as_secs());
-    if !stellar_block.networks.is_empty() {
-        domains.insert(
-            "stellar",
-            serde_json::to_value(stellar_block).map_err(|e| e.to_string())?,
-        );
-    }
-    let evm_block = evm.status_block(&session.deployment_id, session.session_ttl.as_secs());
-    if evm_block["networks"]
-        .as_array()
-        .is_some_and(|networks| !networks.is_empty())
-    {
-        domains.insert("evm", evm_block);
-    }
+    let mut mounting = Mounting {
+        store: &store,
+        proposals: &proposals,
+        session: &session,
+        limits: &limits,
+        health: &health,
+        sweep: config.sweep,
+        database_url: &config.database_url,
+        domains: BTreeMap::new(),
+        routers: Vec::new(),
+        serving: Vec::new(),
+    };
+    #[cfg(feature = "stellar")]
+    mounting.start(stellar);
+    #[cfg(feature = "evm")]
+    mounting.start(evm);
+    let Mounting {
+        domains,
+        routers,
+        serving,
+        ..
+    } = mounting;
+    tracing::info!(
+        compiled = %compiled_families().join(", "),
+        serving = %serving.join("; "),
+        "network families"
+    );
+
     let status = StatusState::new(
         BuildInfo {
             version: env!("CARGO_PKG_VERSION"),
@@ -330,25 +471,10 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     )
     .with_health(health);
 
-    let limits = Arc::new(RateLimits::new(config.rate_limits));
-    limits.warn_if_disabled();
     let operator_limits = limits.clone();
-    let routes = base_router(status)
-        .merge(ready)
-        .merge(family_router(FamilyState {
-            network: stellar,
-            store: store.clone(),
-            proposals: proposals.clone(),
-            config: session.clone(),
-            limits: limits.clone(),
-        }))
-        .merge(family_router(FamilyState {
-            network: evm,
-            store,
-            proposals,
-            config: session,
-            limits,
-        }));
+    let routes = routers
+        .into_iter()
+        .fold(base_router(status).merge(ready), Router::merge);
     let operator = match &config.operator {
         Some(settings) => {
             Allowlist::load(&settings.allowlist_path)
@@ -374,10 +500,12 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
 pub fn openapi_documents() -> Vec<(&'static str, String)> {
     let version = env!("CARGO_PKG_VERSION");
     vec![
+        #[cfg(feature = "stellar")]
         (
             "openapi-stellar.json",
             coordinator_core::openapi::family_openapi_json::<StellarFamily>(version) + "\n",
         ),
+        #[cfg(feature = "evm")]
         (
             "openapi-evm.json",
             coordinator_core::openapi::family_openapi_json::<EvmFamily>(version) + "\n",
@@ -409,6 +537,9 @@ pub fn log_settings(
 mod tests {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
+
+    #[allow(unused_imports)]
+    use coordinator_network_api::Network;
 
     use super::*;
 
@@ -475,6 +606,82 @@ mod tests {
                 "no color codes in collected logs: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn every_compiled_family_is_a_known_family() {
+        #[cfg(feature = "stellar")]
+        assert!(KNOWN_FAMILIES.contains(&(StellarFamily::FAMILY, StellarFamily::CONFIG_VAR)));
+        #[cfg(feature = "evm")]
+        assert!(KNOWN_FAMILIES.contains(&(EvmFamily::FAMILY, EvmFamily::CONFIG_VAR)));
+        assert!(!compiled_families().is_empty());
+    }
+
+    #[test]
+    fn a_family_this_build_lacks_is_refused_not_ignored() {
+        let compiled = compiled_families();
+        for (family, variable) in KNOWN_FAMILIES {
+            let result = refuse_uncompiled_families(|name| (name == variable).then(String::new));
+            if compiled.contains(&family) {
+                assert_eq!(result, Ok(()), "{family}");
+            } else {
+                let err = result.unwrap_err();
+                assert!(err.contains(variable) && err.contains(family), "{err}");
+            }
+        }
+        assert_eq!(refuse_uncompiled_families(|_| None), Ok(()));
+    }
+
+    fn config_file(contents: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "coordinator-family-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn load_from<F: Family>(contents: Option<&str>) -> Result<Option<F::Config>, String> {
+        let path = contents.map(config_file);
+        let result = load_family::<F>(|name| {
+            (name == F::CONFIG_VAR)
+                .then(|| path.as_ref().map(|p| p.display().to_string()))
+                .flatten()
+        });
+        if let Some(path) = path {
+            std::fs::remove_file(path).unwrap();
+        }
+        result
+    }
+
+    #[cfg(feature = "stellar")]
+    #[test]
+    fn stellar_is_off_without_a_file_and_refuses_an_empty_one() {
+        assert!(load_from::<StellarFamily>(None).unwrap().is_none());
+        let err = load_from::<StellarFamily>(Some(r#"{"networks": []}"#)).unwrap_err();
+        assert!(
+            err.contains("GUARDIAN_STELLAR_CONFIG names no network"),
+            "{err}"
+        );
+    }
+
+    #[cfg(feature = "evm")]
+    #[test]
+    fn evm_is_off_without_a_file_and_refuses_an_empty_one() {
+        assert!(load_from::<EvmFamily>(None).unwrap().is_none());
+        let err = load_from::<EvmFamily>(Some(r#"{"chains": []}"#)).unwrap_err();
+        assert!(
+            err.contains("GUARDIAN_EVM_CONFIG names no network"),
+            "{err}"
+        );
+        let one = load_from::<EvmFamily>(Some(
+            r#"{"chains": [{"chain_id": 1, "rpc_urls": ["https://rpc.example"], "entrypoint": "0x0000000071727de22e5e9d8baf0edac6f37da032"}]}"#,
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(EvmFamily::network_count(&one), 1);
     }
 
     #[test]

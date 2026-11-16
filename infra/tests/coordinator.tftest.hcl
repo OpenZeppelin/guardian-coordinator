@@ -124,6 +124,40 @@ run "an_image_from_elsewhere_is_refused" {
   expect_failures = [terraform_data.checks]
 }
 
+run "an_image_without_a_served_family_is_refused" {
+  command = plan
+  variables {
+    image_families = ["evm"]
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "staging_takes_a_variant_with_the_served_families" {
+  command = plan
+  variables {
+    stage          = "staging"
+    families       = ["stellar"]
+    image_families = ["stellar"]
+  }
+}
+
+run "prod_refuses_a_variant_even_for_its_own_family" {
+  command = plan
+  variables {
+    families       = ["stellar"]
+    image_families = ["stellar"]
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "prod_takes_the_image_with_every_family" {
+  command = plan
+  variables {
+    families       = ["stellar"]
+    image_families = ["stellar", "evm"]
+  }
+}
+
 run "insecure_cookies_cannot_be_set" {
   command = plan
   variables {

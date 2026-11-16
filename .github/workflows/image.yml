@@ -5,13 +5,23 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  # By hand: build a variant with only some families (docs/DEPLOY.md,
+  # Images and families). Pushes and tags always build the image with every family.
   workflow_dispatch:
+    inputs:
+      families:
+        description: Comma-separated families to compile in (stellar, evm); empty for all. A variant is published, from main or a release tag, with tags suffixed by its families
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.ref }}
+  # Hand runs for one ref queue behind each other, so two variants never
+  # race on the same tags.
+  group: image-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -20,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository_owner == 'OpenZeppelin'
     timeout-minutes: 45
+    outputs:
+      suffix: ${{ steps.families.outputs.suffix }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -36,6 +48,14 @@ jobs:
         with:
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
 
+      - name: Families
+        id: families
+        env:
+          REQUESTED: ${{ inputs.families }}
+        run: |
+          set -o pipefail
+          ./scripts/image-families.sh "${REQUESTED}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
@@ -47,21 +67,30 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: guardian-coordinator:test
-          build-args: GUARDIAN_GIT_COMMIT=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: |
+            GUARDIAN_GIT_COMMIT=${{ github.sha }}
+            FAMILIES=${{ steps.families.outputs.families }}
+          cache-from: type=gha,scope=${{ steps.families.outputs.scope }}
+          cache-to: type=gha,mode=max,scope=${{ steps.families.outputs.scope }}
 
       - name: Smoke-test the image
         env:
           SKIP_BUILD: "1"
           COORDINATOR_IMAGE: guardian-coordinator:test
           EXPECTED_GIT_COMMIT: ${{ github.sha }}
+          FAMILIES: ${{ steps.families.outputs.families }}
         run: ./scripts/test-image.sh
 
   publish:
     name: Publish the image to GHCR
     needs: build
-    if: github.repository_owner == 'OpenZeppelin' && github.event_name == 'push'
+    # Every push to main or a tag; by hand only from main or a release tag,
+    # the refs the Deploy workflow accepts provenance from.
+    if: >-
+      github.repository_owner == 'OpenZeppelin' && (github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch'
+          && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+          && needs.build.outputs.suffix != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -105,6 +134,21 @@ jobs:
         with:
           token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
 
+      - name: Families
+        id: families
+        env:
+          REQUESTED: ${{ inputs.families }}
+        run: |
+          set -o pipefail
+          ./scripts/image-families.sh "${REQUESTED}" | tee -a "$GITHUB_OUTPUT" > families.env
+          # By hand only variants: republishing the image with every family
+          # would move its tags (a release tag included) to a new digest.
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && grep -qx 'suffix=' families.env; then
+            echo "::error::a run by hand publishes a variant; name fewer families than all of them"
+            exit 1
+          fi
+          rm families.env
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
@@ -115,11 +159,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Refuse to move a published variant tag
+        if: startsWith(github.ref, 'refs/tags/') && steps.families.outputs.suffix != ''
+        env:
+          TAG: ${{ github.ref_name }}${{ steps.families.outputs.suffix }}
+        run: |
+          # Fails closed: only a registry answer that the tag does not exist
+          # lets the build go on; any other error stops it.
+          if output=$(docker buildx imagetools inspect "ghcr.io/openzeppelin/guardian-coordinator:${TAG}" 2>&1); then
+            echo "::error::ghcr.io/openzeppelin/guardian-coordinator:${TAG} is already published; a release variant is built once"
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown' <<<"$output"; then
+            echo "::error::cannot tell whether ${TAG} is published: $output"
+            exit 1
+          fi
+
       - name: Image tags
         id: meta
         uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
           images: ghcr.io/openzeppelin/guardian-coordinator
+          # Empty for the image with every family; -stellar for a variant.
+          # A variant never takes `latest`.
+          flavor: |
+            suffix=${{ steps.families.outputs.suffix }}
+            latest=${{ steps.families.outputs.suffix == '' && 'auto' || 'false' }}
           tags: |
             type=sha,format=long
             type=ref,event=tag
@@ -135,8 +200,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: GUARDIAN_GIT_COMMIT=${{ github.sha }}
-          cache-from: type=gha
+          build-args: |
+            GUARDIAN_GIT_COMMIT=${{ github.sha }}
+            FAMILIES=${{ steps.families.outputs.families }}
+          cache-from: type=gha,scope=${{ steps.families.outputs.scope }}
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -145,10 +212,27 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          FAMILIES: ${{ steps.families.outputs.families }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "## Image ($FAMILIES)"
+            echo
+            echo "Digest for the Deploy workflow: \`$DIGEST\`"
+            echo
+            echo "Tags:"
+            echo "$TAGS" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Release ${{ github.ref_name }}
     needs: publish
-    if: github.repository_owner == 'OpenZeppelin' && startsWith(github.ref, 'refs/tags/v')
+    # The release names the image with every family; variants are published
+    # by hand and listed by their tags.
+    if: github.repository_owner == 'OpenZeppelin' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

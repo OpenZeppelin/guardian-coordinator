@@ -4,6 +4,9 @@
 # when guardian-commons is published.
 
 locals {
+  # Every family the server knows (KNOWN_FAMILIES in crates/server/src/lib.rs).
+  known_families = ["stellar", "evm"]
+
   is_prod    = var.stage == "prod"
   config_dir = "/etc/guardian/config"
   http_port  = 3100
@@ -219,6 +222,18 @@ resource "terraform_data" "checks" {
     precondition {
       condition     = !var.start_service || length(setintersection(toset(keys(local.ready)), var.families)) > 0
       error_message = "No network configuration secret holds a value; the server would serve no family. Put at least one of: ${join(", ", [for f in var.families : local.secret_names[f]])}."
+    }
+    precondition {
+      # The server refuses the configuration of a family it was built without.
+      condition     = var.image_families == null || length(setsubtract(var.families, coalesce(var.image_families, toset([])))) == 0
+      error_message = "The image has the families ${join(", ", sort(tolist(coalesce(var.image_families, toset([])))))} but the stack serves ${join(", ", sort(tolist(var.families)))}. Deploy an image with every family in families, or remove the missing ones from families."
+    }
+    precondition {
+      # Only the image with every family is qualified (docs/QUALIFICATION.md);
+      # variants are for dev and staging until they are qualified too
+      # (docs/AGREEMENTS.md).
+      condition     = var.stage != "prod" || var.image_families == null || length(setsubtract(toset(local.known_families), coalesce(var.image_families, toset([])))) == 0
+      error_message = "prod deploys only the image with every family (${join(", ", local.known_families)}); this image has ${join(", ", sort(tolist(coalesce(var.image_families, toset([])))))}. Variant images are not qualified."
     }
     precondition {
       condition     = var.stage == "dev" || alltrue([for name, value in local.rate_limits : value >= var.capacity.max])

@@ -133,13 +133,31 @@ pub fn router(handle: PrometheusHandle, config: &MetricsConfig) -> Router {
         })
 }
 
-fn family_of(route: &str) -> &'static str {
-    match route.split('/').nth(1) {
-        Some("stellar") => "stellar",
-        Some("evm") => "evm",
-        Some("operator") => "operator",
-        _ => "core",
+static FAMILIES: std::sync::RwLock<Vec<&'static str>> = std::sync::RwLock::new(Vec::new());
+
+/// Labels requests under `/<family>/` with the family's name. `family_router`
+/// calls it for every mounted family, so a new family needs no change here.
+pub fn register_family(family: &'static str) {
+    let mut families = FAMILIES.write().unwrap_or_else(|e| e.into_inner());
+    if !families.contains(&family) {
+        families.push(family);
     }
+}
+
+fn family_of(route: &str) -> &'static str {
+    let Some(first) = route.split('/').nth(1) else {
+        return "core";
+    };
+    if first == "operator" {
+        return "operator";
+    }
+    FAMILIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .find(|family| *family == first)
+        .unwrap_or("core")
 }
 
 fn method_label(method: &Method) -> Option<&'static str> {
@@ -233,6 +251,9 @@ mod tests {
 
     #[test]
     fn families_come_from_the_route_prefix() {
+        register_family("stellar");
+        register_family("evm");
+        assert_eq!(family_of("/solana/auth/verify"), "core");
         assert_eq!(family_of("/stellar/proposals/{proposal_id}"), "stellar");
         assert_eq!(family_of("/evm/auth/verify"), "evm");
         assert_eq!(family_of("/operator/accounts"), "operator");

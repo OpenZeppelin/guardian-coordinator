@@ -1,5 +1,7 @@
 //! Its own binary, so no other test creates proposals on the fixture account
 //! while it counts them.
+// The suites start the server with both families.
+#![cfg(all(feature = "stellar", feature = "evm"))]
 
 mod common;
 

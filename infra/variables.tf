@@ -33,6 +33,12 @@ variable "image" {
   default     = null
 }
 
+variable "image_families" {
+  description = "Families compiled into image, from its io.openzeppelin.guardian-coordinator.families label; the deploy workflow passes it. prod accepts only the image with every family. null skips the checks, for a plan run by hand."
+  type        = set(string)
+  default     = null
+}
+
 variable "certificate_arn" {
   type = string
 }

@@ -37,6 +37,7 @@ coordinator changes.
 | Named owners of the coordinator and of security fixes to code shared with Guardian (Q12) | RFC Q12 |
 | External audit before production, and its scope (Q9) | RFC Q9 |
 | Quorum reads across RPC providers stay out of scope for v1 (Q11) | RFC Q11 |
+| Release cadence per family: one version for every family (today), or a release line per family (own tags, own changelog, a variant image per release) once families ship on different schedules. Until variants are qualified on their own, prod deploys only the image with every family (Terraform refuses variants there) | docs/DEPLOY.md, Images and families |
 
 ## Before anything runs in GitHub or AWS
 

@@ -734,6 +734,28 @@ impl Proposals for EvmFamily {
     }
 }
 
+impl coordinator_network_api::Family for EvmFamily {
+    const CONFIG_VAR: &'static str = "GUARDIAN_EVM_CONFIG";
+
+    type Config = EvmConfig;
+
+    fn parse_config(json: &str) -> Result<EvmConfig, String> {
+        EvmConfig::from_json(json)
+    }
+
+    fn network_count(config: &EvmConfig) -> usize {
+        config.chains.len()
+    }
+
+    fn from_config(config: EvmConfig) -> Result<Self, String> {
+        Self::new(config)
+    }
+
+    fn status_json(&self, deployment_id: &str, session_ttl_seconds: u64) -> Result<Value, String> {
+        Ok(self.status_block(deployment_id, session_ttl_seconds))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use k256::ecdsa::SigningKey;

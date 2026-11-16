@@ -1,3 +1,6 @@
+// The suites start the server with both families.
+#![cfg(all(feature = "stellar", feature = "evm"))]
+
 mod common;
 
 use common::passkey::Passkey;
@@ -357,7 +360,7 @@ async fn a_signer_whose_only_rule_has_a_high_id_registers() {
 
 #[tokio::test]
 #[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
-async fn status_omits_a_family_without_networks() {
+async fn a_family_without_networks_is_not_served() {
     let base = start_with(StartOptions {
         stellar_networks: Vec::new(),
         ..StartOptions::default()
@@ -375,6 +378,10 @@ async fn status_omits_a_family_without_networks() {
         "no Stellar network is configured: {status}"
     );
     assert!(status["domains"].get("evm").is_some(), "{status}");
+    // An unconfigured family is not mounted: its paths are no operation.
+    let absent = post(&base, "/stellar/auth/challenge", json!({}), None).await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.body);
+    assert_eq!(absent.body["code"], "not_found", "{}", absent.body);
 
     let base = start_with(StartOptions {
         evm_rpc_urls: None,
@@ -389,6 +396,9 @@ async fn status_omits_a_family_without_networks() {
         .unwrap();
     assert_eq!(status["domains"]["stellar"]["networks"][0]["name"], NETWORK);
     assert!(status["domains"].get("evm").is_none(), "{status}");
+    let absent = post(&base, "/evm/auth/challenge", json!({}), None).await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.body);
+    assert_eq!(absent.body["code"], "not_found", "{}", absent.body);
 }
 
 async fn post_from(base: &str, path: &str, body: Value, from: &str) -> Reply {

@@ -426,3 +426,43 @@ impl StellarFamily {
         }
     }
 }
+
+impl coordinator_network_api::Family for StellarFamily {
+    const CONFIG_VAR: &'static str = "GUARDIAN_STELLAR_CONFIG";
+
+    type Config = StellarConfig;
+
+    fn parse_config(json: &str) -> Result<StellarConfig, String> {
+        StellarConfig::from_json(json)
+    }
+
+    fn network_count(config: &StellarConfig) -> usize {
+        config.networks.len()
+    }
+
+    fn from_config(config: StellarConfig) -> Result<Self, String> {
+        Self::new(config)
+    }
+
+    /// NET-14: a maximum proposal lifetime above the network's maxEntryTTL
+    /// stops startup; a network that could not be read is rechecked later.
+    async fn startup_check(&self) -> Result<(), String> {
+        for check in self.check_entry_ttl().await {
+            match check {
+                EntryTtlCheck::Fits { .. } => {}
+                EntryTtlCheck::TooLong { .. } => return Err(check.describe()),
+                EntryTtlCheck::NotRead { .. } => tracing::warn!("{}", check.describe()),
+            }
+        }
+        Ok(())
+    }
+
+    fn status_json(
+        &self,
+        deployment_id: &str,
+        session_ttl_seconds: u64,
+    ) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self.status_block(deployment_id, session_ttl_seconds))
+            .map_err(|e| e.to_string())
+    }
+}

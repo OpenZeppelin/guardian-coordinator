@@ -1,3 +1,6 @@
+// The suites start the server with both families.
+#![cfg(all(feature = "stellar", feature = "evm"))]
+
 mod common;
 
 use common::evm::*;

@@ -116,9 +116,11 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
             network
         })
         .collect();
-    let stellar = StellarConfig::from_json(&json!({"networks": networks}).to_string())
-        .unwrap()
-        .with_rpc_timeout(rpc_timeout());
+    let stellar = (!networks.is_empty()).then(|| {
+        StellarConfig::from_json(&json!({"networks": networks}).to_string())
+            .unwrap()
+            .with_rpc_timeout(rpc_timeout())
+    });
     let mut evm = match options.evm_rpc_urls {
         Some(rpc_urls) => EvmConfig::from_json(
             &json!({"chains": [{
@@ -128,10 +130,11 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
             }]})
             .to_string(),
         )
+        .map(Some)
         .unwrap(),
-        None => EvmConfig::default(),
+        None => None,
     };
-    for chain in evm.chains.values_mut() {
+    for chain in evm.iter_mut().flat_map(|evm| evm.chains.values_mut()) {
         chain.timeout = rpc_timeout();
     }
     let app = build_app(AppConfig {
