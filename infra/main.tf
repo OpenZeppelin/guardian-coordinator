@@ -27,7 +27,8 @@ locals {
       GUARDIAN_DEPLOYMENT_ID = var.deployment_id
       # Rate limits are per task; dividing by the most tasks that can run keeps
       # the stack-wide limit at the configured value.
-      GUARDIAN_MAX_REPLICAS = tostring(var.capacity.max)
+      GUARDIAN_MAX_REPLICAS     = tostring(var.capacity.max)
+      GUARDIAN_DB_POOL_MAX_SIZE = tostring(var.database_pool_size)
     },
     contains(keys(local.ready), "stellar") ? { GUARDIAN_STELLAR_CONFIG = "${local.config_dir}/stellar.json" } : {},
     contains(keys(local.ready), "evm") ? { GUARDIAN_EVM_CONFIG = "${local.config_dir}/evm.json" } : {},
@@ -52,6 +53,13 @@ locals {
       GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN = 60
     } : name => try(tonumber(var.extra_environment[name]), default)
   }
+
+  # Connections the stack can hold at once: a rolling deployment runs up to
+  # twice capacity.max tasks, each with its pool, three sweepers and a
+  # migration connection at startup. Postgres keeps 3 for superusers; 10
+  # more are left for operators and RDS's own monitoring.
+  peak_connections   = 2 * var.capacity.max * (var.database_pool_size + 4)
+  usable_connections = module.postgres.max_connections - 3 - 10
 
   # Never set through extra_environment: secrets, settings that weaken any
   # deployed stack, settings with their own checked variable, and outside dev
@@ -92,6 +100,8 @@ module "postgres" {
   deletion_protection = !var.throwaway
   skip_final_snapshot = var.throwaway
   instance_class      = var.database_instance_class
+  max_connections     = var.database_max_connections
+  password_version    = var.database_password_version
 }
 
 module "ecr" {
@@ -212,6 +222,10 @@ resource "terraform_data" "checks" {
     precondition {
       condition     = var.stage == "dev" || alltrue([for name, value in local.rate_limits : value >= var.capacity.max])
       error_message = "GUARDIAN_ENV=prod refuses a rate limit below GUARDIAN_MAX_REPLICAS (capacity.max = ${var.capacity.max}): ${join(", ", [for name, value in local.rate_limits : "${name}=${value}" if value < var.capacity.max])}. Raise those in extra_environment or lower capacity.max."
+    }
+    precondition {
+      condition     = local.peak_connections <= local.usable_connections
+      error_message = "A rolling deployment can hold ${local.peak_connections} database connections (2 x capacity.max ${var.capacity.max} x (database_pool_size ${var.database_pool_size} + 4)), more than the ${local.usable_connections} ${var.database_instance_class} leaves. Lower database_pool_size or capacity.max, or raise database_instance_class or database_max_connections."
     }
     precondition {
       condition     = var.stage == "dev" || var.storage_encryption

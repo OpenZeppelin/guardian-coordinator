@@ -28,9 +28,7 @@ impl From<diesel::result::Error> for TxError {
 }
 
 fn storage(error: impl std::fmt::Display) -> CommonError {
-    CommonError::StorageError {
-        detail: error.to_string(),
-    }
+    crate::storage::storage_error("operator", error)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,9 +188,17 @@ impl OperatorStore {
 
     async fn conn(
         &self,
-    ) -> Result<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>, CommonError>
-    {
-        self.pool.get().await.map_err(storage)
+        operation: &'static str,
+    ) -> Result<
+        (
+            diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+            crate::storage::OperationTimer,
+        ),
+        CommonError,
+    > {
+        crate::storage::acquire(&self.pool, "operator", operation)
+            .await
+            .map_err(storage)
     }
 
     pub async fn issue_challenge(
@@ -203,7 +209,7 @@ impl OperatorStore {
         issued_at: DateTime<Utc>,
         expires_at: DateTime<Utc>,
     ) -> Result<(), CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("issue_challenge").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
@@ -272,7 +278,7 @@ impl OperatorStore {
         nonce: &[u8; 32],
         now: DateTime<Utc>,
     ) -> Result<Option<(String, DateTime<Utc>, DateTime<Utc>)>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("open_challenge").await?;
         operator_challenges::table
             .filter(operator_challenges::nonce.eq(nonce.to_vec()))
             .filter(operator_challenges::consumed_at.is_null())
@@ -295,7 +301,7 @@ impl OperatorStore {
         token_hash: [u8; 32],
         ttl: chrono::Duration,
     ) -> Result<Option<OperatorSession>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("login").await?;
         let now = Utc::now();
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
@@ -340,7 +346,7 @@ impl OperatorStore {
         &self,
         token_hash: &[u8; 32],
     ) -> Result<Option<OperatorSession>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("session").await?;
         operator_sessions::table
             .filter(operator_sessions::token_hash.eq(token_hash.to_vec()))
             .filter(operator_sessions::revoked_at.is_null())
@@ -364,7 +370,7 @@ impl OperatorStore {
     }
 
     pub async fn logout(&self, session: &OperatorSession) -> Result<(), CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("logout").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let revoked = diesel::update(
@@ -396,7 +402,7 @@ impl OperatorStore {
     }
 
     pub async fn revoke_key(&self, public_key: &str) -> Result<u64, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("revoke_key").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let revoked = diesel::update(
@@ -433,7 +439,7 @@ impl OperatorStore {
         permission: &str,
         account_id: Option<&str>,
     ) -> Result<(), CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("record_denial").await?;
         audit(
             &mut conn,
             public_key,
@@ -454,7 +460,7 @@ impl OperatorStore {
         reason: Option<&str>,
         public_key: &str,
     ) -> Result<PauseOutcome, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("set_pause").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let current: Option<Option<DateTime<Utc>>> = accounts::table
@@ -529,7 +535,7 @@ impl OperatorStore {
         &self,
         account_id: &str,
     ) -> Result<Option<(OperatorAccount, i64)>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("account").await?;
         let row: Option<AccountRow> = accounts::table
             .filter(accounts::account_id.eq(account_id))
             .select(account_columns!())
@@ -555,7 +561,7 @@ impl OperatorStore {
         after: Option<&Position>,
         limit: i64,
     ) -> Result<(Vec<OperatorAccount>, Option<Position>), CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("accounts").await?;
         let mut query = accounts::table.select(account_columns!()).into_boxed();
         if let Some(family) = &filter.family {
             query = query.filter(accounts::family.eq(family.clone()));

@@ -1,0 +1,55 @@
+# Troubleshooting
+
+For alarms in a deployed stack see `RUNBOOK.md`; for every setting see
+`CONFIGURATION.md`.
+
+## The server does not start
+
+Startup errors name the setting. The common ones:
+
+| Message contains | Cause and fix |
+|---|---|
+| `GUARDIAN_ENV is prod, and the configuration is not safe for production` | Each following line is one refused setting (database TLS, cookies, rate limits, `GUARDIAN_MAX_REPLICAS`, networks, storage encryption, origins). Fix them all; the list is complete |
+| `GUARDIAN_ENV must be prod or dev` | A typo such as `production`; use `prod` or `dev` |
+| `GUARDIAN_LOG_FORMAT must be text or json`, `RUST_LOG is not valid` | Fix the value; logging is set up before anything else |
+| `... must be set` | `GUARDIAN_DATABASE_URL` or `GUARDIAN_DEPLOYMENT_ID` missing |
+| `deployment id ... is not valid` | Lowercase letters, digits, dots and dashes only, 1 to 64 characters |
+| `cannot read GUARDIAN_STELLAR_CONFIG` / `_EVM_CONFIG` | The path does not exist or is unreadable (in ECS: the `files-init` container failed, see its log stream) |
+| maximum proposal lifetime exceeds `maxEntryTTL` | A Stellar network's configured lifetime is longer than the network keeps entries; lower it |
+| `sslmode` or `sslrootcert` refused, or a libpq variable named | The database URL uses a form the server refuses (CONFIGURATION.md, `GUARDIAN_DATABASE_URL`); unset the named `PG*` variable |
+| `timed out ... waiting for the migration advisory lock` | Another process is migrating the same database for over 60 seconds; check for a stuck migration in `pg_stat_activity` |
+| storage encryption: plaintext rows, missing key, or a key that did not initialise the database | Never remove or replace the key to get past this. Restore the key document that initialised the database (an offline copy), or, for a database that holds plaintext rows, keep encryption off |
+| `GUARDIAN_METRICS_BEARER_TOKEN is required` | Metrics bind a non-loopback address; set a token of 16 or more characters, or bind `127.0.0.1` |
+| `GUARDIAN_DB_POOL_MAX_SIZE must be between 1 and 256` and other ranges | The message gives the allowed range |
+
+The process exits with status 1 after a startup error. A SIGTERM during startup
+exits with status 0.
+
+## Requests fail
+
+Every error answer carries `code`, `message` and optional `meta`.
+
+| `code` | Meaning |
+|---|---|
+| `authentication_failed` | No session, an expired or revoked one, or a login signature that did not verify. Log in again |
+| `challenge_mismatch` (client side) | The client expected another deployment id or network than the server announced: wrong URL or `expectedDeploymentId` |
+| `signer_not_authorized`, `authorization_failed` | The session's signer is not a signer of the account (as the chain says now), or the action is reserved (cancel is the proposer's) |
+| `account_not_found` | Register the account first |
+| `proposal_not_found` | Wrong id, cancelled, expired and swept, or executed |
+| `pending_proposals_limit` | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` reached; wait for proposals to expire or cancel some |
+| `GUARDIAN_ACCOUNT_PAUSED` | An operator paused the account; `meta` carries the reason |
+| `rpc_unavailable`, `rpc_validation_failed` | No usable RPC URL for the network, or the chain's answer did not validate. `GET /status` shows each network's health |
+| `rate_limit_exceeded` | A limit was hit; the answer says when to retry. Behind a CDN, check that the client address is forwarded (README) |
+| `request_timeout` | The request ran longer than `GUARDIAN_REQUEST_TIMEOUT_SECS`; its outcome is unknown, so read before retrying a write |
+| `storage_error` | The database failed or the pool had no free connection in time; see the `db-pool-waiting` alarm |
+| `session_changed`, `session_signer_limit` | The session was rotated by a concurrent login, or holds the most signers it may (16) |
+| `request_too_large` | Body above `GUARDIAN_MAX_REQUEST_BYTES` |
+| `internal_error` | A bug; the server log has the panic. Please report it |
+
+## Metrics
+
+- Nothing at `/metrics`: `GUARDIAN_METRICS_ENABLED=true` is needed, and the
+  listener is separate from the API (`GUARDIAN_METRICS_ADDR`).
+- A gauge vanished: gauges not updated for 60 seconds leave the scrape; the
+  refresh loop updates them every 15 seconds, so a vanished
+  `coordinator_build_info` means the loop stopped.

@@ -109,6 +109,21 @@ fn env_flag(name: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+/// Connections each task's pool may hold (`GUARDIAN_DB_POOL_MAX_SIZE`, 1 to
+/// 256, default 16, as in Guardian outside prod). Each task also opens one
+/// connection per sweeper (three) and one for migrations at startup.
+pub fn pool_size_from(lookup: impl Fn(&str) -> Option<String>) -> Result<usize, String> {
+    match lookup("GUARDIAN_DB_POOL_MAX_SIZE") {
+        None => Ok(16),
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|size| (1..=256).contains(size))
+            .ok_or_else(|| "GUARDIAN_DB_POOL_MAX_SIZE must be between 1 and 256".to_string()),
+    }
+}
+
 pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
     let d = RateLimitConfig::default();
     Ok(RateLimitConfig {
@@ -145,7 +160,7 @@ impl AppConfig {
         };
         let config = Self {
             database_url: CredentialUrl::new(var("GUARDIAN_DATABASE_URL")?),
-            pool_size: 16,
+            pool_size: pool_size_from(|name| std::env::var(name).ok())?,
             session: SessionConfig::new(var("GUARDIAN_DEPLOYMENT_ID")?, !insecure)?,
             http: HttpConfig::from_env()?,
             stellar,
@@ -442,6 +457,18 @@ mod tests {
                 !text.contains('\u{1b}'),
                 "no color codes in collected logs: {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_pool_size_is_bounded() {
+        let with = |v: &'static str| {
+            move |name: &str| (name == "GUARDIAN_DB_POOL_MAX_SIZE").then(|| v.to_string())
+        };
+        assert_eq!(pool_size_from(|_| None), Ok(16));
+        assert_eq!(pool_size_from(with(" 40 ")), Ok(40));
+        for bad in ["0", "257", "-1", "many"] {
+            assert!(pool_size_from(with(bad)).is_err(), "{bad}");
         }
     }
 

@@ -7,6 +7,11 @@
 #
 # Numbers from a laptop are for comparing builds, not for sizing production:
 # client, server, database and chain share one machine.
+#
+# LOAD_OBSERVE=1 also serves metrics on LOAD_METRICS_ADDR (default
+# 127.0.0.1:9464, which Docker Desktop's containers reach through
+# host.docker.internal; on Linux use 0.0.0.0:9464 with a private
+# OBS_BEARER_TOKEN), to watch the run in Grafana.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,6 +54,9 @@ GUARDIAN_INSECURE_COOKIES=true \
 GUARDIAN_RATE_LIMIT_ENABLED=false \
 GUARDIAN_EVM_CONFIG="${evm_config}" \
 RUST_LOG=warn \
+GUARDIAN_METRICS_ENABLED="${LOAD_OBSERVE:-0}" \
+GUARDIAN_METRICS_ADDR="${LOAD_METRICS_ADDR:-127.0.0.1:9464}" \
+GUARDIAN_METRICS_BEARER_TOKEN="${OBS_BEARER_TOKEN:-local-observability-token}" \
   "${root}/target/release/guardian-coordinator" > "${out_dir}/server.log" 2>&1 &
 server_pid=$!
 for _ in $(seq 1 120); do

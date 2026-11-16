@@ -234,7 +234,9 @@ async fn verify<N: Network>(
                 LoginRefused::SignerLimit(limit) => {
                     state.network.session_signer_limit(limit).into()
                 }
-                LoginRefused::Storage(detail) => CommonError::StorageError { detail }.into(),
+                LoginRefused::Storage(detail) => {
+                    crate::storage::storage_error("auth", detail).into()
+                }
             }
         })?;
 

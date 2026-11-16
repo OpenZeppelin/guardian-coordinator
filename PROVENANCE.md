@@ -18,6 +18,8 @@ provenance is recorded there.
 | `CODEOWNERS` | `CODEOWNERS` | `75435797` | none |
 | `.github/dependabot.yml` | `.github/dependabot.yml` | `75435797` | docker-compose dropped; npm, terraform (`infra/`) and the local checkout action added; note on the guardian-commons path dependencies |
 | `crates/server/src/stage.rs` | `crates/server/src/config/stage.rs` | `75435797` | same `GUARDIAN_ENV=prod` switch and JSON log default; an unknown value is an error instead of dev; the production checks are the coordinator's own (database TLS, cookies, rate limits and replicas, networks, storage encryption, https origins) and all reasons are reported at once |
+| `crates/server/src/lib.rs` (`pool_size_from`) | `crates/server/src/builder/storage.rs` (`resolve_pool_size`) | `75435797` | same variable `GUARDIAN_DB_POOL_MAX_SIZE`; default 16 in every stage (Guardian uses 32 in prod); 1 to 256 |
+| `crates/core/src/metrics.rs` (process collector) | `crates/server/src/metrics/router.rs` (`metrics_process::Collector`) | `75435797` | collected on the 15-second refresh instead of on scrape |
 | `.specify/scripts/bash/check-prerequisites.sh`, `common.sh`, `create-new-feature.sh`, `setup-plan.sh` | same paths | `c8621dc5` | none |
 | `.specify/scripts/bash/update-agent-context.sh` | same path | `c8621dc5` | project description, commands and working rules rewritten for the coordinator |
 | `.specify/templates/{spec,plan,tasks}-template.md` | same paths (untracked in Guardian, from a local checkout) | n/a | none |

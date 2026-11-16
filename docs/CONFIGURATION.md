@@ -1,0 +1,96 @@
+# Configuration reference
+
+Every environment variable the server reads. An invalid value stops startup
+with a message naming the variable, except where the table says otherwise.
+`crates/server/tests/configuration_doc.rs` fails when the code reads a
+`GUARDIAN_*` variable this page does not list, or this page lists one the code
+no longer reads. The AWS stack (`infra/`) sets most of these itself; see
+`DEPLOY.md`, What the stack sets.
+
+## Required
+
+| Variable | Meaning |
+|---|---|
+| `GUARDIAN_DATABASE_URL` | Postgres URL. `sslmode` is `disable`, `require`, `verify-ca` or `verify-full` (the last two with `sslrootcert=<file>`); no `sslmode` connects without TLS and warns. `allow`, `prefer`, `sslrootcert=system`, client certificates, multi-host, `host`/`port` query parameters and keyword/value strings are refused, and so are the libpq variables that would change only the migration connection (README) |
+| `GUARDIAN_DEPLOYMENT_ID` | Binds sessions and signed challenges to this deployment: 1 to 64 lowercase letters, digits, dots and dashes, starting with a letter or digit. Never reuse one across stages |
+
+## Stage and process
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_ENV` | `dev` | `prod` turns on the production checks (README) and JSON logs; `dev` or unset turns them off; anything else is an error |
+| `GUARDIAN_HTTP_ADDR` | `127.0.0.1:3100` (the image: `0.0.0.0:3100`) | API listener |
+| `GUARDIAN_LOG_FORMAT` | `text` (`json` under `GUARDIAN_ENV=prod`) | `text` or `json`; blank means the default |
+| `RUST_LOG` | `info` | `tracing` filter directives; invalid directives stop startup. HTTP-client and AWS SDK targets are dropped whatever it says |
+| `GUARDIAN_SHUTDOWN_READY_DELAY_SECS` | 5 (0 to 60) | After SIGTERM, `/ready` answers 503 this long before the listener closes |
+| `GUARDIAN_SHUTDOWN_GRACE_SECS` | 20 (1 to 300) | Then in-flight requests get this long; after it the process exits with status 1. The platform's stop timeout must exceed both together |
+| `GUARDIAN_REQUEST_TIMEOUT_SECS` | 30 (5 to 300) | A request still running is answered `504 request_timeout`; the database statement timeout and the pool wait are 2 seconds less |
+| `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 | Largest request body. A value that is not a number falls back to the default without an error |
+| `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. `*` is refused; https only under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_INSECURE_COOKIES` | unset | Exactly `true` drops `Secure` from cookies, for local HTTP only; any other value is ignored (cookies stay secure); refused under `GUARDIAN_ENV=prod` |
+
+## Networks
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file |
+| `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file |
+| `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (at most 3600) | How often each RPC URL's network identity is checked again |
+
+## Database and storage
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (three) and one for migrations at startup |
+| `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted |
+| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | no limit | Active proposals one account may hold |
+| `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
+| `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` | `k1` | Key id of `GUARDIAN_STORAGE_ENCRYPTION_KEY`; an error without it |
+| `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` | none | Owner-only (`0600`) key document `{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation |
+| `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID` | none | The same document in AWS Secrets Manager, read once at startup with the default AWS credentials |
+
+Set at most one key source. Encryption is off without one, refused under
+`GUARDIAN_ENV=prod`, and cannot be added to a database that already holds
+plaintext rows (README, Storage encryption).
+
+## Rate limits
+
+Per process, divided by `GUARDIAN_MAX_REPLICAS` (never below one each).
+
+| Variable | Default | Limit |
+|---|---|---|
+| `GUARDIAN_RATE_LIMIT_ENABLED` | `true` | `false` turns every limit off; refused under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_MAX_REPLICAS` | 1 | The most processes that can run at once; required under `GUARDIAN_ENV=prod`, where no limit may be below it |
+| `GUARDIAN_RATE_BURST_PER_SEC` | 200 | Per client address and route, per second |
+| `GUARDIAN_RATE_PER_MIN` | 5000 | Per client address, per minute |
+| `GUARDIAN_RATE_VERIFY_PER_MIN` | 10 | Login verifications per address, network and signer |
+| `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
+| `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
+
+## Operators
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_OPERATOR_ALLOWLIST_PATH` | none (operator API off) | Allowlist JSON file, read on every operator call (README) |
+| `GUARDIAN_OPERATOR_ORIGINS` | none | Comma-separated browser origins allowed on operator routes; https only under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_OPERATOR_SESSION_TTL_SECS` | 28800 (300 to 28800) | Operator session lifetime |
+
+## Metrics
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_METRICS_ENABLED` | `false` | Serve Prometheus metrics on their own listener |
+| `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener |
+| `GUARDIAN_METRICS_PATH` | `/metrics` | Metrics path |
+| `GUARDIAN_METRICS_BEARER_TOKEN` | none | At least 16 characters; required when the address is not loopback |
+
+## Build
+
+| Variable | Meaning |
+|---|---|
+| `GUARDIAN_GIT_COMMIT` | Build-time (Docker build argument): the commit `/status` and the image label report |
+
+## AWS SDK
+
+With `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`, the standard AWS variables
+apply (`AWS_REGION`, credentials from the ECS task role or the usual chain).

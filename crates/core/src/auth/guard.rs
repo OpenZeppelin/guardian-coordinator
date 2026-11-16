@@ -29,9 +29,7 @@ impl From<GuardError> for CommonError {
     fn from(error: GuardError) -> Self {
         match error {
             GuardError::NotAuthorized => CommonError::AuthenticationFailed,
-            GuardError::Storage(error) => CommonError::StorageError {
-                detail: error.to_string(),
-            },
+            GuardError::Storage(error) => crate::storage::storage_error("session", error),
         }
     }
 }

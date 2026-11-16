@@ -123,9 +123,31 @@ variable "capacity" {
 }
 
 variable "database_instance_class" {
-  description = "RDS instance class. Each task holds up to 16 pooled connections plus the sweepers, and a rolling deployment runs twice capacity.max tasks; size max_connections for that."
+  description = "RDS instance class. The plan checks that twice capacity.max tasks (a rolling deployment), each with database_pool_size connections plus four, fit in its max_connections."
   type        = string
   default     = "db.t4g.small"
+}
+
+variable "database_pool_size" {
+  description = "GUARDIAN_DB_POOL_MAX_SIZE: connections each task's pool may hold."
+  type        = number
+  default     = 16
+  validation {
+    condition     = var.database_pool_size >= 1 && var.database_pool_size <= 256 && floor(var.database_pool_size) == var.database_pool_size
+    error_message = "database_pool_size must be a whole number from 1 to 256."
+  }
+}
+
+variable "database_password_version" {
+  description = "Bump to rotate the database password (docs/RUNBOOK.md, Secrets)."
+  type        = number
+  default     = 1
+}
+
+variable "database_max_connections" {
+  description = "Postgres max_connections; null derives it from database_instance_class (modules/postgres)."
+  type        = number
+  default     = null
 }
 
 variable "egress_ports" {

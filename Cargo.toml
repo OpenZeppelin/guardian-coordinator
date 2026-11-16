@@ -27,6 +27,7 @@ tokio-postgres-rustls = "0.12.0"
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 metrics-util = { version = "0.20", default-features = false }
+metrics-process = "2.4"
 axum = "0.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 serde = { version = "1.0.229", features = ["derive"] }

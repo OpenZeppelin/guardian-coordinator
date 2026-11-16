@@ -137,3 +137,70 @@ pub async fn connect(database_url: &CredentialUrl) -> Result<AsyncPgConnection, 
             )
         })
 }
+
+/// Records a store operation's duration, from the moment it holds a
+/// connection, when dropped, so every return path (including `?`) is counted.
+/// The wait for the connection is recorded separately.
+pub struct OperationTimer {
+    store: &'static str,
+    operation: &'static str,
+    started: std::time::Instant,
+}
+
+impl Drop for OperationTimer {
+    fn drop(&mut self) {
+        metrics::histogram!(
+            coordinator_network_api::telemetry::STORAGE_OPERATION,
+            "store" => self.store,
+            "operation" => self.operation
+        )
+        .record(self.started.elapsed().as_secs_f64());
+    }
+}
+
+/// A pooled connection for one store operation. Records the wait for it
+/// (`outcome` ok or failed) and, once it is held, times the operation; a
+/// failed wait records no operation.
+pub async fn acquire(
+    pool: &PgPool,
+    store: &'static str,
+    operation: &'static str,
+) -> Result<
+    (
+        diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+        OperationTimer,
+    ),
+    diesel_async::pooled_connection::deadpool::PoolError,
+> {
+    let waiting = std::time::Instant::now();
+    let conn = pool.get().await;
+    metrics::histogram!(
+        coordinator_network_api::telemetry::DB_POOL_ACQUIRE,
+        "store" => store,
+        "outcome" => if conn.is_ok() { "ok" } else { "failed" }
+    )
+    .record(waiting.elapsed().as_secs_f64());
+    let conn = conn?;
+    Ok((
+        conn,
+        OperationTimer {
+            store,
+            operation,
+            started: std::time::Instant::now(),
+        },
+    ))
+}
+
+/// Counts a storage error of `store`.
+pub fn count_storage_error(store: &'static str) {
+    metrics::counter!(coordinator_network_api::telemetry::STORAGE_ERRORS, "store" => store)
+        .increment(1);
+}
+
+/// Counts a storage error of `store` and turns it into the API error.
+pub fn storage_error(store: &'static str, error: impl std::fmt::Display) -> crate::CommonError {
+    count_storage_error(store);
+    crate::CommonError::StorageError {
+        detail: error.to_string(),
+    }
+}

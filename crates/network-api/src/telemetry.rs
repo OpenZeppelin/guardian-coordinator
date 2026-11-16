@@ -22,8 +22,13 @@ pub const OPERATOR_ACTIONS: &str = "coordinator_operator_actions_total";
 /// Constant 1 while the server runs, set on every refresh: the
 /// traffic-independent heartbeat behind a "metrics missing" alarm.
 pub const BUILD_INFO: &str = "coordinator_build_info";
+/// Wait for a pooled database connection, per store.
+pub const DB_POOL_ACQUIRE: &str = "coordinator_db_pool_acquire_duration_seconds";
+/// One store operation, from asking for a connection until it returns.
+pub const STORAGE_OPERATION: &str = "coordinator_storage_operation_duration_seconds";
+pub const STORAGE_ERRORS: &str = "coordinator_storage_errors_total";
 
-pub const LABELS: [&str; 10] = [
+pub const LABELS: [&str; 11] = [
     "family",
     "network",
     "operation",
@@ -34,6 +39,7 @@ pub const LABELS: [&str; 10] = [
     "kind",
     "reason",
     "action",
+    "store",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -37,11 +37,16 @@ locals {
     { metric_name_selectors = ["^coordinator_network_health$"], dimensions = [["status"], ["family", "network", "status"]] },
     { metric_name_selectors = ["^coordinator_rate_limited_total$"], dimensions = [["limit"]] },
     { metric_name_selectors = ["^coordinator_sweep_runs_total$"], dimensions = [["outcome"]] },
+    { metric_name_selectors = ["^coordinator_db_pool_acquire_duration_seconds$", "^coordinator_storage_errors_total$"], dimensions = [["store"]] },
+    { metric_name_selectors = ["^coordinator_storage_operation_duration_seconds$"], dimensions = [["store", "operation"]] },
+    { metric_name_selectors = ["^process_resident_memory_bytes$", "^process_open_fds$"], dimensions = [[]] },
   ]
 
   histogram_metrics = [
     "coordinator_http_request_duration_seconds",
     "coordinator_rpc_call_duration_seconds",
+    "coordinator_db_pool_acquire_duration_seconds",
+    "coordinator_storage_operation_duration_seconds",
   ]
 
   rpc_failure_outcomes = ["transport", "http_status", "rpc_error", "invalid_body"]
@@ -224,6 +229,28 @@ resource "aws_cloudwatch_dashboard" "coordinator" {
           region  = var.region
           period  = 300
           metrics = [[{ expression = "SEARCH('{\"${local.metrics_namespace}\",limit} MetricName=\"coordinator_rate_limited_total\"', 'Sum', 300)", id = "limited" }]]
+        }
+      },
+      {
+        type = "metric", x = 0, y = 18, width = 12, height = 6
+        properties = {
+          title   = "Average storage operation time by store and operation (seconds)"
+          region  = var.region
+          period  = 60
+          metrics = [[{ expression = "SEARCH('{\"${local.metrics_namespace}\",store,operation} MetricName=\"coordinator_storage_operation_duration_seconds\"', 'Average', 60)", id = "storage" }]]
+        }
+      },
+      {
+        type = "metric", x = 12, y = 18, width = 12, height = 6
+        properties = {
+          title  = "Connection wait, storage errors and server memory"
+          region = var.region
+          period = 60
+          metrics = [
+            [{ expression = "SEARCH('{\"${local.metrics_namespace}\",store} MetricName=\"coordinator_db_pool_acquire_duration_seconds\"', 'Average', 60)", id = "acquire" }],
+            [{ expression = "SEARCH('{\"${local.metrics_namespace}\",store} MetricName=\"coordinator_storage_errors_total\"', 'Sum', 60)", id = "storageerrors" }],
+            [local.metrics_namespace, "process_resident_memory_bytes", { stat = "Maximum", label = "resident memory (max task)", yAxis = "right" }],
+          ]
         }
       },
       {

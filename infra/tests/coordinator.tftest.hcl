@@ -231,7 +231,7 @@ run "metrics_are_published_and_watched" {
     error_message = "a silent metrics pipeline is itself an alarm"
   }
   assert {
-    condition     = length(split("{\\\"Guardian/guardian-coordinator-test\\\",", aws_cloudwatch_dashboard.coordinator.dashboard_body)) == 5
+    condition     = length(split("{\\\"Guardian/guardian-coordinator-test\\\",", aws_cloudwatch_dashboard.coordinator.dashboard_body)) == 8
     error_message = "the hyphenated namespace is quoted in every SEARCH"
   }
 }
@@ -284,8 +284,9 @@ run "outside_dev_capacity_cannot_outgrow_the_rate_limits" {
 run "raised_limits_allow_more_tasks" {
   command = plan
   variables {
-    capacity          = { min = 2, max = 12 }
-    extra_environment = { GUARDIAN_RATE_VERIFY_PER_MIN = "24", GUARDIAN_RATE_REGISTER_PER_MIN = "24" }
+    capacity                = { min = 2, max = 12 }
+    database_instance_class = "db.r6g.large"
+    extra_environment       = { GUARDIAN_RATE_VERIFY_PER_MIN = "24", GUARDIAN_RATE_REGISTER_PER_MIN = "24" }
   }
   assert {
     condition     = strcontains(module.service.container_definitions, "\"GUARDIAN_MAX_REPLICAS\",\"value\":\"12\"")
@@ -308,4 +309,25 @@ run "origins_go_through_their_checked_variables" {
     extra_environment = { GUARDIAN_CORS_ALLOWED_ORIGINS = "http://wallet.example" }
   }
   expect_failures = [terraform_data.checks]
+}
+
+run "the_database_must_hold_a_rolling_deployment" {
+  command = plan
+  variables {
+    capacity           = { min = 2, max = 8 }
+    database_pool_size = 16
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "a_bigger_instance_holds_it" {
+  command = plan
+  variables {
+    capacity                = { min = 2, max = 8 }
+    database_instance_class = "db.t4g.large"
+  }
+  assert {
+    condition     = module.postgres.max_connections == 720
+    error_message = "db.t4g.large leaves room for 8 tasks of 16 connections"
+  }
 }

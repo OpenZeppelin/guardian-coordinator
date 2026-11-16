@@ -17,9 +17,7 @@ use crate::storage::schema::{accounts, proposal_signatures, proposals};
 pub const REPRESENTATION_VERSION: i32 = 1;
 
 fn storage(error: impl std::fmt::Display) -> CommonError {
-    CommonError::StorageError {
-        detail: error.to_string(),
-    }
+    crate::storage::storage_error("proposals", error)
 }
 
 struct TxError(CommonError);
@@ -299,9 +297,17 @@ impl ProposalStore {
 
     async fn conn(
         &self,
-    ) -> Result<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>, CommonError>
-    {
-        self.pool.get().await.map_err(storage)
+        operation: &'static str,
+    ) -> Result<
+        (
+            diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+            crate::storage::OperationTimer,
+        ),
+        CommonError,
+    > {
+        crate::storage::acquire(&self.pool, "proposals", operation)
+            .await
+            .map_err(storage)
     }
 
     pub async fn register(
@@ -319,7 +325,7 @@ impl ProposalStore {
             .map_err(storage)?;
         let columns = &self.columns;
         let settings_aad = &settings_aad;
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("register").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let now = Utc::now();
@@ -374,7 +380,7 @@ impl ProposalStore {
     }
 
     pub async fn account(&self, account_id: &str) -> Result<Option<AccountRow>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("account").await?;
         type Columns = (
             String,
             Value,
@@ -437,7 +443,7 @@ impl ProposalStore {
             .columns
             .seal_text(&aad(ProposalColumn::Payload), &admission.payload)
             .map_err(storage)?;
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("create").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let now = Utc::now();
@@ -551,7 +557,7 @@ impl ProposalStore {
         account_id: &str,
         proposal_id: &str,
     ) -> Result<Option<RawProposal>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("load").await?;
         let record: Option<ProposalRecord> = proposals::table
             .inner_join(accounts::table)
             .filter(proposals::account_id.eq(account_id))
@@ -571,7 +577,7 @@ impl ProposalStore {
     }
 
     pub async fn list(&self, account_id: &str) -> Result<Vec<RawProposal>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("list").await?;
         let records: Vec<ProposalRecord> = proposals::table
             .inner_join(accounts::table)
             .filter(proposals::account_id.eq(account_id))
@@ -595,7 +601,7 @@ impl ProposalStore {
         instance_id: i64,
         signature: &AcceptedSignature,
     ) -> Result<RawProposal, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("append_signature").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let now = Utc::now();
@@ -629,7 +635,7 @@ impl ProposalStore {
         if instance_ids.is_empty() {
             return Ok(());
         }
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("delete_instances").await?;
         diesel::delete(proposals::table.filter(proposals::instance_id.eq_any(instance_ids)))
             .execute(&mut conn)
             .await
@@ -643,7 +649,7 @@ impl ProposalStore {
         account_id: &str,
         instance_id: i64,
     ) -> Result<(), CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("cancel").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 let session = lock_session_share(conn, guard).await?;

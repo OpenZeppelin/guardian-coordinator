@@ -190,10 +190,20 @@ alarms report that state.
 
 ## Capacity
 
-Each task opens up to 16 pooled database connections plus the sweepers, and a
-rolling deployment briefly runs twice `capacity.max` tasks. Raise
-`database_instance_class` before `capacity.max` outgrows the instance's
-`max_connections` (about 170 on `db.t4g.small`). Outside dev every rate limit
+Each task holds up to `database_pool_size` (default 16) pooled connections,
+plus one per sweeper (three) and one for migrations at startup, and a rolling
+deployment briefly runs twice `capacity.max` tasks. The database module sets
+`max_connections` from the instance class (about 180 on `db.t4g.small`, at or
+below AWS's default), and the plan refuses a stack whose peak needs more than
+that minus 13 (superuser and operator headroom): on `db.t4g.small` that is at
+most 4 tasks of 16. Raise `database_instance_class` (or
+`database_max_connections`), or lower `database_pool_size`.
+
+The plan checks the configured value, not the one in effect: a new
+`max_connections` takes effect at the database's next reboot, and an instance
+class change waits for the maintenance window. So grow in two deploys: raise
+the database, wait until `aws rds describe-db-instances` shows the new class
+and the parameter group `in-sync` (or reboot it), then raise `capacity`. Outside dev every rate limit
 must be at least `capacity.max` (the server divides them by it); the default
 verify and register limits are 10 per minute, so above 10 tasks raise them in
 `extra_environment`. `start_service = false` is for a first apply only: on a

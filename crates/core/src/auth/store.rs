@@ -88,9 +88,7 @@ pub struct AuthStore {
 }
 
 fn storage(error: impl std::fmt::Display) -> CommonError {
-    CommonError::StorageError {
-        detail: error.to_string(),
-    }
+    crate::storage::storage_error("auth", error)
 }
 
 impl AuthStore {
@@ -100,9 +98,17 @@ impl AuthStore {
 
     async fn conn(
         &self,
-    ) -> Result<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>, CommonError>
-    {
-        self.pool.get().await.map_err(storage)
+        operation: &'static str,
+    ) -> Result<
+        (
+            diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+            crate::storage::OperationTimer,
+        ),
+        CommonError,
+    > {
+        crate::storage::acquire(&self.pool, "auth", operation)
+            .await
+            .map_err(storage)
     }
 
     pub async fn issue_challenge(
@@ -117,7 +123,7 @@ impl AuthStore {
             DateTime::from_timestamp(challenge.issued_at, 0).ok_or_else(|| storage("time"))?;
         let expires =
             DateTime::from_timestamp(challenge.expires_at, 0).ok_or_else(|| storage("time"))?;
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("issue_challenge").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 diesel::sql_query(format!(
@@ -177,7 +183,7 @@ impl AuthStore {
         nonce: &[u8; 32],
         now: DateTime<Utc>,
     ) -> Result<Option<(String, String, DateTime<Utc>, DateTime<Utc>)>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("open_challenge").await?;
         challenges::table
             .filter(challenges::nonce.eq(nonce.to_vec()))
             .filter(challenges::family.eq(family))
@@ -201,7 +207,7 @@ impl AuthStore {
         token_hash: &[u8; 32],
         now: DateTime<Utc>,
     ) -> Result<Option<SessionRecord>, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("session_by_token").await?;
         let found: Option<(i64, String, DateTime<Utc>)> = sessions::table
             .filter(sessions::token_hash.eq(token_hash.to_vec()))
             .filter(sessions::family.eq(family))
@@ -232,9 +238,7 @@ impl AuthStore {
         &self,
         commit: LoginCommit<'_>,
     ) -> Result<LoginOutcome, LoginRefused> {
-        let mut conn = self
-            .pool
-            .get()
+        let (mut conn, _timer) = crate::storage::acquire(&self.pool, "auth", "commit_login")
             .await
             .map_err(|e| LoginRefused::Storage(e.to_string()))?;
         conn.transaction::<_, LoginRefused, _>(|conn| {
@@ -363,7 +367,7 @@ impl AuthStore {
         token_hash: &[u8; 32],
         signer_id: Option<&str>,
     ) -> Result<LogoutOutcome, CommonError> {
-        let mut conn = self.conn().await?;
+        let (mut conn, _timer) = self.conn("logout").await?;
         conn.transaction::<_, diesel::result::Error, _>(|conn| {
             async move {
                 let locked: Option<(i64, DateTime<Utc>, Option<DateTime<Utc>>)> = sessions::table

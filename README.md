@@ -47,8 +47,15 @@ create and approve. Use it to compare builds, not to size production. Pointing
 it at another deployment (`COORDINATOR_URL`) needs that deployment's rate
 limits off, which `GUARDIAN_ENV=prod` refuses, so only dev stacks.
 
-Operating it: `docs/DEPLOY.md` (the AWS stack and deploys) and
-`docs/RUNBOOK.md` (alarms, backups, restore).
+`scripts/observability-local.sh up` starts Prometheus and Grafana (from
+guardian-commons `observability/local`) with the coordinator dashboard
+(`observability/dashboards/coordinator.json`) at http://127.0.0.1:3001;
+`LOAD_OBSERVE=1 scripts/load-local.sh` runs the load test with metrics exposed
+to it.
+
+Operating it: `docs/CONFIGURATION.md` (every setting), `docs/DEPLOY.md` (the
+AWS stack and deploys), `docs/RUNBOOK.md` (alarms, secrets, backups, restore)
+and `docs/TROUBLESHOOTING.md` (startup and request errors).
 
 Qualification checks the shipped image instead of the code in a test process:
 `qualification/stack/run.sh --profile deterministic` (or `--profile live
@@ -181,7 +188,15 @@ route template), `method` (the RPC method), `outcome`, `status`, `limit`, `kind`
 label. `coordinator_build_info` is a constant 1, refreshed every 15 seconds:
 a heartbeat that does not depend on traffic. A gauge not set for 60 seconds
 leaves the scrape, so if the refresh stops, the heartbeat and the health and
-pool gauges disappear instead of freezing. `coordinator_sweep_runs_total`
+pool gauges disappear instead of freezing. Each database operation records
+its wait for a pooled connection
+(`coordinator_db_pool_acquire_duration_seconds{store,outcome}`, outcome `ok`
+or `failed`) and, once it holds one, its duration
+(`coordinator_storage_operation_duration_seconds{store,operation}`); storage
+errors are counted per store (`coordinator_storage_errors_total`, stores
+`auth`, `session`, `proposals`, `operator`).
+The standard `process_*` series (CPU, resident memory, file descriptors,
+threads) come from `metrics-process`, as in Guardian. `coordinator_sweep_runs_total`
 counts proposal sweeps per family and network and the session sweep as
 `family="core", network="auth"`; a proposal sweep whose network clock could
 not be read counts as `failed`. An invalid metrics setting stops

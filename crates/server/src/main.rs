@@ -61,7 +61,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr: SocketAddr = std::env::var("GUARDIAN_HTTP_ADDR")
         .unwrap_or_else(|_| DEFAULT_HTTP_ADDR.to_string())
-        .parse()?;
+        .parse()
+        .map_err(|_| "GUARDIAN_HTTP_ADDR must be host:port")?;
     let grace = shutdown_grace()?;
     let ready_delay = shutdown_ready_delay()?;
     let mut stop = Box::pin(signal());

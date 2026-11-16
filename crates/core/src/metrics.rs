@@ -207,12 +207,17 @@ pub async fn http_layer(request: Request, next: Next) -> Response {
 }
 
 pub fn spawn_refresher(health: Arc<HealthRegistry>, pool: PgPool, handle: PrometheusHandle) {
+    // Standard process_* series (CPU seconds, resident memory, open and
+    // maximum file descriptors, threads, start time), as Guardian exports.
+    let process = metrics_process::Collector::default();
+    process.describe();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(REFRESH_EVERY);
         loop {
             ticker.tick().await;
             handle.run_upkeep();
             metrics::gauge!(telemetry::BUILD_INFO).set(1.0);
+            process.collect();
             health.export_gauges(chrono::Utc::now());
             let status = pool.status();
             metrics::gauge!(telemetry::DB_POOL_CONNECTIONS).set(status.size as f64);

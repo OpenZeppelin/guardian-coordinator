@@ -230,6 +230,10 @@ async fn the_scrape_covers_every_family_and_carries_no_identifiers() {
         "coordinator_rpc_identity_mismatches_total",
         "coordinator_operator_actions_total",
         "coordinator_build_info",
+        "coordinator_db_pool_acquire_duration_seconds",
+        "coordinator_storage_operation_duration_seconds",
+        "process_resident_memory_bytes",
+        "process_open_fds",
     ] {
         assert!(text.contains(name), "{name} missing from the scrape");
     }
@@ -239,6 +243,7 @@ async fn the_scrape_covers_every_family_and_carries_no_identifiers() {
     assert!(text.contains("limit=\"verify\""));
     assert!(text.contains("reason=\"cancelled\""));
     assert!(text.contains("action=\"login\""));
+    assert!(text.contains("store=\"proposals\",operation=\"create\""));
     assert!(text.contains("kind=\"proposals\""));
     let leaks: Vec<String> = label_values(&text)
         .into_iter()
