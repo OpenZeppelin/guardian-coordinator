@@ -96,8 +96,13 @@ variable "cors_allowed_origins" {
 }
 
 variable "max_active_proposals_per_account" {
-  type    = number
-  default = null
+  description = "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT; null keeps the server's default of 100."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.max_active_proposals_per_account == null || (try(var.max_active_proposals_per_account, 0) >= 1 && try(var.max_active_proposals_per_account, 0) <= 10000)
+    error_message = "max_active_proposals_per_account must be between 1 and 10000."
+  }
 }
 
 variable "task_size" {

@@ -56,6 +56,8 @@ impl InvalidProposalReason {
 pub enum AccountCodeReason {
     NotDeployed,
     NotWasm,
+    /// Wasm this deployment does not support (not in `account_wasm_hashes`).
+    NotSupported,
 }
 
 impl AccountCodeReason {
@@ -63,6 +65,7 @@ impl AccountCodeReason {
         match self {
             AccountCodeReason::NotDeployed => "not_deployed",
             AccountCodeReason::NotWasm => "not_wasm",
+            AccountCodeReason::NotSupported => "not_supported",
         }
     }
 }

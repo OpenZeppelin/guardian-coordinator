@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::operator::cursor::Position;
+use crate::cursor::Position;
 use crate::storage::PgPool;
 use crate::storage::schema::{
     accounts, operator_actions, operator_challenges, operator_sessions, proposals,
@@ -584,7 +584,7 @@ impl OperatorStore {
             query = query.filter(
                 accounts::created_at.gt(created).or(accounts::created_at
                     .eq(created)
-                    .and(accounts::account_id.gt(position.account_id.clone()))),
+                    .and(accounts::account_id.gt(position.id.clone()))),
             );
         }
         let rows: Vec<AccountRow> = query
@@ -598,7 +598,7 @@ impl OperatorStore {
         let next = if more {
             page.last().map(|row| Position {
                 created_at_micros: row.5.timestamp_micros(),
-                account_id: row.0.clone(),
+                id: row.0.clone(),
             })
         } else {
             None

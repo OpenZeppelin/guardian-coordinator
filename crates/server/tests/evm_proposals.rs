@@ -144,10 +144,12 @@ async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
         "an executed proposal is deleted: {}",
         gone.body
     );
-    let listed = get(
-        &base,
+    let listed = common::list_all(
         &format!("/evm/proposals?account_id={}", account_id()),
-        &ta,
+        |path| {
+            let (base, ta) = (base.clone(), ta.clone());
+            async move { get(&base, &path, &ta).await }
+        },
     )
     .await;
     assert!(
@@ -372,11 +374,21 @@ async fn evm_create_and_approve_refusals() {
             .collect()
     };
     let list_path = format!("/evm/proposals?account_id={}", account_id());
+    let all = |token: String| {
+        let (base, list_path) = (base.clone(), list_path.clone());
+        async move {
+            common::list_all(&list_path, |path| {
+                let (base, token) = (base.clone(), token.clone());
+                async move { get(&base, &path, &token).await }
+            })
+            .await
+        }
+    };
     assert!(
-        !listed_ids(&get(&base, &list_path, &token_outsider).await).contains(&id),
+        !listed_ids(&all(token_outsider.clone()).await).contains(&id),
         "a list leaves out proposals the caller is not a member of, without failing"
     );
-    assert!(listed_ids(&get(&base, &list_path, &token_b).await).contains(&id));
+    assert!(listed_ids(&all(token_b.clone()).await).contains(&id));
     let stored = get(
         &base,
         &format!("/evm/proposals/{id}?account_id={}", account_id()),
@@ -515,4 +527,71 @@ async fn evm_nonce_keys_above_64_bits_are_kept_apart() {
     )
     .await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_list_pages_follow_the_cursor() {
+    let base = start().await;
+    let a = wallet(0x44);
+    let token = session(&base, &a).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+    let mut created = Vec::new();
+    for round in 0..3 {
+        let hash = fresh_hash(700 + round);
+        let reply = create(&base, &a, &token, &hash, fresh_nonce(700 + round)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        created.push(reply.body["proposal_id"].as_str().unwrap().to_owned());
+    }
+
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let path = match &cursor {
+            None => format!("/evm/proposals?account_id={}&limit=1", account_id()),
+            Some(c) => format!(
+                "/evm/proposals?account_id={}&limit=1&cursor={c}",
+                account_id()
+            ),
+        };
+        let page = get(&base, &path, &token).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let items = page.body["proposals"].as_array().unwrap();
+        assert!(items.len() <= 1);
+        seen.extend(
+            items
+                .iter()
+                .map(|p| p["proposal_id"].as_str().unwrap().to_owned()),
+        );
+        pages += 1;
+        match page.body["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+        assert!(pages < 500, "the cursor never ends");
+    }
+    for id in &created {
+        assert!(seen.contains(id), "{id} missing from the pages");
+    }
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), seen.len(), "a proposal appeared on two pages");
+
+    for bad in ["&limit=0", "&limit=501", "&cursor=not-a-cursor"] {
+        let reply = get(
+            &base,
+            &format!("/evm/proposals?account_id={}{bad}", account_id()),
+            &token,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["code"], "invalid_input");
+    }
 }

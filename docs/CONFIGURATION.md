@@ -33,7 +33,7 @@ no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file |
+| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file. Each network lists `account_wasm_hashes`: the account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`) |
 | `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file |
 | `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (at most 3600) | How often each RPC URL's network identity is checked again |
 
@@ -43,7 +43,7 @@ no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 |---|---|---|
 | `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (three) and one for migrations at startup |
 | `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted |
-| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | no limit | Active proposals one account may hold |
+| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; a create at the cap first removes executed and expired ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` | `k1` | Key id of `GUARDIAN_STORAGE_ENCRYPTION_KEY`; an error without it |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` | none | Owner-only (`0600`) key document `{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation |
@@ -65,6 +65,7 @@ Per process, divided by `GUARDIAN_MAX_REPLICAS` (never below one each).
 | `GUARDIAN_RATE_PER_MIN` | 5000 | Per client address, per minute |
 | `GUARDIAN_RATE_VERIFY_PER_MIN` | 10 | Login verifications per address, network and signer |
 | `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
+| `GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` | 30 | Registrations per client address, whatever the session or account |
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
 
 ## Operators

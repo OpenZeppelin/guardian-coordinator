@@ -465,6 +465,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1455,9 +1473,17 @@
       "ProposalList": {
         "type": "object",
         "required": [
-          "proposals"
+          "proposals",
+          "next_cursor"
         ],
         "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page. Opaque and bound to the account. Pages count stored rows, including expired ones not yet removed, so a page can be short or empty while more follow: read until null."
+          },
           "proposals": {
             "type": "array",
             "items": {

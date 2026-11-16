@@ -46,11 +46,12 @@ locals {
   # GUARDIAN_MAX_REPLICAS, so the plan refuses it first.
   rate_limits = {
     for name, default in {
-      GUARDIAN_RATE_BURST_PER_SEC           = 200
-      GUARDIAN_RATE_PER_MIN                 = 5000
-      GUARDIAN_RATE_VERIFY_PER_MIN          = 10
-      GUARDIAN_RATE_REGISTER_PER_MIN        = 10
-      GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN = 60
+      GUARDIAN_RATE_BURST_PER_SEC                = 200
+      GUARDIAN_RATE_PER_MIN                      = 5000
+      GUARDIAN_RATE_VERIFY_PER_MIN               = 10
+      GUARDIAN_RATE_REGISTER_PER_MIN             = 10
+      GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN = 30
+      GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN      = 60
     } : name => try(tonumber(var.extra_environment[name]), default)
   }
 

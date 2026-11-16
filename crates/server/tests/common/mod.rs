@@ -54,6 +54,8 @@ pub struct StartOptions<'a> {
     pub operator: Option<coordinator_server::OperatorSettings>,
     pub metrics: Option<coordinator_core::metrics::MetricsConfig>,
     pub sweep: Option<coordinator_core::sweep::SweepConfig>,
+    /// No cap unless set: the e2e database is shared by the whole run.
+    pub max_active_per_account: Option<i64>,
 }
 
 impl Default for StartOptions<'_> {
@@ -74,6 +76,7 @@ impl Default for StartOptions<'_> {
             operator: None,
             metrics: None,
             sweep: None,
+            max_active_per_account: None,
         }
     }
 }
@@ -103,6 +106,7 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
                 "name": name,
                 "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
                 "rpc_urls": options.stellar_rpc_urls,
+                "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
                 "ed25519_verifier_wasm_hashes": [ED25519_VERIFIER_WASM],
                 "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
             });
@@ -142,7 +146,9 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
         stellar,
         evm,
         health: options.health,
-        limits: ProposalLimits::default(),
+        limits: ProposalLimits {
+            max_active_per_account: options.max_active_per_account,
+        },
         rate_limits: options.rate_limits,
         sweep: options.sweep,
         operator: options.operator,
@@ -273,6 +279,46 @@ pub fn signer_ids(body: &Value) -> Vec<String> {
         .iter()
         .map(|s| s["signer_id"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// A list request followed through every page (`next_cursor`), merged into
+/// one `{"proposals": [...]}` body; a failed page is returned as it is. The
+/// e2e database is shared by the whole run, so a fixture account can hold
+/// more than one page.
+pub async fn list_all<F, Fut>(path: &str, fetch: F) -> Reply
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Reply>,
+{
+    let mut proposals = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..1000 {
+        let page_path = match &cursor {
+            None => path.to_owned(),
+            Some(c) => format!("{path}&cursor={c}"),
+        };
+        let page = fetch(page_path).await;
+        if page.status != StatusCode::OK {
+            return page;
+        }
+        proposals.extend(
+            page.body["proposals"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        match page.body["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => {
+                return Reply {
+                    status: page.status,
+                    set_cookie: page.set_cookie,
+                    body: serde_json::json!({ "proposals": proposals, "next_cursor": null }),
+                };
+            }
+        }
+    }
+    panic!("the list of {path} did not end");
 }
 
 pub async fn get(base: &str, path: &str, cookie: &str) -> Reply {

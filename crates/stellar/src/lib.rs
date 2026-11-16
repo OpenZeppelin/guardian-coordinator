@@ -1,3 +1,4 @@
+pub mod account_storage;
 pub mod auth;
 pub mod chain;
 pub mod config;

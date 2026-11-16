@@ -1,0 +1,51 @@
+# Open agreements
+
+Everything that is built as proposed but still needs someone's agreement before
+production, in one place. Details are in `docs/contract-changes.md` (the
+"Needs agreement" column) and the open questions of
+`docs/rfcs/0003-guardian-coordinator.md` (section 12). When an item is agreed,
+record who agreed and when here, and update its row there.
+
+## With the Accounts UI spec owners
+
+Wire behavior that differs from, or is not covered by, the Stellar requirements
+spec. Each is implemented as described; the spec should adopt it or the
+coordinator changes.
+
+| Item | Spec | Where |
+|---|---|---|
+| `409 session_changed` on a verify with a stale session cookie, without replacing the cookie; logout always clears the cookie (Q1) | SESS-6, SESS-11, SESS-16 | contract-changes, Both families |
+| List pagination: `limit`, sealed `cursor`, `next_cursor`. Pages count stored rows, expired ones not yet removed included, so a client must read until `next_cursor` is null; a client reading one response, as PROP-22 describes, can miss proposals (Q3) | PROP-22 | contract-changes, Both families |
+| Default cap of 100 active proposals per account, and a create at the cap first removing executed and expired proposals | PROP-17 | contract-changes, Both families |
+| Registration reads the account's rules from contract storage (no limit of 32 rule ids), needs `account_wasm_hashes` per network, and refuses other account code with the new reason `not_supported` | REG-3, REG-5 | contract-changes, Stellar |
+| The login message names no web origin: a phished Ed25519 or wallet signature yields a session that can read proposals and cancel its own (recorded risk; passkeys are not affected) | session message format | contract-changes, Stellar |
+| `404 not_found` for a path that is no operation (Q13) | ERR-1 | contract-changes, Both families |
+| `409 account_settings_conflict` for a registration whose settings differ (Q14) | REG-7 | contract-changes, Both families |
+| Hide but keep a proposal whose creation ledger is far above the latest ledger, instead of deleting it (Q15) | LIFE-13 | contract-changes, Stellar |
+| The common `session_signer_limit` code instead of `stellar_session_signer_limit` (Q16) | spec error codes | contract-changes, Both families |
+| `GET /status` shape (`domains.<family>`), breaking for Guardian clients | STATUS-2 | contract-changes, Both families |
+| Delegated create reads the classic account and nonce in a separate call, keeping PROP-19's error order (recorded deviation) | CHAIN-11, Table 6-2 | contract-changes, Stellar |
+| Remove EVM's executable threshold check (Q6) | Guardian EVM behavior | RFC Q6 |
+
+## With leads, security and product
+
+| Item | Where |
+|---|---|
+| Pause only, keeping `GUARDIAN_ACCOUNT_PAUSED` (Q2) | RFC Q2 |
+| Repository placement, name and visibility, for this repository and guardian-commons (Q5) | RFC Q5 |
+| Whether Guardian EVM is used in production, by which clients (Q10) | RFC Q10 |
+| Named owners of the coordinator and of security fixes to code shared with Guardian (Q12) | RFC Q12 |
+| External audit before production, and its scope (Q9) | RFC Q9 |
+| Quorum reads across RPC providers stay out of scope for v1 (Q11) | RFC Q11 |
+
+## Before anything runs in GitHub or AWS
+
+Decisions or access only the organization can provide.
+
+| Item | Why |
+|---|---|
+| GitHub Enterprise Cloud for this private repository | Build provenance attestations need it; without them the Image workflow's attest step fails, and so does every deploy (DEPLOY.md, Releases) |
+| `GUARDIAN_COMMONS_TOKEN` repository and Dependabot secret | Every CI job checks out guardian-commons |
+| `CODEOWNERS` owners | Copied from Guardian unchanged |
+| A dev AWS account and the first apply | The Terraform checks that mocked tests cannot settle (DEPLOY.md) |
+| Tag protection for `v*` and the prod GitHub environment allowing only those tags | Prod deploys only from release tags (DEPLOY.md, Releases) |

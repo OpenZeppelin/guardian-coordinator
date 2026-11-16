@@ -47,6 +47,9 @@ fn spawn(port: u16, config: &std::path::Path) -> Child {
         .env("GUARDIAN_STELLAR_CONFIG", config)
         .env("GUARDIAN_HTTP_ADDR", format!("127.0.0.1:{port}"))
         .env("GUARDIAN_RATE_LIMIT_ENABLED", "false")
+        // The test creates proposals on one account without pause; the
+        // default cap of 100 active proposals would stop it.
+        .env("GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT", "10000")
         .env("GUARDIAN_SHUTDOWN_GRACE_SECS", "10")
         .env("GUARDIAN_SHUTDOWN_READY_DELAY_SECS", "1")
         .env("RUST_LOG", "warn")
@@ -136,7 +139,8 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
             "name": common::NETWORK,
             "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
             "rpc_urls": [proxy.url.clone()],
-            "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
+            "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
+                "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
             "webauthn_verifier_wasm_hashes": [common::WEBAUTHN_VERIFIER_WASM]
         }]})
         .to_string(),

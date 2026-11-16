@@ -63,6 +63,8 @@ export function sessionLockName(network: string): string {
 const accountIdArg = (value: unknown, name = 'accountId'): string =>
   arg(value, (v): v is string => isString(v) && parseAccountId(v) !== null, name);
 
+const MAX_LIST_PAGES = 1000;
+
 function query(accountId: string): string {
   return new URLSearchParams({ account_id: accountId }).toString();
 }
@@ -216,9 +218,27 @@ export class GuardianStellarClient {
     );
   }
 
+  /**
+   * Every active proposal of the account visible to the session, following
+   * `next_cursor` across pages until it is null.
+   */
   async listProposals(accountId: string): Promise<StellarProposal[]> {
-    const body = await this.transport.request('GET', `/stellar/proposals?${query(accountIdArg(accountId))}`);
-    return field(body, 'proposals', isArray).map(parseProposal);
+    const id = accountIdArg(accountId);
+    const out: StellarProposal[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      const params = new URLSearchParams({ account_id: id });
+      if (cursor !== null) params.set('cursor', cursor);
+      const body = await this.transport.request('GET', `/stellar/proposals?${params}`);
+      out.push(...field(body, 'proposals', isArray).map(parseProposal));
+      const next = (body as Record<string, unknown>)['next_cursor'];
+      if (next === undefined || next === null) return out;
+      if (!isString(next) || seen.has(next)) invalidResponse('response field next_cursor is malformed or repeats');
+      seen.add(next);
+      cursor = next;
+    }
+    invalidResponse(`the proposal list did not end within ${MAX_LIST_PAGES} pages`);
   }
 
   async getProposal(accountId: string, proposalId: string): Promise<StellarProposal> {

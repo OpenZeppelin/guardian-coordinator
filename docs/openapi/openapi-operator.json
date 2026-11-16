@@ -43,7 +43,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1
             }
           },
           {

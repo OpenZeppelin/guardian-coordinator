@@ -43,7 +43,7 @@ Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
 
    | Secret | Value |
    |---|---|
-   | `<name>/stellar` | The `GUARDIAN_STELLAR_CONFIG` document |
+   | `<name>/stellar` | The `GUARDIAN_STELLAR_CONFIG` document; each network lists `account_wasm_hashes` (CONFIGURATION.md) |
    | `<name>/evm` | The `GUARDIAN_EVM_CONFIG` document |
    | `<name>/operators` | The operator allowlist, when `operators` is set |
    | `<name>/storage-encryption-key` | `{"active": "k1", "keys": {"k1": "<base64 of 32 random bytes>"}}` |

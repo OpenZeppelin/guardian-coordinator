@@ -36,7 +36,7 @@ Every error answer carries `code`, `message` and optional `meta`.
 | `signer_not_authorized`, `authorization_failed` | The session's signer is not a signer of the account (as the chain says now), or the action is reserved (cancel is the proposer's) |
 | `account_not_found` | Register the account first |
 | `proposal_not_found` | Wrong id, cancelled, expired and swept, or executed |
-| `pending_proposals_limit` | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` reached; wait for proposals to expire or cancel some |
+| `pending_proposals_limit` | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` (default 100) active proposals, after the create already removed executed and expired ones; wait for proposals to expire, cancel some, or raise the cap |
 | `GUARDIAN_ACCOUNT_PAUSED` | An operator paused the account; `meta` carries the reason |
 | `rpc_unavailable`, `rpc_validation_failed` | No usable RPC URL for the network, or the chain's answer did not validate. `GET /status` shows each network's health |
 | `rate_limit_exceeded` | A limit was hit; the answer says when to retry. Behind a CDN, check that the client address is forwarded (README) |

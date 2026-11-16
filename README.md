@@ -55,7 +55,8 @@ to it.
 
 Operating it: `docs/CONFIGURATION.md` (every setting), `docs/DEPLOY.md` (the
 AWS stack and deploys), `docs/RUNBOOK.md` (alarms, secrets, backups, restore)
-and `docs/TROUBLESHOOTING.md` (startup and request errors).
+and `docs/TROUBLESHOOTING.md` (startup and request errors). What still needs
+someone's agreement before production is listed in `docs/AGREEMENTS.md`.
 
 Qualification checks the shipped image instead of the code in a test process:
 `qualification/stack/run.sh --profile deterministic` (or `--profile live
@@ -87,7 +88,14 @@ Running the server needs `GUARDIAN_DATABASE_URL` and `GUARDIAN_DEPLOYMENT_ID`;
 Stellar networks and EVM chains, and
 `GUARDIAN_INSECURE_COOKIES=true` drops `Secure` for local HTTP.
 `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` limits active proposals per account
-(no limit when unset). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, at
+(default 100; a create at the cap first removes executed and expired
+proposals). `GET /<family>/proposals` returns pages of `limit` stored rows
+(default 100, at most 500) with a sealed `next_cursor`; pages include expired
+rows not yet removed, so read until `next_cursor` is null, as the clients do. Each Stellar
+network lists `account_wasm_hashes`: registration reads the account's rules
+straight from that contract's storage (every rule id below its `NextId`, up to
+1000), so it supports only that code. The Stellar login message names no web
+origin, a recorded risk (`docs/contract-changes.md`). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, at
 most 3600) sets how often each RPC URL's network identity is checked again; a
 URL that serves another network is not used until it serves the configured one.
 An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) is treated as a failed
@@ -104,7 +112,8 @@ Rate limits, per instance, divided by `GUARDIAN_MAX_REPLICAS` (default 1):
 `GUARDIAN_RATE_BURST_PER_SEC` (default 200, per client address and route),
 `GUARDIAN_RATE_PER_MIN` (5,000, per client address),
 `GUARDIAN_RATE_VERIFY_PER_MIN` (10, per address, network and signer),
-`GUARDIAN_RATE_REGISTER_PER_MIN` (10, per session and per account and address)
+`GUARDIAN_RATE_REGISTER_PER_MIN` (10, per session and per account and address),
+`GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` (30, per address)
 and `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` (60 creates and approvals per
 session); `GUARDIAN_RATE_LIMIT_ENABLED=false` turns them off. The client address
 is the rightmost `X-Forwarded-For` entry, then `X-Real-IP` (only when there is

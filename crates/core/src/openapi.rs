@@ -34,6 +34,20 @@ impl Registry {
     }
 }
 
+/// Page sizes are integers from 1 to 500 on every list; other query
+/// parameters are strings.
+fn query_schema(name: &str) -> RefOr<Schema> {
+    if name == "limit" {
+        ObjectBuilder::new()
+            .schema_type(Type::Integer)
+            .minimum(Some(1))
+            .maximum(Some(500))
+            .into()
+    } else {
+        string()
+    }
+}
+
 fn string() -> RefOr<Schema> {
     ObjectBuilder::new().schema_type(Type::String).into()
 }
@@ -80,6 +94,7 @@ struct Op<'a> {
 }
 
 const ACCOUNT_QUERY: &[(&str, bool)] = &[("account_id", true)];
+const LIST_QUERY: &[(&str, bool)] = &[("account_id", true), ("limit", false), ("cursor", false)];
 
 pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let family = N::FAMILY;
@@ -124,11 +139,29 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let view = registry.reference::<N::ProposalView>();
     let list = registry.named(
         "ProposalList",
-        object(vec![(
-            "proposals",
-            ArrayBuilder::new().items(view.clone()).into(),
-            true,
-        )]),
+        object(vec![
+            (
+                "proposals",
+                ArrayBuilder::new().items(view.clone()).into(),
+                true,
+            ),
+            (
+                "next_cursor",
+                ObjectBuilder::new()
+                    .schema_type(utoipa::openapi::schema::SchemaType::from_iter([
+                        Type::String,
+                        Type::Null,
+                    ]))
+                    .description(Some(
+                        "Pass as `cursor` for the next page; null on the last page. \
+                         Opaque and bound to the account. Pages count stored rows, \
+                         including expired ones not yet removed, so a page can be \
+                         short or empty while more follow: read until null.",
+                    ))
+                    .into(),
+                true,
+            ),
+        ]),
     );
     let signature = registry.reference::<N::SignatureInput>();
     let approve_request = registry.named(
@@ -212,7 +245,7 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
             ok: list,
             errors: read_errors,
             path_param: None,
-            query: ACCOUNT_QUERY,
+            query: LIST_QUERY,
         },
         Op {
             method: HttpMethod::Get,
@@ -335,7 +368,7 @@ fn assemble(
                     } else {
                         Required::False
                     })
-                    .schema(Some(string())),
+                    .schema(Some(query_schema(name))),
             );
         }
         match grouped.iter_mut().find(|(path, _)| *path == op.path) {

@@ -10,6 +10,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 
 use crate::auth::guard::{GuardError, SessionGuard, lock_session_share};
+use crate::cursor::Position;
 use crate::storage::PgPool;
 use crate::storage::encryption::{Aad, ColumnCipher, ProposalColumn};
 use crate::storage::schema::{accounts, proposal_signatures, proposals};
@@ -67,6 +68,7 @@ pub struct ProposalStore {
     pool: PgPool,
     limits: ProposalLimits,
     columns: ColumnCipher,
+    cursors: crate::cursor::CursorKey,
 }
 
 #[derive(Queryable)]
@@ -147,12 +149,9 @@ async fn load_signatures(
         .collect())
 }
 
-async fn assemble(
-    conn: &mut AsyncPgConnection,
-    record: ProposalRecord,
-) -> Result<RawProposal, DieselError> {
-    Ok(StoredProposal {
-        signatures: load_signatures(conn, record.instance_id).await?,
+fn stored(record: ProposalRecord, signatures: Vec<StoredSignature>) -> RawProposal {
+    StoredProposal {
+        signatures,
         instance_id: record.instance_id,
         proposal_id: record.proposal_id,
         account: AccountTarget {
@@ -167,7 +166,58 @@ async fn assemble(
         payload: record.payload,
         created_at_ms: record.created_at.timestamp_millis(),
         created_at_ledger: record.created_at_ledger,
-    })
+    }
+}
+
+async fn assemble(
+    conn: &mut AsyncPgConnection,
+    record: ProposalRecord,
+) -> Result<RawProposal, DieselError> {
+    let signatures = load_signatures(conn, record.instance_id).await?;
+    Ok(stored(record, signatures))
+}
+
+/// The signatures of several proposals, in acceptance order per proposal.
+async fn load_signatures_of(
+    conn: &mut AsyncPgConnection,
+    instance_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<StoredSignature>>, DieselError> {
+    let mut grouped: std::collections::HashMap<i64, Vec<StoredSignature>> =
+        std::collections::HashMap::new();
+    if instance_ids.is_empty() {
+        return Ok(grouped);
+    }
+    let rows: Vec<(i64, SignatureRow)> = proposal_signatures::table
+        .filter(proposal_signatures::instance_id.eq_any(instance_ids))
+        .order((
+            proposal_signatures::instance_id.asc(),
+            proposal_signatures::accepted_seq.asc(),
+        ))
+        .select((
+            proposal_signatures::instance_id,
+            (
+                proposal_signatures::signer_id,
+                proposal_signatures::signer_kind,
+                proposal_signatures::value,
+                proposal_signatures::details,
+                proposal_signatures::signed_at,
+            ),
+        ))
+        .load(conn)
+        .await?;
+    for (instance_id, (signer_id, kind, value, details, signed_at)) in rows {
+        grouped
+            .entry(instance_id)
+            .or_default()
+            .push(StoredSignature {
+                signer_id,
+                kind,
+                value,
+                details,
+                signed_at_ms: signed_at.timestamp_millis(),
+            });
+    }
+    Ok(grouped)
 }
 
 async fn load_instance(
@@ -259,7 +309,25 @@ impl ProposalStore {
             pool,
             limits,
             columns: ColumnCipher::plaintext(),
+            cursors: crate::cursor::CursorKey::ephemeral(),
         }
+    }
+
+    /// Seal list cursors with the deployment's shared key
+    /// (`CursorKey::shared`), so a cursor works on every task.
+    pub fn with_cursor_key(mut self, cursors: crate::cursor::CursorKey) -> Self {
+        self.cursors = cursors;
+        self
+    }
+
+    /// An opaque cursor continuing `account_id`'s list after `position`.
+    pub fn seal_cursor(&self, account_id: &str, position: &Position) -> String {
+        self.cursors.seal(position, account_id)
+    }
+
+    /// The position in a cursor this store issued for `account_id`.
+    pub fn open_cursor(&self, account_id: &str, cursor: &str) -> Option<Position> {
+        self.cursors.open(cursor, account_id)
     }
 
     /// Seal sensitive columns with `columns` (see `storage::encryption`).
@@ -576,22 +644,57 @@ impl ProposalStore {
         }
     }
 
-    pub async fn list(&self, account_id: &str) -> Result<Vec<RawProposal>, CommonError> {
+    /// One page of the account's stored proposals in creation order, after
+    /// `after`, and the position to continue from when more remain. The
+    /// page's signatures are read in one query.
+    pub async fn list(
+        &self,
+        account_id: &str,
+        after: Option<&Position>,
+        limit: i64,
+    ) -> Result<(Vec<RawProposal>, Option<Position>), CommonError> {
         let (mut conn, _timer) = self.conn("list").await?;
-        let records: Vec<ProposalRecord> = proposals::table
+        let mut query = proposals::table
             .inner_join(accounts::table)
             .filter(proposals::account_id.eq(account_id))
-            .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
             .select(PROPOSAL_COLUMNS)
+            .into_boxed();
+        if let Some(position) = after {
+            let created =
+                DateTime::from_timestamp_micros(position.created_at_micros).ok_or_else(|| {
+                    CommonError::InvalidInput {
+                        detail: "cursor time out of range".into(),
+                    }
+                })?;
+            query = query.filter(
+                proposals::created_at.gt(created).or(proposals::created_at
+                    .eq(created)
+                    .and(proposals::proposal_id.gt(position.id.clone()))),
+            );
+        }
+        let mut records: Vec<ProposalRecord> = query
+            .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
+            .limit(limit + 1)
             .load(&mut conn)
             .await
             .map_err(storage)?;
+        let next = if records.len() as i64 > limit {
+            records.truncate(limit as usize);
+            records.last().map(|record| Position {
+                created_at_micros: record.created_at.timestamp_micros(),
+                id: record.proposal_id.clone(),
+            })
+        } else {
+            None
+        };
+        let ids: Vec<i64> = records.iter().map(|record| record.instance_id).collect();
+        let mut signatures = load_signatures_of(&mut conn, &ids).await.map_err(storage)?;
         let mut out = Vec::with_capacity(records.len());
         for record in records {
-            let proposal = assemble(&mut conn, record).await.map_err(storage)?;
-            out.push(self.open(proposal)?);
+            let own = signatures.remove(&record.instance_id).unwrap_or_default();
+            out.push(self.open(stored(record, own))?);
         }
-        Ok(out)
+        Ok((out, next))
     }
 
     pub async fn append_signature(

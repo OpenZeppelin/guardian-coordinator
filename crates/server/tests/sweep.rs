@@ -40,6 +40,7 @@ fn family() -> StellarFamily {
                 "name": common::NETWORK,
                 "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
                 "rpc_urls": [env("STELLAR_LOCAL_RPC_URL")],
+                "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
                 "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
                 "webauthn_verifier_wasm_hashes": [common::WEBAUTHN_VERIFIER_WASM]
             }]})

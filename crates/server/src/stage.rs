@@ -86,6 +86,10 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
         ("GUARDIAN_RATE_VERIFY_PER_MIN", limits.verify_per_min),
         ("GUARDIAN_RATE_REGISTER_PER_MIN", limits.register_per_min),
         (
+            "GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN",
+            limits.register_per_address_per_min,
+        ),
+        (
             "GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN",
             limits.proposal_writes_per_min,
         ),

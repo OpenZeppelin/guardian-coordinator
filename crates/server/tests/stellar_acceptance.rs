@@ -213,10 +213,9 @@ impl Account {
     }
 
     async fn list(&self, cookie: &str) -> Reply {
-        get(
-            &self.base,
+        common::list_all(
             &format!("/stellar/proposals?account_id={}", self.id()),
-            cookie,
+            |path| async move { get(&self.base, &path, cookie).await },
         )
         .await
     }
@@ -303,6 +302,57 @@ async fn two_rule_account(base: &str) -> TwoRules {
         c,
         b,
     }
+}
+
+/// Rule ids only grow in the account contract, so a signer can sit in a rule
+/// with a high id while low ids are taken or removed. Registration reads every
+/// id below the contract's NextId, not only the first 32.
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_signer_whose_only_rule_has_a_high_id_registers() {
+    let base = start().await;
+    let source = SourceAccount::funded().await;
+    let (a, c) = (key(0x46), key(0x47));
+    let address = deploy_account(&source, vec![signer_of(&a)], no_policies()).await;
+    for n in 1..=33u32 {
+        let holder = if n == 33 { &c } else { &a };
+        let add_rule = prepare(
+            &source,
+            call(
+                &address,
+                "add_context_rule",
+                vec![
+                    vec_of(vec![ScVal::Symbol("Default".try_into().unwrap())]),
+                    ScVal::String(ScString(format!("r{n}").try_into().unwrap())),
+                    ScVal::Void,
+                    vec_of(vec![signer_of(holder)]),
+                    no_policies(),
+                ],
+            ),
+            &address,
+            &[0],
+        )
+        .await;
+        assert_eq!(
+            add_rule
+                .execute(vec![signed_outside(&add_rule, &[&a])])
+                .await,
+            Applied::Success,
+            "adding rule {n}"
+        );
+    }
+    let account = Account::deployed(&base, &address);
+    let cc = session(&base, &c).await;
+    let registered = account.register(&c.signer_id, &cc).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    assert_eq!(registered.body["signer_rule_ids"], json!([33]));
+    assert_eq!(registered.body["rule_set"], "complete");
+
+    let ca = session(&base, &a).await;
+    let registered = account.register(&a.signer_id, &ca).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    let ids: Vec<u32> = (0..=32).collect();
+    assert_eq!(registered.body["signer_rule_ids"], json!(ids));
 }
 
 #[tokio::test]
@@ -457,13 +507,15 @@ async fn registration_refuses_contracts_that_are_not_smart_accounts() {
     );
     assert_eq!(reply.body["meta"]["reason"], "not_wasm");
 
+    // Another contract's wasm is not on the network's account_wasm_hashes.
     let policy = Account::fixture(&base, "STELLAR_LOCAL_THRESHOLD_POLICY");
     let reply = policy.register(&a.signer_id, &cookie).await;
     assert_eq!(
-        reply.body["code"], "rpc_validation_failed",
+        reply.body["code"], "stellar_account_code_unsupported",
         "{}",
         reply.body
     );
+    assert_eq!(reply.body["meta"]["reason"], "not_supported");
 }
 
 #[tokio::test]

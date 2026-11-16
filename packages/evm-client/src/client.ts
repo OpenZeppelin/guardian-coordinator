@@ -49,6 +49,8 @@ export interface CoordinatorEvmClientOptions {
 
 const isAddressList = (value: unknown): value is Address[] => isArray(value) && value.every(isAddress);
 
+const MAX_LIST_PAGES = 1000;
+
 function invalid(message: string): never {
   throw new CoordinatorClientError('invalid_response', message);
 }
@@ -263,9 +265,28 @@ export class CoordinatorEvmClient {
     );
   }
 
+  /**
+   * Every active proposal of the account visible to the session, following
+   * `next_cursor` across pages until it is null.
+   */
   async listProposals(accountId: string): Promise<EvmProposal[]> {
-    const body = await this.request('GET', `/evm/proposals?${new URLSearchParams({ account_id: accountId })}`);
-    return responseField(body, 'proposals', isArray).map(parseProposal);
+    const out: EvmProposal[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      const params = new URLSearchParams({ account_id: accountId });
+      if (cursor !== null) params.set('cursor', cursor);
+      const body = await this.request('GET', `/evm/proposals?${params}`);
+      out.push(...responseField(body, 'proposals', isArray).map(parseProposal));
+      const next = (body as Record<string, unknown> | null)?.['next_cursor'];
+      if (next === undefined || next === null) return out;
+      if (!isString(next) || seen.has(next)) {
+        throw new CoordinatorClientError('invalid_response', 'response field next_cursor is malformed or repeats');
+      }
+      seen.add(next);
+      cursor = next;
+    }
+    throw new CoordinatorClientError('invalid_response', `the proposal list did not end within ${MAX_LIST_PAGES} pages`);
   }
 
   async getProposal(accountId: string, proposalId: string): Promise<EvmProposal> {

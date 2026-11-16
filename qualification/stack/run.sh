@@ -131,7 +131,7 @@ block() {
 
 stellar_entry() {
   # stellar_entry NAME PASSPHRASE RPC_URL: one network of the server's Stellar config.
-  printf '{"name":"%s","network_passphrase":"%s","rpc_urls":["%s"],"ed25519_verifier_wasm_hashes":["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],"webauthn_verifier_wasm_hashes":["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]}' \
+  printf '{"name":"%s","network_passphrase":"%s","rpc_urls":["%s"],"account_wasm_hashes":["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],"ed25519_verifier_wasm_hashes":["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],"webauthn_verifier_wasm_hashes":["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]}' \
     "$1" "$2" "$(qual_url_for_container "$3")"
 }
 
@@ -246,6 +246,7 @@ app_args=(
   -e "GUARDIAN_HTTP_ADDR=$(qual_container_listen "${app_port}" 3100)"
   -e GUARDIAN_RATE_VERIFY_PER_MIN=1000
   -e GUARDIAN_RATE_REGISTER_PER_MIN=1000
+  -e GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN=1000
   -e GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN=1000
   -v "${run_dir}/config:/config:ro"
 )

@@ -188,7 +188,7 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
         .unwrap();
     assert_eq!(loaded.payload, SECRET_XDR);
     assert_eq!(loaded.snapshot, json!({"secret_signers": ["s1"]}));
-    let listed = store.list(&account.account_id).await.unwrap();
+    let (listed, _) = store.list(&account.account_id, None, 100).await.unwrap();
     assert_eq!(listed[0].payload, SECRET_XDR);
     match store
         .create(&guard, &account, "ed25519", admission("p1"))

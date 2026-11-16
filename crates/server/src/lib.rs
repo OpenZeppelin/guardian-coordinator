@@ -109,6 +109,23 @@ fn env_flag(name: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+/// Active proposals one account may hold (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`,
+/// 1 to 10000, default 100). The default equals the list's default page, so
+/// an account within it lists in one page.
+pub fn max_active_from(lookup: impl Fn(&str) -> Option<String>) -> Result<i64, String> {
+    match lookup("GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT") {
+        None => Ok(coordinator_core::proposals::handlers::DEFAULT_PROPOSAL_PAGE),
+        Some(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|cap| (1..=10_000).contains(cap))
+            .ok_or_else(|| {
+                "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT must be between 1 and 10000".to_string()
+            }),
+    }
+}
+
 /// Connections each task's pool may hold (`GUARDIAN_DB_POOL_MAX_SIZE`, 1 to
 /// 256, default 16, as in Guardian outside prod). Each task also opens one
 /// connection per sweeper (three) and one for migrations at startup.
@@ -132,6 +149,10 @@ pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
         per_min: env_u32("GUARDIAN_RATE_PER_MIN", d.per_min)?,
         verify_per_min: env_u32("GUARDIAN_RATE_VERIFY_PER_MIN", d.verify_per_min)?,
         register_per_min: env_u32("GUARDIAN_RATE_REGISTER_PER_MIN", d.register_per_min)?,
+        register_per_address_per_min: env_u32(
+            "GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN",
+            d.register_per_address_per_min,
+        )?,
         proposal_writes_per_min: env_u32(
             "GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN",
             d.proposal_writes_per_min,
@@ -196,14 +217,7 @@ impl AppConfig {
                 Err(_) => SweepConfig::default(),
             }),
             limits: ProposalLimits {
-                max_active_per_account: match std::env::var(
-                    "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT",
-                ) {
-                    Ok(raw) => Some(raw.parse().map_err(|_| {
-                        "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT must be an integer".to_string()
-                    })?),
-                    Err(_) => None,
-                },
+                max_active_per_account: Some(max_active_from(|name| std::env::var(name).ok())?),
             },
         };
         let lookup = |name: &str| std::env::var(name).ok();
@@ -253,7 +267,10 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     if columns.is_enabled() {
         tracing::info!("sensitive columns are encrypted at rest");
     }
-    let proposals = ProposalStore::new(pool, config.limits).with_encryption(columns);
+    let cursor_key = coordinator_core::cursor::CursorKey::shared(&pool).await?;
+    let proposals = ProposalStore::new(pool, config.limits)
+        .with_encryption(columns)
+        .with_cursor_key(cursor_key);
     let secure_cookies = config.session.secure_cookies;
     let deployment_id = config.session.deployment_id.clone();
     let session = Arc::new(config.session);
@@ -457,6 +474,20 @@ mod tests {
                 !text.contains('\u{1b}'),
                 "no color codes in collected logs: {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn active_proposals_are_capped_by_default() {
+        let with = |v: &'static str| {
+            move |name: &str| {
+                (name == "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT").then(|| v.to_string())
+            }
+        };
+        assert_eq!(max_active_from(|_| None), Ok(100));
+        assert_eq!(max_active_from(with("250")), Ok(250));
+        for bad in ["0", "10001", "none"] {
+            assert!(max_active_from(with(bad)).is_err(), "{bad}");
         }
     }
 

@@ -28,7 +28,7 @@ done
 config="${root}/target/stellar-client-test.json"
 cat > "${config}" <<JSON
 {"networks":[{"name":"stellar-local","network_passphrase":"${STELLAR_LOCAL_PASSPHRASE}","rpc_urls":["${STELLAR_LOCAL_RPC_URL}"],
-"ed25519_verifier_wasm_hashes":["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
+"account_wasm_hashes":["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],"ed25519_verifier_wasm_hashes":["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
 "webauthn_verifier_wasm_hashes":["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]}]}
 JSON
 
@@ -38,6 +38,7 @@ GUARDIAN_DEPLOYMENT_ID=coordinator.local \
 GUARDIAN_INSECURE_COOKIES=true \
 GUARDIAN_RATE_VERIFY_PER_MIN=1000 \
 GUARDIAN_RATE_REGISTER_PER_MIN=1000 \
+GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN=1000 \
 GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN=1000 \
 GUARDIAN_STELLAR_CONFIG="${config}" \
 GUARDIAN_HTTP_ADDR="127.0.0.1:${http_port}" \

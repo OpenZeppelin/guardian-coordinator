@@ -141,8 +141,8 @@ async fn operations_stay_within_the_round_trips_of_table_6_2() {
     ok(reply);
     assert_eq!(
         used,
-        vec![LEDGER_READ, SIMULATION, SIMULATION],
-        "register: one read, the rule count and one rule"
+        vec![LEDGER_READ, LEDGER_READ],
+        "register: one read (account, verifier, signer lookup), then the rules from storage"
     );
 
     let expiration = latest_ledger().await + 1_000;

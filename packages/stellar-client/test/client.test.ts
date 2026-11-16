@@ -592,3 +592,25 @@ describe('errors', () => {
     expect([...codes].filter((c) => !list.includes(c))).toEqual([]);
   });
 });
+
+describe('listProposals paging', () => {
+  it('follows next_cursor to the last page and refuses a repeating cursor', async () => {
+    const cursors: (string | null)[] = [];
+    const { fetch } = stubFetch({
+      'GET /stellar/proposals': (_body, url) => {
+        const cursor = url.searchParams.get('cursor');
+        cursors.push(cursor);
+        return cursor === null
+          ? { json: { proposals: [proposalBody()], next_cursor: 'c1' } }
+          : { json: { proposals: [proposalBody()], next_cursor: null } };
+      },
+    });
+    await expect(client(fetch).listProposals(ACCOUNT_ID)).resolves.toHaveLength(2);
+    expect(cursors).toEqual([null, 'c1']);
+
+    const { fetch: looping } = stubFetch({
+      'GET /stellar/proposals': () => ({ json: { proposals: [], next_cursor: 'same' } }),
+    });
+    await expect(client(looping).listProposals(ACCOUNT_ID)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});

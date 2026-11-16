@@ -591,6 +591,12 @@ The Stellar spec requires an unpaginated list (PROP-22). Q3 proposes a cursor
 over `(created_at, proposal_id)` from v1, with `next_cursor: null` while results
 fit one page, so that pagination is not a breaking change later.
 
+Built (2026-11-16): `limit` (default 100, at most 500) and `cursor`, with a
+default per-account cap of 100 active proposals. Pages count stored rows,
+including expired ones not yet removed, so an account within the cap usually
+lists in one page but can need two; clients read until `next_cursor` is null.
+Cursors are sealed with a key stored in the database.
+
 ---
 
 ## 5. Storage

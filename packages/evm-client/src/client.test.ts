@@ -181,6 +181,37 @@ describe('session recovery', () => {
   });
 });
 
+describe('listProposals', () => {
+  it('follows next_cursor to the last page', async () => {
+    const urls: string[] = [];
+    const replies = [
+      respond(200, { proposals: [], next_cursor: 'c1' }),
+      respond(200, { proposals: [], next_cursor: null }),
+    ];
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return replies.shift()!;
+    });
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    await expect(client.listProposals('evm:1:0x')).resolves.toEqual([]);
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[0]).searchParams.has('cursor')).toBe(false);
+    expect(new URL(urls[1]).searchParams.get('cursor')).toBe('c1');
+  });
+
+  it('accepts a server without next_cursor and refuses a repeating cursor', async () => {
+    const once = vi.fn(async () => respond(200, { proposals: [] }));
+    const plain = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: once });
+    await expect(plain.listProposals('evm:1:0x')).resolves.toEqual([]);
+    expect(once).toHaveBeenCalledTimes(1);
+
+    const loop = vi.fn(async () => respond(200, { proposals: [], next_cursor: 'same' }));
+    const looping = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: loop });
+    await expect(looping.listProposals('evm:1:0x')).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(loop).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('errors', () => {
   it('exposes code, message and meta, normalizing the pause code', async () => {
     const fetch = vi.fn(async () =>

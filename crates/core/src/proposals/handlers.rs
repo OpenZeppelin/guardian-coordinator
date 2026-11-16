@@ -31,6 +31,21 @@ pub struct AccountQuery {
     pub account_id: String,
 }
 
+/// Proposals per list page by default, equal to the default per-account cap
+/// (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`). Pages count stored rows,
+/// expired ones not yet removed included, so even an account within the cap
+/// can need a second page: clients read until `next_cursor` is null.
+pub const DEFAULT_PROPOSAL_PAGE: i64 = 100;
+pub const MAX_PROPOSAL_PAGE: i64 = 500;
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListQuery {
+    pub account_id: String,
+    pub limit: Option<i64>,
+    pub cursor: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveRequest<S> {
@@ -276,10 +291,23 @@ async fn create<N: Proposals>(
         first_signature: admission.first_signature,
         observed_ledger: admission.observed_ledger,
     };
-    let outcome = state
+    let outcome = match state
         .proposals
-        .create(&guard, &account, &actor.signer_kind, raw_admission)
-        .await?;
+        .create(&guard, &account, &actor.signer_kind, raw_admission.clone())
+        .await
+    {
+        // The cap counts every stored proposal not yet expired, including
+        // ones executed on chain that no list has observed. Remove those, as
+        // a list would, and try once more.
+        Err(CommonError::PendingProposalsLimit) => {
+            prune_inactive(&state, &account).await;
+            state
+                .proposals
+                .create(&guard, &account, &actor.signer_kind, raw_admission)
+                .await?
+        }
+        other => other?,
+    };
     let proposal = match outcome {
         CreateOutcome::Created(raw) => decode::<N>(raw)?,
         CreateOutcome::Replaced(raw) => {
@@ -295,20 +323,86 @@ async fn create<N: Proposals>(
     Ok(typed(state.network.proposal_view(&proposal, observed)))
 }
 
+/// Deletes the account's stored proposals the chain shows as expired or
+/// consumed, page by page. Best effort: a failed read leaves rows in place,
+/// and the caller's retry then reports the limit as before.
+async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountTarget) {
+    let mut after = None;
+    loop {
+        let Ok((page, next)) = state
+            .proposals
+            .list(&account.account_id, after.as_ref(), MAX_PROPOSAL_PAGE)
+            .await
+        else {
+            return;
+        };
+        let stored: Vec<Stored<N>> = page
+            .into_iter()
+            .filter_map(|raw| decode::<N>(raw).ok())
+            .collect();
+        if !stored.is_empty() {
+            let refs: Vec<&Stored<N>> = stored.iter().collect();
+            let Ok(observation) = state.network.observe(&account.network, &refs).await else {
+                return;
+            };
+            if observation.states.len() != stored.len() {
+                return;
+            }
+            let mut ids = Vec::new();
+            for (proposal, liveness) in stored.iter().zip(&observation.states) {
+                if matches!(liveness, Liveness::Expired | Liveness::Consumed) {
+                    ids.push(proposal.instance_id);
+                    telemetry::proposals_deleted(N::FAMILY, deletion_reason(liveness), 1);
+                }
+            }
+            if state.proposals.delete_instances(&ids).await.is_err() {
+                return;
+            }
+        }
+        match next {
+            Some(position) => after = Some(position),
+            None => return,
+        }
+    }
+}
+
 async fn list<N: Proposals>(
     State(state): State<FamilyState<N>>,
     headers: HeaderMap,
-    ApiQuery(query): ApiQuery<AccountQuery>,
+    ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Response, ApiError> {
     let account = state.network.parse_account_id(&query.account_id)?;
+    let limit = query.limit.unwrap_or(DEFAULT_PROPOSAL_PAGE);
+    if !(1..=MAX_PROPOSAL_PAGE).contains(&limit) {
+        return Err(CommonError::InvalidInput {
+            detail: format!("limit must be between 1 and {MAX_PROPOSAL_PAGE}"),
+        }
+        .into());
+    }
+    // Sealed: opaque to the caller and valid only for the account it was
+    // issued for.
+    let after = match &query.cursor {
+        Some(raw) => Some(
+            state
+                .proposals
+                .open_cursor(&account.account_id, raw)
+                .ok_or_else(|| CommonError::InvalidInput {
+                    detail: "cursor was not issued for this account".into(),
+                })?,
+        ),
+        None => None,
+    };
     let session = authenticate(&state, &headers, &account.network)
         .await?
         .reader(&state)?;
     require_registered(&state, &account).await?;
-    let stored: Vec<Stored<N>> = state
+    let (page, next) = state
         .proposals
-        .list(&account.account_id)
-        .await?
+        .list(&account.account_id, after.as_ref(), limit)
+        .await?;
+    let next_cursor =
+        next.map(|position| state.proposals.seal_cursor(&account.account_id, &position));
+    let stored: Vec<Stored<N>> = page
         .into_iter()
         .filter_map(|raw| {
             let proposal_id = raw.proposal_id.clone();
@@ -361,7 +455,9 @@ async fn list<N: Proposals>(
     for (_, liveness) in &inactive {
         telemetry::proposals_deleted(N::FAMILY, deletion_reason(liveness), 1);
     }
-    Ok(json_response(json!({ "proposals": visible })))
+    Ok(json_response(
+        json!({ "proposals": visible, "next_cursor": next_cursor }),
+    ))
 }
 
 async fn get_one<N: Proposals>(

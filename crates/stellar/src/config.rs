@@ -18,6 +18,7 @@ struct RawNetwork {
     name: String,
     network_passphrase: String,
     rpc_urls: Vec<String>,
+    account_wasm_hashes: Vec<String>,
     ed25519_verifier_wasm_hashes: Vec<String>,
     webauthn_verifier_wasm_hashes: Vec<String>,
     max_proposal_lifetime_ledgers: Option<u32>,
@@ -38,6 +39,9 @@ pub struct NetworkConfig {
     pub network_id: [u8; 32],
     pub rpc: RpcConfig,
     pub allowlists: VerifierAllowlists,
+    /// Account contract code registration reads rules from: the OpenZeppelin
+    /// smart account versions whose storage layout `account_storage` knows.
+    pub account_wasm_hashes: BTreeSet<[u8; 32]>,
     pub max_proposal_lifetime_ledgers: u32,
     pub webauthn_sig_data_max_bytes: usize,
     pub delegated_entry_max_bytes: usize,
@@ -91,6 +95,13 @@ impl StellarConfig {
                     &network.webauthn_verifier_wasm_hashes,
                 )?,
             };
+            let account_wasm_hashes =
+                hashes(name.as_str(), "account", &network.account_wasm_hashes)?;
+            if account_wasm_hashes.is_empty() {
+                return Err(format!(
+                    "network {name}: account_wasm_hashes must list the supported account contract code"
+                ));
+            }
             if !allowlists.ed25519.is_disjoint(&allowlists.webauthn) {
                 return Err(format!("network {name}: verifier allowlists overlap"));
             }
@@ -124,6 +135,7 @@ impl StellarConfig {
                 },
                 passphrase: network.network_passphrase,
                 allowlists,
+                account_wasm_hashes,
                 max_proposal_lifetime_ledgers: network
                     .max_proposal_lifetime_ledgers
                     .unwrap_or(DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS),
@@ -158,7 +170,7 @@ mod tests {
 
     fn config(extra: &str) -> Result<StellarConfig, String> {
         StellarConfig::from_json(&format!(
-            r#"{{"networks":[{{"name":"stellar-local","network_passphrase":"Standalone Network ; February 2017","rpc_urls":["http://localhost:8000/rpc"],"ed25519_verifier_wasm_hashes":[],"webauthn_verifier_wasm_hashes":[]{extra}}}]}}"#
+            r#"{{"networks":[{{"name":"stellar-local","network_passphrase":"Standalone Network ; February 2017","rpc_urls":["http://localhost:8000/rpc"],"account_wasm_hashes":["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],"ed25519_verifier_wasm_hashes":[],"webauthn_verifier_wasm_hashes":[]{extra}}}]}}"#
         ))
     }
 

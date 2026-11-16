@@ -115,10 +115,12 @@ async fn proposal_round_trip_with_bundle() {
             .all(|e| !e["signer_xdr"].as_str().unwrap().is_empty())
     );
 
-    let listed = get(
-        &base,
+    let listed = common::list_all(
         &format!("/stellar/proposals?account_id={}", account_id()),
-        &cb,
+        |path| {
+            let (base, cb) = (base.clone(), cb.clone());
+            async move { get(&base, &path, &cb).await }
+        },
     )
     .await;
     assert!(

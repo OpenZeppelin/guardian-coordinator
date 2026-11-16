@@ -22,7 +22,7 @@ cat > "${config}/stellar.json" <<'JSON'
   "name": "image-test",
   "network_passphrase": "Image Test Network",
   "rpc_urls": ["http://127.0.0.1:9/"],
-  "ed25519_verifier_wasm_hashes": [],
+  "account_wasm_hashes":["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],"ed25519_verifier_wasm_hashes": [],
   "webauthn_verifier_wasm_hashes": []
 }]}
 JSON

@@ -22,6 +22,9 @@ pub struct RateLimitConfig {
     pub per_min: u32,
     pub verify_per_min: u32,
     pub register_per_min: u32,
+    /// Registrations per client address, whatever the session or account:
+    /// each registration reads the chain, and sessions are free to create.
+    pub register_per_address_per_min: u32,
     pub proposal_writes_per_min: u32,
     pub max_replicas: u32,
 }
@@ -34,6 +37,7 @@ impl Default for RateLimitConfig {
             per_min: 5_000,
             verify_per_min: 10,
             register_per_min: 10,
+            register_per_address_per_min: 30,
             proposal_writes_per_min: 60,
             max_replicas: 1,
         }
@@ -61,6 +65,7 @@ pub struct RateLimits {
     verify: WindowLimiter,
     register_session: WindowLimiter,
     register_account: WindowLimiter,
+    register_address: WindowLimiter,
     proposal_writes: WindowLimiter,
     shared_key_logged: std::sync::Mutex<Option<Instant>>,
     warned_disabled: AtomicBool,
@@ -78,6 +83,10 @@ impl RateLimits {
             verify: WindowLimiter::new(config.share(config.verify_per_min), MINUTE),
             register_session: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
             register_account: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
+            register_address: WindowLimiter::new(
+                config.share(config.register_per_address_per_min),
+                MINUTE,
+            ),
             proposal_writes: WindowLimiter::new(
                 config.share(config.proposal_writes_per_min),
                 MINUTE,
@@ -145,6 +154,7 @@ impl RateLimits {
         session_id: i64,
         account_id: &str,
     ) -> Result<(), CommonError> {
+        self.apply(&self.register_address, "register_address", &client.0)?;
         self.apply(&self.register_session, "register", &session_id.to_string())?;
         self.apply(
             &self.register_account,
@@ -239,6 +249,21 @@ mod tests {
             "same account and address"
         );
         limits.check_register(&key("b"), 3, "acc").unwrap();
+    }
+
+    #[test]
+    fn register_is_also_limited_per_address_across_sessions_and_accounts() {
+        let limits = RateLimits::new(RateLimitConfig {
+            register_per_address_per_min: 2,
+            ..RateLimitConfig::default()
+        });
+        limits.check_register(&key("a"), 1, "acc1").unwrap();
+        limits.check_register(&key("a"), 2, "acc2").unwrap();
+        assert!(
+            limits.check_register(&key("a"), 3, "acc3").is_err(),
+            "fresh sessions and accounts from one address"
+        );
+        limits.check_register(&key("b"), 4, "acc4").unwrap();
     }
 
     #[test]
