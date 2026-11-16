@@ -1,5 +1,8 @@
 # Gate 0: executable prototype and decision report
 
+> Historical record of the Gate 0 time box (2026-10-22 to 2026-10-29). Later
+> work is in the commit history; open items are in `docs/AGREEMENTS.md`.
+
 | | |
 |---|---|
 | **Design** | [RFC 0003](docs/rfcs/0003-guardian-coordinator.md), revision 3, section 10.2 (local copy; the reviewed version is the Guardian RFC) |

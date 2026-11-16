@@ -7,8 +7,9 @@ description: >-
   actions/checkout cannot write outside the workspace.
 inputs:
   token:
-    description: A token with read access to OpenZeppelin/guardian-commons while it is private.
-    required: true
+    description: A token with read access to OpenZeppelin/guardian-commons while it is private. Empty clones without credentials, which works once the repository is public (forks and Dependabot have no secrets).
+    required: false
+    default: ""
   ref:
     description: The commons commit to check out; empty means the one pinned in COMMONS_REF at the repository root.
     required: false
@@ -29,13 +30,14 @@ runs:
           echo "::error::the guardian-commons ref must be a full commit SHA (COMMONS_REF), not '${REF}'"
           exit 1
         fi
-        if [[ -z "${TOKEN}" ]]; then
-          echo "::error::GUARDIAN_COMMONS_TOKEN is not available (a fork or Dependabot pull request?)"
-          exit 1
-        fi
         target="$(cd "${GITHUB_WORKSPACE}/.." && pwd)/guardian-commons"
         rm -rf "${target}"
-        git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)" \
-          clone --quiet https://github.com/OpenZeppelin/guardian-commons "${target}"
+        if [[ -n "${TOKEN}" ]]; then
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)" \
+            clone --quiet https://github.com/OpenZeppelin/guardian-commons "${target}"
+        elif ! GIT_TERMINAL_PROMPT=0 git clone --quiet https://github.com/OpenZeppelin/guardian-commons "${target}"; then
+          echo "::error::cannot clone guardian-commons without credentials; while it is private, set the GUARDIAN_COMMONS_TOKEN secret (forks and Dependabot pull requests do not receive it)"
+          exit 1
+        fi
         git -C "${target}" checkout --quiet "${REF}"
         echo "guardian-commons at $(git -C "${target}" rev-parse --short HEAD) in ${target}"

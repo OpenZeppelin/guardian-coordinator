@@ -71,6 +71,9 @@ variables {
   certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/abc"
   ca_bundle_file  = "envs/example/rds-ca.pem"
   operators       = { origins = ["https://ops.example.com"] }
+  image_families  = ["stellar", "evm"]
+
+  gate_deployments_on_alarms = true
 }
 
 run "prod_runs_the_coordinator_with_its_configuration_files" {
@@ -364,4 +367,28 @@ run "a_bigger_instance_holds_it" {
     condition     = module.postgres.max_connections == 720
     error_message = "db.t4g.large leaves room for 8 tasks of 16 connections"
   }
+}
+
+run "the_sweep_alarm_counts_failed_sweeps_not_failing_hours" {
+  command = plan
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.sweep_failed.period == 3 * 3600 && aws_cloudwatch_metric_alarm.sweep_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.sweep_failed.threshold == 2
+    error_message = "three failed sweeps in one 3-hour window (hourly sweeps) raise the alarm"
+  }
+}
+
+run "prod_needs_the_image_families" {
+  command = plan
+  variables {
+    image_families = null
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "prod_warns_without_rollback_on_alarms" {
+  command = plan
+  variables {
+    gate_deployments_on_alarms = false
+  }
+  expect_failures = [check.prod_rolls_back_on_alarms]
 }

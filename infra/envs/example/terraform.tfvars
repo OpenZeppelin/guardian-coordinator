@@ -12,6 +12,9 @@ families        = ["stellar", "evm"]
 # First apply: false. Put the secret values (docs/DEPLOY.md), then true.
 start_service = false
 # image is passed by the deploy workflow: -var image=<ecr repository url>@sha256:<digest>
+# After the first healthy deploy: roll back deployments that raise the 5xx
+# rate. Prod plans warn until it is on.
+# gate_deployments_on_alarms = true
 
 # Where alarms go. Without either, alarms fire with no one subscribed.
 # slack        = { team_id = "T00000000", channel_id = "C00000000" }

@@ -99,14 +99,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::future::pending::<()>().await;
         }
     };
+    let mut drain = std::pin::pin!(drain);
     tokio::select! {
-        result = server => {
-            result?;
+        result = server => result?,
+        () = &mut drain => {
+            tracing::error!(grace_secs = grace.as_secs(), "drain did not finish in time; exiting");
+            std::process::exit(1);
+        }
+    }
+    // Connections are closed; handlers whose requests timed out may still be
+    // writing. They get the rest of the same grace period.
+    tokio::select! {
+        () = coordinator_core::http::handlers_finished() => {
             tracing::info!("drained; exiting");
             Ok(())
         }
-        () = drain => {
-            tracing::error!(grace_secs = grace.as_secs(), "drain did not finish in time; exiting");
+        () = &mut drain => {
+            tracing::error!(grace_secs = grace.as_secs(), "handlers did not finish in time; exiting");
             std::process::exit(1);
         }
     }

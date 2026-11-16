@@ -150,17 +150,20 @@ resource "aws_cloudwatch_metric_alarm" "db_pool_waiting" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "sweep_failed" {
-  alarm_name          = "${var.name}-sweep-failed"
-  alarm_description   = "Three sweeps failed within ${local.sweep_alarm_hours} hours: expired proposals, challenges or sessions are not being deleted (a database error, or a network whose clock could not be read)."
-  namespace           = local.metrics_namespace
-  metric_name         = "coordinator_sweep_runs_total"
-  dimensions          = { outcome = "failed" }
+  alarm_name        = "${var.name}-sweep-failed"
+  alarm_description = "Three sweeps failed within ${local.sweep_alarm_hours} hours: expired proposals, challenges or sessions are not being deleted (a database error, or a network whose clock could not be read)."
+  namespace         = local.metrics_namespace
+  metric_name       = "coordinator_sweep_runs_total"
+  dimensions        = { outcome = "failed" }
+  # One datapoint over the whole window counts failed sweeps, from every
+  # task: hourly datapoints with datapoints_to_alarm would count failing
+  # hours instead, and miss three failures within one hour.
   statistic           = "Sum"
-  period              = 3600
-  evaluation_periods  = local.sweep_alarm_hours
-  datapoints_to_alarm = 3
+  period              = local.sweep_alarm_hours * 3600
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
+  threshold           = 2
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
   ok_actions          = local.alarm_actions
@@ -271,4 +274,14 @@ resource "aws_cloudwatch_dashboard" "coordinator" {
 
 output "dashboard_name" {
   value = aws_cloudwatch_dashboard.coordinator.dashboard_name
+}
+
+# Prod should roll a deployment back when the 5xx alarm fires during it. Off
+# by default because the alarm must exist first (docs/DEPLOY.md, step 6); a
+# warning on every prod plan until it is turned on.
+check "prod_rolls_back_on_alarms" {
+  assert {
+    condition     = var.stage != "prod" || !var.start_service || var.gate_deployments_on_alarms
+    error_message = "prod deployments are not rolled back on the 5xx alarm: set gate_deployments_on_alarms = true in this environment after its first healthy deploy (docs/DEPLOY.md)."
+  }
 }

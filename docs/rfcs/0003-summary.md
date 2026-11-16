@@ -76,7 +76,9 @@ decision. In about two days of AI-assisted work:
 - **EVM flows run** through the same core, with a TypeScript client tested
   against a local EVM chain using mock contracts. Adding EVM needed two small,
   general changes to the shared interface and no chain-specific code in the
-  core. Validation against real deployed contracts remains release work.
+  core. The flow has since been run against the deployed OpenAccount factory,
+  ERC7579MultisigValidator and EntryPoint v0.9 on a local Sepolia fork
+  (`scripts/test-evm-real.sh`, commit `e5aa10c`).
 - **Concurrency tests cover** preserving simultaneous approvals, competing
   joins to an existing session, and mutations racing with revocation. A formal
   model (TLA+) checks selected session rules. The Stellar TypeScript client

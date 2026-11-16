@@ -75,7 +75,8 @@ Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
 
 6. After the first healthy deploy, set `gate_deployments_on_alarms = true`, so
    a deployment that raises the 5xx rate is rolled back. Before that the alarm
-   has no traffic to judge.
+   has no traffic to judge. Required in practice for prod: every prod plan
+   warns until it is on. Dev and staging may leave it off.
 
 ## Deploying an image
 
@@ -131,6 +132,9 @@ A hand run that names every family is skipped: pushes publish that image.
 Start one hand run per ref at a time: GitHub keeps one queued run per ref and
 cancels an older queued one. Update tooling may read `v1.2.0-stellar` as a
 semver prerelease; pin variants by digest.
+
+A plan run by hand for prod must pass `-var 'image_families=["stellar","evm"]'`
+after reading the image's label; without it the plan is refused.
 
 Variants are for dev and staging. Prod deploys only the image with every
 family, the one qualification covers, until variants are qualified too
@@ -214,8 +218,8 @@ Alarms, to the stack's Slack channel or email:
 
 - from `modules/alerting`: no or unhealthy targets, 5xx rate and count, p99
   latency, CPU, memory, error log lines, database CPU, storage and memory,
-  and `metrics-missing` (no `coordinator_build_info` for 5 minutes: every
-  alarm below is blind);
+  and `metrics-missing` (more than half of one task's `coordinator_build_info`
+  samples missing for 10 minutes: alarms below are blind for that task);
 - `network-unavailable`: a configured network had no usable RPC URL for 10
   minutes;
 - `rpc-identity-mismatch`: an RPC URL served another network;

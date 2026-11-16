@@ -178,20 +178,36 @@ impl EvmFamily {
         nonce: &U256,
         block: BlockTag,
     ) -> Result<bool, EvmError> {
-        let current = abi::decode_word(
+        let current = self
+            .current_nonce(chain, account, nonce_key(nonce), block)
+            .await?;
+        Ok(current > *nonce)
+    }
+
+    /// The EntryPoint's next nonce for one account and nonce key.
+    async fn current_nonce(
+        &self,
+        chain: &EvmChain,
+        account: &[u8; 20],
+        key: U256,
+        block: BlockTag,
+    ) -> Result<U256, EvmError> {
+        abi::decode_word(
             &chain
                 .rpc
                 .call_at(
                     &chain.config.entrypoint,
-                    &abi::get_nonce(account, nonce_key(nonce)),
+                    &abi::get_nonce(account, key),
                     block,
                 )
                 .await?,
         )
-        .ok_or_else(EvmError::rpc_validation_failed)?;
-        Ok(current > *nonce)
+        .ok_or_else(EvmError::rpc_validation_failed)
     }
 }
+
+/// Nonce reads one list may have in flight at once.
+const OBSERVE_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -635,35 +651,70 @@ impl Proposals for EvmFamily {
         approval(actor, &hash, &signature)
     }
 
+    /// One finalized nonce read per distinct (account, nonce key), at most
+    /// `OBSERVE_CONCURRENCY` at a time: a page of proposals from one account
+    /// usually shares one key, so it costs one read, not one per proposal.
     async fn observe(
         &self,
         network: &str,
         proposals: &[&Stored<Self>],
     ) -> Result<Observation, EvmError> {
+        use futures_util::{StreamExt, TryStreamExt};
+
         let chain = self.chain(network)?;
         let now = now_ms();
-        let mut states = Vec::with_capacity(proposals.len());
+        enum Pending {
+            Done(Liveness),
+            Check { slot: ([u8; 20], U256), nonce: U256 },
+        }
+        let mut pending = Vec::with_capacity(proposals.len());
+        let mut slots = Vec::new();
         for proposal in proposals {
-            let state = if proposal.network_identity != chain.config.chain_id.to_string() {
-                Liveness::Absent
+            let item = if proposal.network_identity != chain.config.chain_id.to_string() {
+                Pending::Done(Liveness::Absent)
             } else if now >= proposal.facts.expires_at_ms {
-                Liveness::Expired
+                Pending::Done(Liveness::Expired)
             } else {
                 let address = parse_address(&proposal.account.address)
                     .ok_or_else(EvmError::rpc_validation_failed)?;
                 let nonce = parse_decimal(&proposal.facts.nonce)
                     .ok_or_else(EvmError::rpc_validation_failed)?;
-                if self
-                    .consumed(chain, &address, &nonce, BlockTag::Finalized)
-                    .await?
-                {
-                    Liveness::Consumed
-                } else {
-                    Liveness::Active
+                let slot = (address, nonce_key(&nonce));
+                if !slots.contains(&slot) {
+                    slots.push(slot);
                 }
+                Pending::Check { slot, nonce }
             };
-            states.push(state);
+            pending.push(item);
         }
+        let currents: Vec<(([u8; 20], U256), U256)> = futures_util::stream::iter(slots)
+            .map(|slot| async move {
+                let current = self
+                    .current_nonce(chain, &slot.0, slot.1, BlockTag::Finalized)
+                    .await?;
+                Ok::<_, EvmError>((slot, current))
+            })
+            .buffered(OBSERVE_CONCURRENCY)
+            .try_collect()
+            .await?;
+        let states = pending
+            .into_iter()
+            .map(|item| match item {
+                Pending::Done(state) => state,
+                Pending::Check { slot, nonce } => {
+                    let current = currents
+                        .iter()
+                        .find(|(read, _)| *read == slot)
+                        .map(|(_, current)| *current)
+                        .expect("every slot was read");
+                    if current > nonce {
+                        Liveness::Consumed
+                    } else {
+                        Liveness::Active
+                    }
+                }
+            })
+            .collect();
         Ok(Observation {
             observed_ledger: None,
             states,

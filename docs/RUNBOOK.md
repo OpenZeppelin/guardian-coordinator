@@ -56,8 +56,9 @@ those limits with it.
 
 ### `<name>-metrics-missing`
 
-A task's collector stopped publishing, so alarms on coordinator metrics are
-blind for it. Check the `metrics/...` log streams. Replacing the tasks
+A task's collector stopped publishing (more than half of one task's heartbeat
+samples missing for 10 minutes, however many tasks run), so alarms on
+coordinator metrics are blind for it. Check the `metrics/...` log streams. Replacing the tasks
 restarts the collector: `aws ecs update-service --cluster <name> --service
 <name> --force-new-deployment`. If the server's refresh loop stopped (the
 heartbeat and health gauges leave the scrape after 60 seconds), the server
@@ -101,7 +102,9 @@ connections. Check `db-cpu` and slow queries in the `postgresql` log group
 
 ### `<name>-sweep-failed`
 
-Expired proposals, challenges or sessions are not being deleted. Logs:
+Three or more sweeps (across all tasks) failed within the alarm's window of
+3 to 24 hours (three sweep intervals). Expired proposals, challenges or
+sessions are not being deleted. Logs:
 `proposal sweep failed` (with the reason, including "the expiry cutoff could
 not be read": that network's RPC is down) or `session sweep failed` (a
 database error). Nothing is lost while it lasts; the tables grow.

@@ -34,7 +34,7 @@ variable "image" {
 }
 
 variable "image_families" {
-  description = "Families compiled into image, from its io.openzeppelin.guardian-coordinator.families label; the deploy workflow passes it. prod accepts only the image with every family. null skips the checks, for a plan run by hand."
+  description = "Families compiled into image, from its io.openzeppelin.guardian-coordinator.families label; the deploy workflow passes it. prod needs it and accepts only the image with every family; elsewhere null skips the checks, for a plan run by hand."
   type        = set(string)
   default     = null
 }

@@ -14,12 +14,45 @@ pub struct HttpConfig {
 
 pub const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Handlers still running, including those whose request already got
+/// `504 request_timeout`: the handler runs on in its own task (so a timeout
+/// never cancels a transaction halfway), and shutdown waits for it.
+static RUNNING_HANDLERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct RunningHandler;
+
+impl RunningHandler {
+    fn enter() -> Self {
+        RUNNING_HANDLERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        RunningHandler
+    }
+}
+
+impl Drop for RunningHandler {
+    fn drop(&mut self) {
+        RUNNING_HANDLERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Resolves once no handler task is running. After the listener has drained,
+/// shutdown awaits this within its grace period, so a handler that outlived
+/// its request's timeout still finishes its writes before the process exits.
+pub async fn handlers_finished() {
+    while RUNNING_HANDLERS.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 async fn bounded(
     axum::extract::State(limit): axum::extract::State<std::time::Duration>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let handler = tokio::spawn(next.run(request));
+    let running = RunningHandler::enter();
+    let handler = tokio::spawn(async move {
+        let _running = running;
+        next.run(request).await
+    });
     match tokio::time::timeout(limit, handler).await {
         Ok(Ok(response)) => response,
         Ok(Err(_)) => ApiError::from(CommonError::InternalError).into_response(),

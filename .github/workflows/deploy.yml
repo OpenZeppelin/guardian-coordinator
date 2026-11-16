@@ -131,6 +131,32 @@ jobs:
             echo "::warning::Deploying the image of an earlier commit ($revision), with the infrastructure of $GITHUB_SHA"
           fi
 
+      - name: Check the OIDC token's workflow claims
+        shell: bash
+        run: |
+          # The deploy role trusts the subject's job_workflow_ref (guardian-commons
+          # modules/github-oidc). GitHub documents that claim for reusable
+          # workflows; this job is not one. Fail here, with the claims, rather
+          # than with an opaque AssumeRole denial if a token lacks it. The
+          # token itself is never printed.
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          claims=$(python3 -c 'import base64,sys; p=sys.argv[1].split(".")[1]; print(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)).decode())' "$token" \
+            | jq -c '{sub, job_workflow_ref, workflow_ref}')
+          if [[ -z "$token" || "$token" == "null" || -z "$claims" ]]; then
+            echo "::error::could not request or decode the job's OIDC token (needs permissions: id-token: write)"
+            exit 1
+          fi
+          echo "OIDC claims: $claims"
+          if [[ "$(jq -r '.job_workflow_ref // empty' <<<"$claims")" == "" ]]; then
+            echo "::error::the OIDC token has no job_workflow_ref; switch guardian-commons modules/github-oidc and the subject template to workflow_ref"
+            exit 1
+          fi
+          if [[ "$(jq -r .sub <<<"$claims")" != *":job_workflow_ref:"* ]]; then
+            echo "::error::the OIDC subject does not include job_workflow_ref; set the repository's subject template (guardian-commons terraform/README.md, GitHub OIDC)"
+            exit 1
+          fi
+
       - name: Assume the deploy role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
