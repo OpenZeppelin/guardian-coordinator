@@ -48,6 +48,9 @@ pub enum CommonError {
     InternalError,
     SessionChanged,
     AccountSettingsConflict,
+    /// A create for an existing proposal id whose payload differs from the
+    /// stored one: the id is not the proposal the caller described.
+    ProposalPayloadConflict,
     SessionSignerLimit {
         limit: usize,
     },
@@ -75,6 +78,7 @@ pub const COMMON_ERROR_CODES: &[&str] = &[
     "internal_error",
     "session_changed",
     "account_settings_conflict",
+    "proposal_payload_conflict",
     "session_signer_limit",
 ];
 
@@ -124,6 +128,7 @@ impl WireError for CommonError {
             CommonError::RequestTimeout => StatusCode::GATEWAY_TIMEOUT,
             CommonError::SessionChanged
             | CommonError::AccountSettingsConflict
+            | CommonError::ProposalPayloadConflict
             | CommonError::SessionSignerLimit { .. } => StatusCode::CONFLICT,
         }
     }
@@ -151,6 +156,7 @@ impl WireError for CommonError {
             CommonError::InternalError => "internal_error",
             CommonError::SessionChanged => "session_changed",
             CommonError::AccountSettingsConflict => "account_settings_conflict",
+            CommonError::ProposalPayloadConflict => "proposal_payload_conflict",
             CommonError::SessionSignerLimit { .. } => "session_signer_limit",
         }
     }
@@ -190,6 +196,9 @@ impl WireError for CommonError {
             }
             CommonError::AccountSettingsConflict => {
                 "The account is already registered with different settings."
+            }
+            CommonError::ProposalPayloadConflict => {
+                "A proposal with this id exists with a different payload."
             }
             CommonError::SessionSignerLimit { .. } => {
                 "The session holds the maximum number of signers."
@@ -246,7 +255,8 @@ impl WireError for CommonError {
             | CommonError::RequestTimeout
             | CommonError::InternalError
             | CommonError::SessionChanged
-            | CommonError::AccountSettingsConflict => {}
+            | CommonError::AccountSettingsConflict
+            | CommonError::ProposalPayloadConflict => {}
         }
         meta
     }
@@ -294,6 +304,7 @@ mod tests {
             CommonError::InternalError,
             CommonError::SessionChanged,
             CommonError::AccountSettingsConflict,
+            CommonError::ProposalPayloadConflict,
             CommonError::SessionSignerLimit { limit: 16 },
         ];
         for variant in &variants {
@@ -320,6 +331,7 @@ mod tests {
                 | CommonError::InternalError
                 | CommonError::SessionChanged
                 | CommonError::AccountSettingsConflict
+                | CommonError::ProposalPayloadConflict
                 | CommonError::SessionSignerLimit { .. } => {}
             }
         }

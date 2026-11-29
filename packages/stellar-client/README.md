@@ -166,6 +166,14 @@ submits next to the account's entry, and an empty `authPayloadValue`. The
 package returns the proposal facts as the coordinator stores them; the app checks
 them against `authEntryXdr` before signing.
 
+**Check before signing.** The coordinator does not decode `authEntryXdr` or
+`payload` (they are opaque to it, as the spec requires), and a proposal id
+commits only to the digest. Before an approval, recompute the auth digest from
+`authEntryXdr` (and the context rule ids) and confirm it equals `authDigest`,
+and that the payload you show describes that entry. A create that names an
+existing proposal id with a different payload is refused with
+`proposal_payload_conflict`.
+
 Other calls: `status()` returns the coordinator's status with
 `domains.stellar` when the Stellar family is enabled, including each network's
 `health` (`healthy`, `degraded`, `unavailable` or `unknown`, with how many of

@@ -87,7 +87,9 @@ impl EvmRpc {
             .send()
             .await
             .map_err(|_| RpcOutcome::Transport)?;
-        if response.status().as_u16() == 429 || response.status().is_server_error() {
+        // Any non-2xx status is the endpoint's refusal (429, 5xx, but also an
+        // expired API key's 401 or 403), not a malformed answer.
+        if !response.status().is_success() {
             return Err(RpcOutcome::HttpStatus);
         }
         let mut payload = read_json(response).await.ok_or(RpcOutcome::InvalidBody)?;
@@ -106,7 +108,11 @@ impl EvmRpc {
             return false;
         };
         let served = result.as_str();
-        let ok = served == Some(format!("0x{:x}", self.chain_id).as_str());
+        // A quantity: compare the number, not the spelling (case, leading zeros).
+        let ok = served
+            .and_then(|s| s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")))
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            == Some(self.chain_id);
         match identity.record(ok, started) {
             Transition::BecameMismatch => {
                 telemetry::rpc_identity_mismatch("evm", &self.chain_id.to_string());

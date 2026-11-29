@@ -67,3 +67,12 @@ describe('CookieJar expiry', () => {
     expect(jar.size).toBe(1);
   });
 });
+
+describe('CookieJar Secure cookies', () => {
+  it('sends a Secure cookie only over https', () => {
+    const jar = new CookieJar();
+    jar.store(setCookie('__Host-session=abc; Path=/; Secure; HttpOnly', 'plain=1; Path=/'));
+    expect(jar.header(true)).toBe('__Host-session=abc; plain=1');
+    expect(jar.header(false)).toBe('plain=1');
+  });
+});

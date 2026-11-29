@@ -26,6 +26,7 @@ locals {
       metric_name_selectors = [
         "^coordinator_http_request_duration_seconds$",
         "^coordinator_http_requests_in_flight$",
+        "^coordinator_http_handlers_running$",
         "^coordinator_rpc_call_duration_seconds$",
         "^coordinator_rpc_identity_mismatches_total$",
         "^coordinator_db_pool_waiting$",

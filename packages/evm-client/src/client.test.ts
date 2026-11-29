@@ -273,3 +273,25 @@ describe('cookies', () => {
     expect(seen).toEqual([undefined, 'guardian_evm_session_31337=abc', undefined]);
   });
 });
+
+describe('constructor', () => {
+  const fetch = vi.fn();
+  it('checks its options as the Stellar client does', () => {
+    const make = (options: Record<string, unknown>) => () =>
+      new CoordinatorEvmClient({ coordinatorUrl: 'https://c.example', expectedDeploymentId: 'c.example', fetch, ...options } as never);
+    expect(make({})).not.toThrow();
+    expect(make({ expectedDeploymentId: null })).not.toThrow();
+    for (const bad of [
+      { coordinatorUrl: 'c.example' },
+      { coordinatorUrl: 'ftp://c.example' },
+      { coordinatorUrl: 'https://c.example?x=1' },
+      { coordinatorUrl: 'https://user:pw@c.example' },
+      { expectedDeploymentId: undefined },
+      { expectedDeploymentId: 'Not A Deployment' },
+      { timeoutMs: 0 },
+      { timeoutMs: 1.5 },
+    ]) {
+      expect(make(bad), JSON.stringify(bad)).toThrow(CoordinatorClientError);
+    }
+  });
+});

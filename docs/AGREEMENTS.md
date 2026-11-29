@@ -26,6 +26,9 @@ coordinator changes.
 | `GET /status` shape (`domains.<family>`), breaking for Guardian clients | STATUS-2 | contract-changes, Both families |
 | Delegated create reads the classic account and nonce in a separate call, keeping PROP-19's error order (recorded deviation) | CHAIN-11, Table 6-2 | contract-changes, Stellar |
 | Remove EVM's executable threshold check (Q6) | Guardian EVM behavior | RFC Q6 |
+| `404 proposal_not_found` instead of `403 signer_not_authorized` when a non-member reads, approves or cancels a proposal, so ids cannot be probed | PROP read and approve errors | contract-changes, Both families |
+| `409 proposal_payload_conflict` (new code) for a create that names an existing proposal id with another payload; clients check payload against digest before signing | PROP-3 (opaque entry), duplicate create | contract-changes, Both families |
+| `stellar_account_code_unsupported` with reason `too_many_rules` for accounts whose rule ids pass 1000 | REG-3 reasons | contract-changes, Stellar |
 
 ## With leads, security and product
 
@@ -49,5 +52,7 @@ Decisions or access only the organization can provide.
 | GitHub Enterprise Cloud for this private repository | Build provenance attestations need it; without them the Image workflow's attest step fails, and so does every deploy (DEPLOY.md, Releases) |
 | `GUARDIAN_COMMONS_TOKEN` repository and Dependabot secret | Every CI job checks out guardian-commons |
 | `CODEOWNERS` owners | Copied from Guardian unchanged |
-| A dev AWS account and the first apply | The Terraform checks that mocked tests cannot settle (DEPLOY.md) |
+| A testnet AWS account and the first apply | The Terraform checks that mocked tests cannot settle; deploys run from guardian-workflows (`coordinator/README.md`) |
+| guardian-workflows secrets and settings: `GUARDIAN_REPOS_TOKEN` (read coordinator, commons, attestations, GHCR package), the OIDC subject template, GitHub environments `coordinator-<env>` and `coordinator-<env>-plan` | Every deploy and the drift check |
+| `GUARDIAN_WORKFLOWS_DISPATCH_TOKEN` as a secret of this repository's environment `guardian-workflows-dispatch` (limited to `main`): a GitHub App installed only on guardian-workflows | Testnet follows `main`; without it testnet is deployed by hand |
 | Tag protection for `v*` and the prod GitHub environment allowing only those tags | Prod deploys only from release tags (DEPLOY.md, Releases) |

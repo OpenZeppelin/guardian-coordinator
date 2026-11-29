@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Guardian Coordinator: evm",
-    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, unsupported_for_network, authentication_failed, signer_not_authorized, authorization_failed, account_not_found, proposal_not_found, proposal_already_signed, invalid_proposal_signature, pending_proposals_limit, GUARDIAN_ACCOUNT_PAUSED, rpc_unavailable, rpc_validation_failed, storage_error, rate_limit_exceeded, request_timeout, internal_error, session_changed, account_settings_conflict, session_signer_limit, unsupported_evm_chain, invalid_evm_proposal, evm_validator_not_installed.",
+    "description": "Every non-2xx response has the ErrorBody shape. Error code registry: invalid_input, not_found, request_too_large, unsupported_for_network, authentication_failed, signer_not_authorized, authorization_failed, account_not_found, proposal_not_found, proposal_already_signed, invalid_proposal_signature, pending_proposals_limit, GUARDIAN_ACCOUNT_PAUSED, rpc_unavailable, rpc_validation_failed, storage_error, rate_limit_exceeded, request_timeout, internal_error, session_changed, account_settings_conflict, proposal_payload_conflict, session_signer_limit, unsupported_evm_chain, invalid_evm_proposal, evm_validator_not_installed.",
     "version": "0.1.0"
   },
   "paths": {

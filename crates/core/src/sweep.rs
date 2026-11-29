@@ -58,10 +58,23 @@ struct Acquired {
     acquired: bool,
 }
 
+/// A sweep statement that runs longer than this is cancelled; the sweep
+/// reports a failure and tries again on its next run, instead of holding its
+/// connection and lock indefinitely.
+const SWEEP_STATEMENT_TIMEOUT: Duration = Duration::from_secs(300);
+
 async fn connect(url: &CredentialUrl) -> Result<AsyncPgConnection, String> {
-    crate::storage::connect(url)
+    let mut conn = crate::storage::connect(url)
         .await
-        .map_err(|_| "the sweep could not connect to storage".to_string())
+        .map_err(|_| "the sweep could not connect to storage".to_string())?;
+    diesel::sql_query(format!(
+        "SET statement_timeout = {}",
+        SWEEP_STATEMENT_TIMEOUT.as_millis()
+    ))
+    .execute(&mut conn)
+    .await
+    .map_err(|_| "the sweep could not set its statement timeout".to_string())?;
+    Ok(conn)
 }
 
 async fn try_lock(conn: &mut AsyncPgConnection, key: i64) -> Result<bool, String> {

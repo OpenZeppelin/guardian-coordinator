@@ -80,6 +80,9 @@ impl From<diesel::result::Error> for TxError {
     }
 }
 
+/// Challenges are issued under one lock so both caps are exact. The counts it
+/// guards read partial indexes over open challenges only, so the lock is held
+/// for two index lookups and an insert.
 pub(crate) const CHALLENGE_ISSUE_LOCK_KEY: i64 = 0x4743_4348_414c_4c47;
 
 #[derive(Clone)]

@@ -1,13 +1,15 @@
 --- a/crates/core/src/proposals/handlers.rs
 +++ b/crates/core/src/proposals/handlers.rs
-@@ -450,7 +450,6 @@
+@@ -622,8 +622,7 @@
      require_registered(&state, &account).await?;
      let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
-     let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
--    require_proposer(&proposal.proposer, &actor)?;
+     let (proposal, _) = load_active(&state, &account, &proposal_id, |p| {
+-        hidden_from_non_members(require_actor_member::<N>(p, &actor))?;
+-        Ok(require_proposer(&p.proposer, &actor)?)
++        hidden_from_non_members(require_actor_member::<N>(p, &actor))
+     })
+     .await?;
      state
-         .proposals
-         .cancel(&guard, &account.account_id, proposal.instance_id)
 --- a/crates/core/src/proposals/store.rs
 +++ b/crates/core/src/proposals/store.rs
 @@ -654,7 +654,7 @@

@@ -67,12 +67,22 @@ pub struct RateLimits {
     register_account: WindowLimiter,
     register_address: WindowLimiter,
     proposal_writes: WindowLimiter,
+    /// Operator challenges per client, listed key or not (CHALLENGES_PER_CLIENT
+    /// over the challenge lifetime, as the store's cap for listed keys).
+    operator_challenges: WindowLimiter,
+    /// Accounts whose last prune of inactive proposals freed nothing.
+    fruitless_prunes: WindowLimiter,
     shared_key_logged: std::sync::Mutex<Option<Instant>>,
     warned_disabled: AtomicBool,
 }
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
+/// After a prune of several pages that freed nothing, the same account is not
+/// pruned again for this long: a create at the cap then fails fast instead of
+/// reading every stored proposal of the account from the chain again. Applies
+/// whether or not rate limiting is enabled.
+const FRUITLESS_PRUNE_PAUSE: Duration = Duration::from_secs(30);
 
 impl RateLimits {
     pub fn new(config: RateLimitConfig) -> Self {
@@ -91,6 +101,13 @@ impl RateLimits {
                 config.share(config.proposal_writes_per_min),
                 MINUTE,
             ),
+            operator_challenges: WindowLimiter::new(
+                u32::try_from(crate::operator::store::CHALLENGES_PER_CLIENT).unwrap_or(u32::MAX),
+                Duration::from_secs(
+                    u64::try_from(crate::operator::handlers::CHALLENGE_TTL_SECS).unwrap_or(300),
+                ),
+            ),
+            fruitless_prunes: WindowLimiter::new(1, FRUITLESS_PRUNE_PAUSE),
             shared_key_logged: std::sync::Mutex::new(None),
             warned_disabled: AtomicBool::new(false),
         }
@@ -109,6 +126,20 @@ impl RateLimits {
             coordinator_network_api::telemetry::rate_limited(name);
             CommonError::RateLimitExceeded { retry_after_secs }
         })
+    }
+
+    pub fn check_operator_challenge(&self, client: &ClientKey) -> Result<(), CommonError> {
+        self.apply(&self.operator_challenges, "operator_challenge", &client.0)
+    }
+
+    /// Whether a create at the cap may prune the account's inactive proposals.
+    pub fn prune_allowed(&self, account_id: &str) -> bool {
+        !self.fruitless_prunes.is_exhausted(account_id)
+    }
+
+    /// Records a prune that freed nothing, pausing the account's next one.
+    pub fn prune_found_nothing(&self, account_id: &str) {
+        let _ = self.fruitless_prunes.check(account_id);
     }
 
     pub fn warn_if_disabled(&self) {

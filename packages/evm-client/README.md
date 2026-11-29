@@ -151,6 +151,9 @@ await client.cancelProposal(accountId, proposal.proposalId, signer.address);
 - `payload` is opaque to the coordinator: it is stored and returned byte for
   byte. The package does not check that `userOpHash` is the hash of what the
   payload describes; the app recomputes the hash before a wallet signs it.
+  A create that names an existing proposal id with a different payload is
+  refused with `proposal_payload_conflict`, and a proposal the caller's
+  signers are not members of answers `proposal_not_found`.
 - The bundle holds every signature collected so far, whatever their number.
   `proposal.signerSnapshot.threshold` is the validator's threshold when the
   proposal was created; the app decides when the bundle is enough to submit.

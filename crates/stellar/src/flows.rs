@@ -490,6 +490,14 @@ impl Proposals for StellarFamily {
             "truncated"
         };
         if signer_rule_ids.is_empty() {
+            // Not found among the rules read; when rule ids reach past
+            // MAX_RULE_IDS the signer's rules may lie beyond them, so say that
+            // instead of claiming the signer has no rule.
+            if found < count {
+                return Err(StellarError::AccountCodeUnsupported {
+                    reason: AccountCodeReason::TooManyRules,
+                });
+            }
             return Err(StellarError::Common(CommonError::SignerNotAuthorized));
         }
         Ok(Registration {
@@ -530,6 +538,13 @@ impl Proposals for StellarFamily {
             .await?;
         let latest = entries.latest_ledger;
         let wasm_hash = wasm_instance(&entries, &instance_key)?;
+        // As at registration: rules are read from this code's storage layout,
+        // so an account upgraded to other code is refused, not misread.
+        if !network.config.account_wasm_hashes.contains(&wasm_hash) {
+            return Err(StellarError::AccountCodeUnsupported {
+                reason: AccountCodeReason::NotSupported,
+            });
+        }
         if entries.get(&nonce_key).is_some() {
             return Err(StellarError::NonceConsumed {
                 address: account.address.clone(),

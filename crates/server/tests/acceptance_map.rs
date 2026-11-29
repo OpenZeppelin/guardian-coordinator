@@ -235,10 +235,11 @@ const MAP: &[Row] = &[
         ACCEPTANCE,
         "async fn rule_changes_after_create_do_not_change_the_proposal()",
     ),
-    row(
+    deviating(
         "AS-13.2",
         ACCEPTANCE,
         "async fn rule_changes_after_create_do_not_change_the_proposal()",
+        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
     ),
     row(
         "AS-14.1",
@@ -285,10 +286,11 @@ const MAP: &[Row] = &[
         PROPOSALS,
         "async fn proposal_round_trip_with_bundle()",
     ),
-    row(
+    deviating(
         "AS-17.2",
         ACCEPTANCE,
         "async fn a_signer_outside_the_snapshot_cannot_approve()",
+        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
     ),
     row(
         "AS-17.3",
@@ -347,20 +349,22 @@ const MAP: &[Row] = &[
         "the previous token fails with authentication_failed on every operation except verify, \
          which answers session_changed (RFC 0003 Q1)",
     ),
-    row(
+    deviating(
         "AS-24.2",
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
+        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
     ),
     row(
         "AS-24.3",
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
     ),
-    row(
+    deviating(
         "AS-24.4",
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
+        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
     ),
     row(
         "AS-24.5",
@@ -400,8 +404,10 @@ fn every_acceptance_step_has_a_test_that_exists() {
             row.test
         );
         assert!(
-            row.note.is_empty() || row.note.contains("RFC 0003"),
-            "{}: a deviation names the RFC question that records it",
+            row.note.is_empty()
+                || row.note.contains("RFC 0003")
+                || row.note.contains("docs/AGREEMENTS.md"),
+            "{}: a deviation names the RFC question or open agreement that records it",
             row.step
         );
     }

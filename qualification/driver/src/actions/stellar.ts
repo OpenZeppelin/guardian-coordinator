@@ -262,10 +262,10 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
       () => f.co.approveProposal(f.accountId, id, f.outsiderId, { kind: 'ed25519', signature: f.outsider.sign(prepared.digest) }),
       'an approval by a non-member',
     ),
-    'signer_not_authorized',
+    'proposal_not_found',
     'an approval by a signer outside the account rule',
   );
-  rejected(await refusal(() => f.co.getProposal(f.accountId, id), 'a read by a non-member'), 'signer_not_authorized', 'a read by a non-member');
+  rejected(await refusal(() => f.co.getProposal(f.accountId, id), 'a read by a non-member'), 'proposal_not_found', 'a read by a non-member');
 
   const other = await prepareTransfer(f.accountAddress);
   rejected(
@@ -290,8 +290,8 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
   expect(bundle.signatures.length === 2, `the bundle carries ${bundle.signatures.length} signatures`);
   rejected(
     await refusal(() => f.co.cancelProposal(f.accountId, id, f.outsiderId), 'a cancel by a non-member'),
-    'authorization_failed',
-    'a cancel by a signer who did not propose',
+    'proposal_not_found',
+    'a cancel by a signer outside the snapshot',
   );
   await f.c.cancelProposal(f.accountId, id, f.ids.a);
 }

@@ -3,6 +3,10 @@ use std::time::Duration;
 pub const HTTP_REQUESTS: &str = "coordinator_http_requests_total";
 pub const HTTP_DURATION: &str = "coordinator_http_request_duration_seconds";
 pub const HTTP_IN_FLIGHT: &str = "coordinator_http_requests_in_flight";
+/// Request handlers still running, including those whose request already
+/// answered `504 request_timeout`: above in-flight requests, it is work the
+/// timeout detached (a slow RPC or database call).
+pub const HTTP_HANDLERS_RUNNING: &str = "coordinator_http_handlers_running";
 pub const RPC_CALLS: &str = "coordinator_rpc_calls_total";
 pub const RPC_DURATION: &str = "coordinator_rpc_call_duration_seconds";
 pub const RPC_FALLBACKS: &str = "coordinator_rpc_fallbacks_total";

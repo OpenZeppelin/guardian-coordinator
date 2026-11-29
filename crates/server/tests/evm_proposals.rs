@@ -254,6 +254,28 @@ async fn evm_create_after_expiry_starts_a_new_proposal() {
     let again = create_with(3_600).await;
     assert_eq!(again.body["created_at"], first.body["created_at"]);
     assert_eq!(signers_of(&again.body).len(), 2, "still the first proposal");
+    // The same id described with another payload is refused, never answered
+    // with the stored proposal.
+    let other_payload = post(
+        &base,
+        "/evm/proposals",
+        json!({
+            "account_id": account_id(),
+            "signer_id": a.address,
+            "user_op_hash": format!("0x{}", hex::encode(hash)),
+            "nonce": nonce.to_string(),
+            "ttl_seconds": 3_600,
+            "payload": "{\"user_operation\":\"something else\"}",
+            "signature": {"kind": "ecdsa", "value": sign(&a, &hash)},
+        }),
+        Some(&token),
+    )
+    .await;
+    refused(
+        &other_payload,
+        StatusCode::CONFLICT,
+        "proposal_payload_conflict",
+    );
 
     tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
     let renewed = create_with(3_600).await;
@@ -355,18 +377,15 @@ async fn evm_create_and_approve_refusals() {
         Some(&token_outsider),
     )
     .await;
-    refused(
-        &not_a_member,
-        StatusCode::FORBIDDEN,
-        "signer_not_authorized",
-    );
+    // To a non-member the proposal does not exist.
+    refused(&not_a_member, StatusCode::NOT_FOUND, "proposal_not_found");
     let hidden = get(
         &base,
         &format!("/evm/proposals/{id}?account_id={}", account_id()),
         &token_outsider,
     )
     .await;
-    refused(&hidden, StatusCode::FORBIDDEN, "signer_not_authorized");
+    refused(&hidden, StatusCode::NOT_FOUND, "proposal_not_found");
     let listed_ids = |reply: &common::Reply| -> Vec<String> {
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         reply.body["proposals"]

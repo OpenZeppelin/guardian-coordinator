@@ -22,6 +22,7 @@ export const COORDINATOR_EVM_ERROR_CODES = [
   'internal_error',
   'session_changed',
   'account_settings_conflict',
+  'proposal_payload_conflict',
   'session_signer_limit',
   'unsupported_evm_chain',
   'invalid_evm_proposal',

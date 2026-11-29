@@ -58,6 +58,9 @@ pub enum AccountCodeReason {
     NotWasm,
     /// Wasm this deployment does not support (not in `account_wasm_hashes`).
     NotSupported,
+    /// Rule ids beyond `MAX_RULE_IDS`, which registration does not read, so
+    /// the signer's rules may be among them.
+    TooManyRules,
 }
 
 impl AccountCodeReason {
@@ -66,6 +69,7 @@ impl AccountCodeReason {
             AccountCodeReason::NotDeployed => "not_deployed",
             AccountCodeReason::NotWasm => "not_wasm",
             AccountCodeReason::NotSupported => "not_supported",
+            AccountCodeReason::TooManyRules => "too_many_rules",
         }
     }
 }

@@ -141,7 +141,8 @@ async fn proposal_round_trip_with_bundle() {
         &co,
     )
     .await;
-    assert_eq!(hidden.status, StatusCode::FORBIDDEN);
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    assert_eq!(hidden.body["code"], "proposal_not_found");
     let outsider_list = get(
         &base,
         &format!("/stellar/proposals?account_id={}", account_id()),

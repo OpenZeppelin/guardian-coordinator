@@ -181,10 +181,22 @@ fn require_session_member_of<N: Proposals>(
     Ok(())
 }
 
+/// To a caller who is not a member, a proposal is indistinguishable from one
+/// that does not exist: `404 proposal_not_found`, never `403`, so proposal ids
+/// cannot be probed by accounts that do not hold them.
+fn hidden_from_non_members(membership: Result<(), ApiError>) -> Result<(), ApiError> {
+    membership.map_err(|_| CommonError::ProposalNotFound.into())
+}
+
+/// Loads a stored proposal, runs `authorize` on it as stored, and only then
+/// asks the chain whether it is still active, deleting it when it expired or
+/// was consumed. A caller who may not act on the proposal therefore causes no
+/// RPC call and no deletion.
 async fn load_active<N: Proposals>(
     state: &FamilyState<N>,
     account: &AccountTarget,
     proposal_id: &str,
+    authorize: impl FnOnce(&Stored<N>) -> Result<(), ApiError>,
 ) -> Result<(Stored<N>, Option<i64>), ApiError> {
     let raw = state
         .proposals
@@ -192,6 +204,7 @@ async fn load_active<N: Proposals>(
         .await?
         .ok_or(CommonError::ProposalNotFound)?;
     let proposal = decode::<N>(raw)?;
+    authorize(&proposal)?;
     let observation = state
         .network
         .observe(&account.network, &[&proposal])
@@ -291,6 +304,7 @@ async fn create<N: Proposals>(
         first_signature: admission.first_signature,
         observed_ledger: admission.observed_ledger,
     };
+    let requested_payload = raw_admission.payload.clone();
     let outcome = match state
         .proposals
         .create(&guard, &account, &actor.signer_kind, raw_admission.clone())
@@ -317,6 +331,14 @@ async fn create<N: Proposals>(
         CreateOutcome::Existing(raw) => {
             let existing = decode::<N>(raw)?;
             require_actor_member::<N>(&existing, &actor)?;
+            // The id commits to what is signed, not to the payload a client
+            // shows. A create that describes the same id differently is
+            // refused instead of answered with the stored proposal, so a
+            // caller never takes another payload for its own. (Its signature
+            // is not added: approve adds a signature to an existing proposal.)
+            if existing.payload != requested_payload {
+                return Err(CommonError::ProposalPayloadConflict.into());
+            }
             existing
         }
     };
@@ -324,11 +346,21 @@ async fn create<N: Proposals>(
 }
 
 /// Deletes the account's stored proposals the chain shows as expired or
-/// consumed, page by page. Best effort: a failed read leaves rows in place,
-/// and the caller's retry then reports the limit as before.
+/// consumed, page by page, and stops at the first page that frees a slot.
+/// Best effort: a failed read leaves rows in place, and the caller's retry
+/// then reports the limit as before. A fruitless scan of more than one page
+/// pauses the account's next prune (`RateLimits::prune_allowed`), so creates
+/// at a large cap of active proposals cannot drive repeated full-account RPC
+/// reads. A one-page account (the default cap) is never paused: its prune
+/// costs what a list costs, and a create right after an execution must see it.
 async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountTarget) {
+    if !state.limits.prune_allowed(&account.account_id) {
+        return;
+    }
     let mut after = None;
+    let mut pages = 0;
     loop {
+        pages += 1;
         let Ok((page, next)) = state
             .proposals
             .list(&account.account_id, after.as_ref(), MAX_PROPOSAL_PAGE)
@@ -358,10 +390,18 @@ async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountT
             if state.proposals.delete_instances(&ids).await.is_err() {
                 return;
             }
+            if !ids.is_empty() {
+                return;
+            }
         }
         match next {
             Some(position) => after = Some(position),
-            None => return,
+            None => {
+                if pages > 1 {
+                    state.limits.prune_found_nothing(&account.account_id);
+                }
+                return;
+            }
         }
     }
 }
@@ -417,6 +457,14 @@ async fn list<N: Proposals>(
                 .ok()
         })
         .collect();
+    // Only proposals the session's signers belong to are observed (and, when
+    // inactive, deleted): a session of another account's signer causes no
+    // RPC call and no deletion here. Others' rows are left to their members'
+    // reads and to the sweeper.
+    let stored: Vec<Stored<N>> = stored
+        .into_iter()
+        .filter(|proposal| require_session_member_of::<N>(proposal, &session).is_ok())
+        .collect();
     let refs: Vec<&Stored<N>> = stored.iter().collect();
     let observation = if refs.is_empty() {
         coordinator_network_api::Observation {
@@ -437,14 +485,12 @@ async fn list<N: Proposals>(
     let mut visible = Vec::new();
     for (proposal, liveness) in stored.iter().zip(&observation.states) {
         match liveness {
-            Liveness::Active if require_session_member_of::<N>(proposal, &session).is_ok() => {
-                visible.push(
-                    state
-                        .network
-                        .proposal_view(proposal, observation.observed_ledger),
-                )
-            }
-            Liveness::Active | Liveness::Absent => {}
+            Liveness::Active => visible.push(
+                state
+                    .network
+                    .proposal_view(proposal, observation.observed_ledger),
+            ),
+            Liveness::Absent => {}
             Liveness::Expired | Liveness::Consumed => {
                 inactive.push((proposal.instance_id, *liveness))
             }
@@ -472,8 +518,10 @@ async fn get_one<N: Proposals>(
         .reader(&state)?;
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
-    let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
-    require_session_member_of::<N>(&proposal, &session)?;
+    let (proposal, observed) = load_active(&state, &account, &proposal_id, |p| {
+        hidden_from_non_members(require_session_member_of::<N>(p, &session))
+    })
+    .await?;
     Ok(typed(state.network.proposal_view(&proposal, observed)))
 }
 
@@ -489,8 +537,10 @@ async fn executable<N: Proposals>(
         .reader(&state)?;
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
-    let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
-    require_session_member_of::<N>(&proposal, &session)?;
+    let (proposal, _) = load_active(&state, &account, &proposal_id, |p| {
+        hidden_from_non_members(require_session_member_of::<N>(p, &session))
+    })
+    .await?;
     Ok(typed(state.network.bundle(&proposal)))
 }
 
@@ -508,8 +558,10 @@ async fn approve<N: Proposals>(
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
-    let (proposal, observed) = load_active(&state, &account, &proposal_id).await?;
-    require_actor_member::<N>(&proposal, &actor)?;
+    let (proposal, observed) = load_active(&state, &account, &proposal_id, |p| {
+        hidden_from_non_members(require_actor_member::<N>(p, &actor))
+    })
+    .await?;
     if proposal
         .signatures
         .iter()
@@ -545,8 +597,11 @@ async fn cancel<N: Proposals>(
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;
     let proposal_id = state.network.parse_proposal_id(&proposal_id)?;
-    let (proposal, _) = load_active(&state, &account, &proposal_id).await?;
-    require_proposer(&proposal.proposer, &actor)?;
+    let (proposal, _) = load_active(&state, &account, &proposal_id, |p| {
+        hidden_from_non_members(require_actor_member::<N>(p, &actor))?;
+        Ok(require_proposer(&p.proposer, &actor)?)
+    })
+    .await?;
     state
         .proposals
         .cancel(&guard, &account.account_id, proposal.instance_id)

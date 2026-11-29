@@ -1,6 +1,7 @@
 interface StoredCookie {
   value: string;
   expiresAt: number | undefined;
+  secure: boolean;
 }
 
 function expiry(attributes: string[], now: number): number | undefined {
@@ -25,10 +26,12 @@ export class CookieJar {
     return this.cookies.size;
   }
 
-  header(): string | undefined {
+  /** The Cookie header; `Secure` cookies only when `secureTransport` (https). */
+  header(secureTransport = true): string | undefined {
     this.dropExpired();
-    if (this.cookies.size === 0) return undefined;
-    return [...this.cookies].map(([name, { value }]) => `${name}=${value}`).join('; ');
+    const sent = [...this.cookies].filter(([, { secure }]) => secureTransport || !secure);
+    if (sent.length === 0) return undefined;
+    return sent.map(([name, { value }]) => `${name}=${value}`).join('; ');
   }
 
   store(headers: Headers): void {
@@ -44,9 +47,10 @@ export class CookieJar {
       const name = pair.slice(0, separator);
       const value = pair.slice(separator + 1);
       const expiresAt = expiry(attributes, now);
+      const secure = attributes.some((attribute) => attribute.toLowerCase() === 'secure');
       const cleared = value === '' || (expiresAt !== undefined && expiresAt <= now);
       if (cleared) this.cookies.delete(name);
-      else this.cookies.set(name, { value, expiresAt });
+      else this.cookies.set(name, { value, expiresAt, secure });
     }
   }
 

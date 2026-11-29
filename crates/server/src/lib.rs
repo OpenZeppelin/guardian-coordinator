@@ -383,6 +383,12 @@ impl Mounting<'_> {
 }
 
 pub async fn build_app(config: AppConfig) -> Result<Router, String> {
+    // Checked before anything is spawned, so a bad allowlist leaves no task.
+    if let Some(settings) = &config.operator {
+        Allowlist::load(&settings.allowlist_path)
+            .await
+            .map_err(|e| format!("GUARDIAN_OPERATOR_ALLOWLIST_PATH: {e}"))?;
+    }
     run_migrations(&config.database_url).await?;
     let pool = build_pool_with(
         &config.database_url,
@@ -475,25 +481,19 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     let routes = routers
         .into_iter()
         .fold(base_router(status).merge(ready), Router::merge);
-    let operator = match &config.operator {
-        Some(settings) => {
-            Allowlist::load(&settings.allowlist_path)
-                .await
-                .map_err(|e| format!("GUARDIAN_OPERATOR_ALLOWLIST_PATH: {e}"))?;
-            Some(operator_router(OperatorState {
-                store: operator_store,
-                config: Arc::new(OperatorConfig {
-                    allowlist_path: settings.allowlist_path.clone(),
-                    origins: settings.origins.clone(),
-                    session_ttl: chrono::Duration::seconds(settings.session_ttl_secs),
-                    secure_cookies,
-                    deployment_id: deployment_id.clone(),
-                }),
-                limits: operator_limits,
-            }))
-        }
-        None => None,
-    };
+    let operator = config.operator.as_ref().map(|settings| {
+        operator_router(OperatorState {
+            store: operator_store,
+            config: Arc::new(OperatorConfig {
+                allowlist_path: settings.allowlist_path.clone(),
+                origins: settings.origins.clone(),
+                session_ttl: chrono::Duration::seconds(settings.session_ttl_secs),
+                secure_cookies,
+                deployment_id: deployment_id.clone(),
+            }),
+            limits: operator_limits,
+        })
+    });
     Ok(http::finish_with(routes, operator, &config.http))
 }
 
@@ -523,6 +523,25 @@ pub fn openapi_documents() -> Vec<(&'static str, String)> {
 pub fn init_logging() -> Result<(), String> {
     let settings = log_settings(|name| std::env::var(name).ok())?;
     guardian_logging::init(&settings).map_err(|e| e.to_string())
+}
+
+/// Logs panics through tracing, so in prod they are JSON lines like every
+/// other log line (Logs Insights and the error-log alarm see them) instead of
+/// the default hook's plain text on stderr.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with a non-string payload".to_owned());
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        tracing::error!(panic = %message, %location, "panic");
+    }));
 }
 
 /// `text` by default, `json` when `GUARDIAN_ENV=prod`.

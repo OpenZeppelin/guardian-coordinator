@@ -169,9 +169,33 @@ export class CoordinatorEvmClient {
   private readonly transport: Transport;
 
   constructor(options: CoordinatorEvmClientOptions) {
+    const invalid = (message: string): never => {
+      throw new CoordinatorClientError('invalid_argument', message);
+    };
+    if (options === null || typeof options !== 'object') invalid('options are required');
+    let url: URL | null = null;
+    try {
+      url = new URL(String(options.coordinatorUrl));
+    } catch {
+      url = null;
+    }
+    if (typeof options.coordinatorUrl !== 'string' || url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+      invalid('coordinatorUrl must be an absolute http or https URL');
+    }
+    if (options.coordinatorUrl.includes('?') || options.coordinatorUrl.includes('#') || url!.username !== '' || url!.password !== '') {
+      invalid('coordinatorUrl must not have a query, fragment or credentials');
+    }
+    if (!('expectedDeploymentId' in options) || options.expectedDeploymentId === undefined) {
+      invalid('expectedDeploymentId is required; pass null to turn the check off');
+    }
+    if (options.expectedDeploymentId !== null && !isDeploymentId(options.expectedDeploymentId)) {
+      invalid('expectedDeploymentId is not a deployment id');
+    }
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) invalid('timeoutMs must be a positive integer');
     this.transport = new Transport({
       baseUrl: options.coordinatorUrl,
-      timeoutMs: options.timeoutMs ?? 10_000,
+      timeoutMs,
       fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
       errors: {
         http: (status, statusText, body) => new CoordinatorHttpError(status, statusText, body),

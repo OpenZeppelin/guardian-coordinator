@@ -48,7 +48,9 @@ pub fn encode(position: &Position, filters: &str) -> String {
 pub fn decode(cursor: &str, filters: &str) -> Option<Position> {
     let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
     let wire: Wire = serde_json::from_slice(&bytes).ok()?;
-    (wire.f == filters).then_some(Position {
+    // As for sealed cursors: a time Postgres cannot hold is refused here
+    // (400 invalid_input) instead of failing the query (500).
+    (wire.f == filters && (EARLIEST_MICROS..=LATEST_MICROS).contains(&wire.c)).then_some(Position {
         created_at_micros: wire.c,
         id: wire.a,
     })
@@ -221,5 +223,22 @@ mod tests {
             None,
             "time out of range"
         );
+    }
+
+    #[test]
+    fn plain_cursors_with_a_time_postgres_cannot_hold_do_not_decode() {
+        let at = |micros: i64| {
+            encode(
+                &Position {
+                    created_at_micros: micros,
+                    id: "a".into(),
+                },
+                "f",
+            )
+        };
+        assert!(decode(&at(1_700_000_000_000_000), "f").is_some());
+        assert!(decode(&at(i64::MAX), "f").is_none());
+        assert!(decode(&at(-1), "f").is_none());
+        assert!(decode(&at(1_700_000_000_000_000), "other filters").is_none());
     }
 }

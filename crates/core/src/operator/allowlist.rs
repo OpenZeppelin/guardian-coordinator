@@ -103,6 +103,36 @@ impl Allowlist {
         }
         Err(last)
     }
+
+    /// `load`, reusing the last parse of the same file while its modification
+    /// time, size and inode are unchanged. A replaced or edited file is read
+    /// again on the next call, so revoking an operator by swapping the file
+    /// still takes effect at once; an unchanged file costs one `stat`.
+    pub async fn load_cached(path: &Path) -> Result<Self, String> {
+        type Stamp = (std::time::SystemTime, u64, u64);
+        static CACHE: std::sync::Mutex<BTreeMap<PathBuf, (Stamp, Allowlist)>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let stamp = tokio::fs::metadata(path).await.ok().and_then(|meta| {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.modified().ok()?, meta.len(), meta.ino()))
+        });
+        if let Some(stamp) = stamp {
+            let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached, list)) = cache.get(path)
+                && *cached == stamp
+            {
+                return Ok(list.clone());
+            }
+        }
+        let list = Self::load(path).await?;
+        if let Some(stamp) = stamp {
+            CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_path_buf(), (stamp, list.clone()));
+        }
+        Ok(list)
+    }
 }
 
 #[derive(Debug, Clone)]

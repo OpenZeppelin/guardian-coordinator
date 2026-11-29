@@ -740,8 +740,8 @@ async fn rule_changes_after_create_do_not_change_the_proposal() {
     assert!(!listed_ids(&account.list(&cd).await).contains(&id));
     assert_code(
         &account.get(&id, &cd).await,
-        StatusCode::FORBIDDEN,
-        "signer_not_authorized",
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
     );
 }
 
@@ -1000,7 +1000,7 @@ async fn a_signer_outside_the_snapshot_cannot_approve() {
             ed25519(&outsider, &facts.digest),
         )
         .await;
-    assert_code(&reply, StatusCode::FORBIDDEN, "signer_not_authorized");
+    assert_code(&reply, StatusCode::NOT_FOUND, "proposal_not_found");
     let stored = account.get(&id, &ca).await;
     assert_eq!(stored.body["signatures"].as_array().unwrap().len(), 1);
 }
@@ -1021,7 +1021,6 @@ async fn a_repeated_create_returns_the_stored_proposal() {
     let first = account.create_as(&a, &ca, 0, &facts).await;
     let id = id_of(&first);
 
-    facts.payload = "{\"kind\":\"another payload\"}".to_owned();
     for (key, cookie) in [(&a, &ca), (&b, &cb)] {
         let again = account.create_as(key, cookie, 0, &facts).await;
         assert_eq!(again.status, StatusCode::OK, "{}", again.body);
@@ -1031,9 +1030,21 @@ async fn a_repeated_create_returns_the_stored_proposal() {
         assert_eq!(
             common::stellar::signers_of(&again.body),
             vec![a.signer_id.clone()],
-            "a repeated create stores neither its payload nor its signature"
+            "a repeated create does not store its signature"
         );
     }
+
+    facts.payload = "{\"kind\":\"another payload\"}".to_owned();
+    for (key, cookie) in [(&a, &ca), (&b, &cb)] {
+        assert_code(
+            &account.create_as(key, cookie, 0, &facts).await,
+            StatusCode::CONFLICT,
+            "proposal_payload_conflict",
+        );
+    }
+    let stored = account.get(&id, &ca).await;
+    assert_eq!(stored.body["payload"], PAYLOAD, "the first payload is kept");
+    assert_eq!(stored.body["signatures"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1077,8 +1088,8 @@ async fn list_shows_only_proposals_on_the_signers_rules() {
     assert_eq!(listed_ids(&t.account.list(&cb).await), vec![on_one.clone()]);
     assert_code(
         &t.account.get(&on_one, &ca).await,
-        StatusCode::FORBIDDEN,
-        "signer_not_authorized",
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
     );
 }
 
@@ -1246,8 +1257,8 @@ async fn several_signers_in_one_session() {
         &account
             .approve(&by_c, &b.signer_id, &t1, assertion.clone())
             .await,
-        StatusCode::FORBIDDEN,
-        "signer_not_authorized",
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
     );
     let mismatch = account.approve(&by_c, &a.signer_id, &t1, assertion).await;
     assert_code(
@@ -1268,8 +1279,8 @@ async fn several_signers_in_one_session() {
     let by_a = id_of(&account.create_as(a, &t1, 0, &opaque_facts().await).await);
     assert_code(
         &account.cancel(&by_a, &b.signer_id, &t1).await,
-        StatusCode::FORBIDDEN,
-        "authorization_failed",
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
     );
     let cancelled = account.cancel(&by_a, &a.signer_id, &t1).await;
     assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);

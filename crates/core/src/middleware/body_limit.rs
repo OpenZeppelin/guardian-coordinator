@@ -17,23 +17,32 @@ pub struct BodyLimitConfig {
     pub max_bytes: usize,
 }
 
+/// Smallest and largest accepted limits: below 1 KiB no proposal fits, and
+/// above 16 MiB one request could hold a task's memory.
+const MIN_MAX_REQUEST_BYTES: usize = 1024;
+const MAX_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
 impl BodyLimitConfig {
-    /// Load configuration from environment variables
-    ///
-    /// Reads `GUARDIAN_MAX_REQUEST_BYTES` from environment.
-    /// Defaults to 1 MB if not set or invalid.
-    pub fn from_env() -> Self {
-        Self::from_env_var(ENV_VAR_NAME)
+    /// Reads `GUARDIAN_MAX_REQUEST_BYTES` (default 1 MiB). A value that is
+    /// not a number of bytes from 1 KiB to 16 MiB stops startup.
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_value(env::var(ENV_VAR_NAME).ok().as_deref())
     }
 
-    /// Load configuration from a specific environment variable (for testing)
-    fn from_env_var(var_name: &str) -> Self {
-        let max_bytes = env::var(var_name)
+    fn from_value(value: Option<&str>) -> Result<Self, String> {
+        let Some(raw) = value else {
+            return Ok(Self::default());
+        };
+        raw.trim()
+            .parse::<usize>()
             .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_MAX_REQUEST_BYTES);
-
-        Self { max_bytes }
+            .filter(|bytes| (MIN_MAX_REQUEST_BYTES..=MAX_MAX_REQUEST_BYTES).contains(bytes))
+            .map(|max_bytes| Self { max_bytes })
+            .ok_or_else(|| {
+                format!(
+                    "{ENV_VAR_NAME} must be a number of bytes from {MIN_MAX_REQUEST_BYTES} to {MAX_MAX_REQUEST_BYTES}"
+                )
+            })
     }
 
     /// Create a new config with custom max bytes
@@ -67,61 +76,28 @@ mod tests {
     }
 
     #[test]
-    fn test_from_env_var_not_set() {
-        // Use a unique env var name that won't conflict with other tests
-        let config = BodyLimitConfig::from_env_var("GUARDIAN_TEST_BODY_LIMIT_UNSET_12345");
-        assert_eq!(config.max_bytes, 1024 * 1024);
+    fn unset_is_the_default() {
+        assert_eq!(
+            BodyLimitConfig::from_value(None).unwrap().max_bytes,
+            1024 * 1024
+        );
     }
 
     #[test]
-    fn test_from_env_var_custom() {
-        let var_name = "GUARDIAN_TEST_BODY_LIMIT_CUSTOM_67890";
-        unsafe {
-            env::set_var(var_name, "2097152");
-        }
-        let config = BodyLimitConfig::from_env_var(var_name);
-        assert_eq!(config.max_bytes, 2097152); // 2 MB
-        unsafe {
-            env::remove_var(var_name);
-        }
+    fn a_number_in_range_is_taken() {
+        assert_eq!(
+            BodyLimitConfig::from_value(Some(" 2097152 "))
+                .unwrap()
+                .max_bytes,
+            2097152
+        );
     }
 
     #[test]
-    fn test_from_env_var_invalid() {
-        let var_name = "GUARDIAN_TEST_BODY_LIMIT_INVALID_11111";
-        unsafe {
-            env::set_var(var_name, "not_a_number");
-        }
-        let config = BodyLimitConfig::from_env_var(var_name);
-        assert_eq!(config.max_bytes, 1024 * 1024); // Falls back to default
-        unsafe {
-            env::remove_var(var_name);
-        }
-    }
-
-    #[test]
-    fn test_from_env_var_zero() {
-        let var_name = "GUARDIAN_TEST_BODY_LIMIT_ZERO_22222";
-        unsafe {
-            env::set_var(var_name, "0");
-        }
-        let config = BodyLimitConfig::from_env_var(var_name);
-        assert_eq!(config.max_bytes, 0);
-        unsafe {
-            env::remove_var(var_name);
-        }
-    }
-
-    #[test]
-    fn test_from_env_var_large_value() {
-        let var_name = "GUARDIAN_TEST_BODY_LIMIT_LARGE_33333";
-        unsafe {
-            env::set_var(var_name, "104857600"); // 100 MB
-        }
-        let config = BodyLimitConfig::from_env_var(var_name);
-        assert_eq!(config.max_bytes, 104857600);
-        unsafe {
-            env::remove_var(var_name);
+    fn anything_else_stops_startup() {
+        for bad in ["not_a_number", "0", "1023", "16777217", "-1", ""] {
+            let err = BodyLimitConfig::from_value(Some(bad)).unwrap_err();
+            assert!(err.contains("GUARDIAN_MAX_REQUEST_BYTES"), "{bad}: {err}");
         }
     }
 }

@@ -23,6 +23,7 @@ export const GUARDIAN_STELLAR_ERROR_CODES = [
   'internal_error',
   'session_changed',
   'account_settings_conflict',
+  'proposal_payload_conflict',
   'session_signer_limit',
   'unsupported_stellar_network',
   'invalid_stellar_proposal',

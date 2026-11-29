@@ -23,14 +23,18 @@ struct RunningHandler;
 
 impl RunningHandler {
     fn enter() -> Self {
-        RUNNING_HANDLERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let running = RUNNING_HANDLERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        metrics::gauge!(coordinator_network_api::telemetry::HTTP_HANDLERS_RUNNING)
+            .set(running as f64);
         RunningHandler
     }
 }
 
 impl Drop for RunningHandler {
     fn drop(&mut self) {
-        RUNNING_HANDLERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let running = RUNNING_HANDLERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) - 1;
+        metrics::gauge!(coordinator_network_api::telemetry::HTTP_HANDLERS_RUNNING)
+            .set(running as f64);
     }
 }
 
@@ -55,7 +59,12 @@ async fn bounded(
     });
     match tokio::time::timeout(limit, handler).await {
         Ok(Ok(response)) => response,
-        Ok(Err(_)) => ApiError::from(CommonError::InternalError).into_response(),
+        Ok(Err(error)) => {
+            // The panic itself is logged by the panic hook (main.rs); this
+            // records which request it ended.
+            tracing::error!(%error, "a request handler panicked");
+            ApiError::from(CommonError::InternalError).into_response()
+        }
         Err(_) => ApiError::from(CommonError::RequestTimeout).into_response(),
     }
 }
@@ -63,7 +72,7 @@ async fn bounded(
 impl HttpConfig {
     pub fn from_env() -> Result<Self, String> {
         Ok(Self {
-            body_limit: BodyLimitConfig::from_env(),
+            body_limit: BodyLimitConfig::from_env()?,
             cors: CorsConfig::from_env()?,
             request_timeout: match std::env::var("GUARDIAN_REQUEST_TIMEOUT_SECS") {
                 Ok(raw) => raw

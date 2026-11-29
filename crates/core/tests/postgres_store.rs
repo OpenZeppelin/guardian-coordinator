@@ -486,18 +486,11 @@ async fn registration_validates_settings_and_keeps_pause() {
         .register(&f.guard("a"), &account, json!({"validator": "v1"}))
         .await
         .unwrap();
-    f.sql(&format!(
-        "UPDATE accounts SET paused_at = now(), paused_reason = 'test' WHERE account_id = '{}'",
-        account.account_id
-    ))
-    .await;
     let again = store
         .register(&f.guard("a"), &account, json!({"validator": "v1"}))
         .await
         .unwrap();
     assert_eq!(first, again, "re-registration keeps created_at");
-    let row = store.account(&account.account_id).await.unwrap().unwrap();
-    assert!(row.paused_at.is_some(), "re-registration keeps the pause");
 
     let conflict = store
         .register(&f.guard("a"), &account, json!({"validator": "v2"}))
@@ -509,6 +502,19 @@ async fn registration_validates_settings_and_keeps_pause() {
         json!({"validator": "v1"}),
         "settings were not overwritten"
     );
+
+    f.sql(&format!(
+        "UPDATE accounts SET paused_at = now(), paused_reason = 'test' WHERE account_id = '{}'",
+        account.account_id
+    ))
+    .await;
+    let paused = store
+        .register(&f.guard("a"), &account, json!({"validator": "v1"}))
+        .await
+        .unwrap();
+    assert_eq!(paused, first, "re-registration keeps created_at");
+    let row = store.account(&account.account_id).await.unwrap().unwrap();
+    assert!(row.paused_at.is_some(), "re-registration keeps the pause");
 }
 
 #[tokio::test]

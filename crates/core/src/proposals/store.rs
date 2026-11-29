@@ -418,9 +418,14 @@ impl ProposalStore {
                 if let Some(created_at) = inserted {
                     return Ok(created_at);
                 }
-                let (stored, created_at): (Value, DateTime<Utc>) = accounts::table
+                type Existing = (Value, DateTime<Utc>, Option<DateTime<Utc>>);
+                let (stored, created_at, paused_at): Existing = accounts::table
                     .filter(accounts::account_id.eq(&account.account_id))
-                    .select((accounts::settings, accounts::created_at))
+                    .select((
+                        accounts::settings,
+                        accounts::created_at,
+                        accounts::paused_at,
+                    ))
                     .for_update()
                     .first(conn)
                     .await?;
@@ -429,6 +434,12 @@ impl ProposalStore {
                     .map_err(|error| TxError(storage(error)))?;
                 if stored != settings {
                     return Err(TxError(CommonError::AccountSettingsConflict));
+                }
+                // Register is not gated by a pause (Stellar AUTHZ-7), but a
+                // paused account is frozen: registering it again succeeds and
+                // changes nothing, not even who registered it last.
+                if paused_at.is_some() {
+                    return Ok(created_at);
                 }
                 diesel::update(
                     accounts::table.filter(accounts::account_id.eq(&account.account_id)),

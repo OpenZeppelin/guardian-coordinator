@@ -462,6 +462,13 @@ async fn a_paused_account_refuses_mutations_until_unpaused() {
     let refused = create_on_mixed(&base, &signer).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert_eq!(refused.body["code"], "GUARDIAN_ACCOUNT_PAUSED");
+    let registered_again = register().await;
+    assert_eq!(
+        registered_again.status,
+        StatusCode::OK,
+        "register is not gated by a pause: {}",
+        registered_again.body
+    );
     assert_eq!(refused.body["meta"]["paused_reason"], "incident 1");
     assert!(
         refused.body["meta"].get("paused_by").is_none(),
@@ -482,7 +489,6 @@ async fn a_paused_account_refuses_mutations_until_unpaused() {
     )
     .await;
     assert_eq!(read.status, StatusCode::OK, "reads still work");
-    assert_eq!(register().await.status, StatusCode::OK);
     let detail = call(
         &base,
         "GET",

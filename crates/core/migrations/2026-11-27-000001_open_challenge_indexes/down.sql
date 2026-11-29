@@ -1,0 +1,2 @@
+DROP INDEX operator_challenges_open_by_expiry;
+DROP INDEX challenges_open_by_expiry;

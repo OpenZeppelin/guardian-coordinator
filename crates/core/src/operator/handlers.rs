@@ -131,7 +131,7 @@ fn parse_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], CommonEr
 }
 
 async fn allowlist(state: &OperatorState) -> Result<Allowlist, ApiError> {
-    Allowlist::load(&state.config.allowlist_path)
+    Allowlist::load_cached(&state.config.allowlist_path)
         .await
         .map_err(|error| {
             tracing::error!(%error, "operator allowlist unavailable; refusing operator calls");
@@ -229,6 +229,10 @@ async fn challenge(
     ApiJson(body): ApiJson<ChallengeRequest>,
 ) -> Result<Response, ApiError> {
     parse_key(&body.public_key)?;
+    // The same per-client budget for every key, before the allowlist is read:
+    // only listed keys reach the store's per-client cap, so without this a
+    // 429 would tell a caller which keys are operators.
+    state.limits.check_operator_challenge(&client)?;
     let listed = allowlist(&state).await?.get(&body.public_key).is_some();
     let issued_at = Utc::now();
     let expires_at = issued_at + chrono::Duration::seconds(CHALLENGE_TTL_SECS);

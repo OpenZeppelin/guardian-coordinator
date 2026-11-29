@@ -25,7 +25,7 @@ export class Transport {
   async request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
-    const cookie = this.jar.header();
+    const cookie = this.jar.header(this.baseUrl.startsWith('https:'));
     if (cookie !== undefined) headers.cookie = cookie;
     let response: Response;
     try {
@@ -38,7 +38,7 @@ export class Transport {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
-      const timeout = error instanceof DOMException && error.name === 'TimeoutError';
+      const timeout = (error as { name?: unknown } | null)?.name === 'TimeoutError';
       throw this.errors.client(timeout ? 'timeout' : 'network_error', String(error));
     }
     this.jar.store(response.headers);
@@ -46,7 +46,7 @@ export class Transport {
     try {
       text = await response.text();
     } catch (error) {
-      const timeout = error instanceof DOMException && error.name === 'TimeoutError';
+      const timeout = (error as { name?: unknown } | null)?.name === 'TimeoutError';
       throw this.errors.client(timeout ? 'timeout' : 'network_error', String(error));
     }
     if (!response.ok) {

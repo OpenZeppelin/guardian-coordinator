@@ -121,7 +121,9 @@ impl SorobanRpc {
             .await
             .map_err(|_| RpcOutcome::Transport)?;
         let status = response.status();
-        if status.as_u16() == 429 || status.is_server_error() {
+        // Any non-2xx status is the endpoint's refusal (429, 5xx, but also an
+        // expired API key's 401 or 403), not a malformed answer.
+        if !status.is_success() {
             return Err(RpcOutcome::HttpStatus);
         }
         let mut payload = read_json(response).await.ok_or(RpcOutcome::InvalidBody)?;

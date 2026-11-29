@@ -340,10 +340,10 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
 
   rejected(
     await refusal(async () => f.co.approveProposal(f.accountId, id, f.outsider.signer.address, await f.outsider.account.sign({ hash: userOpHash })), 'an approval by a non-member'),
-    'signer_not_authorized',
+    'proposal_not_found',
     'an approval by a signer outside the snapshot',
   );
-  rejected(await refusal(() => f.co.getProposal(f.accountId, id), 'a read by a non-member'), 'signer_not_authorized', 'a read by a non-member');
+  rejected(await refusal(() => f.co.getProposal(f.accountId, id), 'a read by a non-member'), 'proposal_not_found', 'a read by a non-member');
   const visible = (await f.co.listProposals(f.accountId)).map((p) => p.proposalId);
   expect(!visible.includes(id), 'a non-member sees the proposal in the list');
 

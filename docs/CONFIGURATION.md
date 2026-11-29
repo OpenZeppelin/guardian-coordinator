@@ -25,7 +25,7 @@ no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 | `GUARDIAN_SHUTDOWN_READY_DELAY_SECS` | 5 (0 to 60) | After SIGTERM, `/ready` answers 503 this long before the listener closes |
 | `GUARDIAN_SHUTDOWN_GRACE_SECS` | 20 (1 to 300) | Then in-flight requests get this long; after it the process exits with status 1. The platform's stop timeout must exceed both together |
 | `GUARDIAN_REQUEST_TIMEOUT_SECS` | 30 (5 to 300) | A request still running is answered `504 request_timeout`; the database statement timeout and the pool wait are 2 seconds less |
-| `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 | Largest request body. A value that is not a number falls back to the default without an error |
+| `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 (1024 to 16777216) | Largest request body; any other value stops startup |
 | `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. `*` is refused; https only under `GUARDIAN_ENV=prod` |
 | `GUARDIAN_INSECURE_COOKIES` | unset | Exactly `true` drops `Secure` from cookies, for local HTTP only; any other value is ignored (cookies stay secure); refused under `GUARDIAN_ENV=prod` |
 
