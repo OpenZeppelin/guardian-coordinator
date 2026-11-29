@@ -46,6 +46,14 @@ pub trait Network: Send + Sync + 'static {
 
     fn signer_id(&self, signer: &Self::Signer) -> String;
 
+    /// The signer id a logout names, in canonical form. Any well-formed id is
+    /// accepted, including forms that cannot log in: removing a signer the
+    /// session does not hold changes nothing (Stellar SESS-11).
+    fn parse_logout_signer(&self, raw: &str) -> Result<String, Self::Error> {
+        self.parse_login_signer(raw)
+            .map(|signer| self.signer_id(&signer))
+    }
+
     fn challenge_view(&self, challenge: &Challenge) -> Result<Self::ChallengeView, Self::Error>;
 
     fn decode_login_proof(

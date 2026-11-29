@@ -159,7 +159,7 @@ export function parseProposal(body: unknown): StellarProposal {
     proposer: field(body, 'proposer', isSignerIdField),
     accountWasmHash: field(body, 'account_wasm_hash', isHex32),
     ruleSnapshot: parseRule(field(body, 'rule_snapshot', isObject)),
-    checkedAtLedger: field(body, 'checked_at_ledger', nullable(isSafeUint)),
+    checkedAtLedger: field(body, 'checked_at_ledger', isSafeUint),
     signatures: field(body, 'signatures', isArray).map((s) => ({
       signerId: field(s, 'signer_id', isSignerIdField),
       kind: field(s, 'kind', isNonEmpty),

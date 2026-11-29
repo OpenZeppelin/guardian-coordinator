@@ -130,7 +130,7 @@ export interface StellarProposal {
   proposer: string;
   accountWasmHash: string;
   ruleSnapshot: StellarRule;
-  checkedAtLedger: number | null;
+  checkedAtLedger: number;
   signatures: StellarProposalSignature[];
   createdAt: number;
 }

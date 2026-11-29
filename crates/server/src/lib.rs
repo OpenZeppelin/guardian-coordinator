@@ -230,7 +230,8 @@ impl AppConfig {
         let config = Self {
             database_url: CredentialUrl::new(var("GUARDIAN_DATABASE_URL")?),
             pool_size: pool_size_from(|name| std::env::var(name).ok())?,
-            session: SessionConfig::new(var("GUARDIAN_DEPLOYMENT_ID")?, !insecure)?,
+            session: SessionConfig::new(var("GUARDIAN_DEPLOYMENT_ID")?, !insecure)?
+                .with_limits(|name| std::env::var(name).ok())?,
             http: HttpConfig::from_env()?,
             #[cfg(feature = "stellar")]
             stellar: load_family::<StellarFamily>(|name| std::env::var(name).ok())?,

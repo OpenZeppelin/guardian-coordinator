@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::delegated::DEFAULT_MAX_ENTRY_BYTES;
 use crate::encoding::decode_lower_hex_32;
+use crate::flows::{DEFAULT_MAX_AUTH_ENTRY_BYTES, DEFAULT_MAX_PAYLOAD_BYTES};
 use crate::ids::{NetworkName, VerifierAllowlists, network_id};
 use crate::rpc::{DEFAULT_TIMEOUT, RpcConfig};
 use crate::webauthn::DEFAULT_MAX_SIG_DATA_BYTES;
@@ -24,6 +25,9 @@ struct RawNetwork {
     max_proposal_lifetime_ledgers: Option<u32>,
     webauthn_sig_data_max_bytes: Option<usize>,
     delegated_entry_max_bytes: Option<usize>,
+    payload_max_bytes: Option<usize>,
+    auth_entry_max_bytes: Option<usize>,
+    rpc_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +49,10 @@ pub struct NetworkConfig {
     pub max_proposal_lifetime_ledgers: u32,
     pub webauthn_sig_data_max_bytes: usize,
     pub delegated_entry_max_bytes: usize,
+    /// LIM-1: the largest `payload`, in UTF-8 bytes.
+    pub payload_max_bytes: usize,
+    /// LIM-2: the largest decoded `auth_entry_xdr`, in bytes.
+    pub auth_entry_max_bytes: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -121,6 +129,26 @@ impl StellarConfig {
                     "network {name}: webauthn_sig_data_max_bytes must be positive"
                 ));
             }
+            let payload_max_bytes = network
+                .payload_max_bytes
+                .unwrap_or(DEFAULT_MAX_PAYLOAD_BYTES);
+            let auth_entry_max_bytes = network
+                .auth_entry_max_bytes
+                .unwrap_or(DEFAULT_MAX_AUTH_ENTRY_BYTES);
+            if payload_max_bytes == 0 || auth_entry_max_bytes == 0 {
+                return Err(format!(
+                    "network {name}: payload_max_bytes and auth_entry_max_bytes must be positive"
+                ));
+            }
+            let rpc_timeout = match network.rpc_timeout_ms {
+                None => DEFAULT_TIMEOUT,
+                Some(ms @ 100..=60_000) => Duration::from_millis(ms),
+                Some(_) => {
+                    return Err(format!(
+                        "network {name}: rpc_timeout_ms must be from 100 to 60000"
+                    ));
+                }
+            };
             let config = NetworkConfig {
                 network_id: network_id(&network.network_passphrase),
                 rpc: RpcConfig {
@@ -131,7 +159,7 @@ impl StellarConfig {
                         .into_iter()
                         .map(CredentialUrl::new)
                         .collect(),
-                    timeout: DEFAULT_TIMEOUT,
+                    timeout: rpc_timeout,
                 },
                 passphrase: network.network_passphrase,
                 allowlists,
@@ -141,6 +169,8 @@ impl StellarConfig {
                     .unwrap_or(DEFAULT_MAX_PROPOSAL_LIFETIME_LEDGERS),
                 webauthn_sig_data_max_bytes,
                 delegated_entry_max_bytes,
+                payload_max_bytes,
+                auth_entry_max_bytes,
                 name: name.clone(),
             };
             if networks.insert(name.as_str().to_owned(), config).is_some() {
@@ -186,6 +216,29 @@ mod tests {
             2048
         );
         assert!(config(r#","webauthn_sig_data_max_bytes":0"#).is_err());
+    }
+
+    #[test]
+    fn create_and_rpc_limits_default_and_override() {
+        let network = |extra: &str| config(extra).unwrap().networks["stellar-local"].clone();
+        let defaults = network("");
+        assert_eq!(defaults.payload_max_bytes, DEFAULT_MAX_PAYLOAD_BYTES);
+        assert_eq!(defaults.auth_entry_max_bytes, DEFAULT_MAX_AUTH_ENTRY_BYTES);
+        assert_eq!(defaults.rpc.timeout, DEFAULT_TIMEOUT);
+        let set = network(
+            r#","payload_max_bytes":1000,"auth_entry_max_bytes":2000,"rpc_timeout_ms":2500"#,
+        );
+        assert_eq!(set.payload_max_bytes, 1000);
+        assert_eq!(set.auth_entry_max_bytes, 2000);
+        assert_eq!(set.rpc.timeout, Duration::from_millis(2500));
+        for bad in [
+            r#","payload_max_bytes":0"#,
+            r#","auth_entry_max_bytes":0"#,
+            r#","rpc_timeout_ms":99"#,
+            r#","rpc_timeout_ms":60001"#,
+        ] {
+            assert!(config(bad).is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]

@@ -419,7 +419,7 @@ describe('operations', () => {
     });
     const proposal = await c.createProposal(createRequest());
     expect(proposal.ruleSnapshot.contextType).toEqual({ kind: 'default' });
-    expect(proposal.checkedAtLedger).toBeNull();
+    expect(proposal.checkedAtLedger).toBe(10);
     expect(proposal.nonce).toBe('-5');
     await expect(c.listProposals(ACCOUNT_ID)).resolves.toHaveLength(1);
     await expect(c.getProposal(ACCOUNT_ID, PROPOSAL_ID)).resolves.toMatchObject({ proposalId: PROPOSAL_ID });
@@ -489,6 +489,7 @@ describe('operations', () => {
   it.each([
     ['a missing field', () => ({ ...proposalBody(), created_at: undefined })],
     ['a wrong type', () => ({ ...proposalBody(), context_rule_id: '0' })],
+    ['a null checked_at_ledger', () => ({ ...proposalBody(), checked_at_ledger: null })],
     ['non-canonical base64', () => ({ ...proposalBody(), auth_entry_xdr: 'AAAAAh==' })],
     ['an unknown signer id form', () => ({ ...proposalBody(), proposer: 'signer:x' })],
   ])('refuses a proposal with %s', async (_name, body) => {

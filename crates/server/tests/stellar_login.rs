@@ -266,3 +266,87 @@ async fn concurrent_joins_never_replace_the_winning_cookie() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_malformed_signer_is_reported_before_an_unserved_network() {
+    // AUTHZ-8: request syntax (step 1) before the network check (step 2).
+    let base = start().await;
+    let a = key(0x44);
+    let address = common::stellar::account_address();
+    let elsewhere = format!("stellar:stellar-nowhere:{address}");
+    let proposal = "00".repeat(32);
+    let signature = common::stellar::ed25519(&a, &[0; 32]);
+    for (signer, code) in [
+        ("not-a-signer", "invalid_input"),
+        (a.signer_id.as_str(), "unsupported_stellar_network"),
+    ] {
+        let requests = [
+            (
+                "/stellar/accounts".to_owned(),
+                json!({"network": "stellar-nowhere", "account_address": address, "signer_id": signer}),
+            ),
+            (
+                format!("/stellar/proposals/{proposal}/approve"),
+                json!({"account_id": elsewhere, "signer_id": signer, "signature": signature}),
+            ),
+            (
+                format!("/stellar/proposals/{proposal}/cancel"),
+                json!({"account_id": elsewhere, "signer_id": signer}),
+            ),
+        ];
+        for (path, body) in requests {
+            let reply = post(&base, &path, body, None).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::BAD_REQUEST,
+                "{path}: {}",
+                reply.body
+            );
+            assert_eq!(reply.body["code"], code, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn logging_out_a_signer_the_session_does_not_hold_changes_nothing() {
+    // SESS-11: any well-formed signer id, including a form that cannot log in.
+    let base = start().await;
+    let a = key(0x44);
+    let first = login(&base, &a, None).await;
+    let token = token_of(&first.set_cookie.unwrap());
+    let contract = format!("delegated:{}", common::stellar::account_address());
+    let reply = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK, "signer_id": contract}),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body, json!({"success": true}));
+    assert!(reply.set_cookie.is_none(), "the session was not revoked");
+    let current = get(
+        &base,
+        &format!("/stellar/proposals?account_id={}", account_id()),
+        &token,
+    )
+    .await;
+    assert_ne!(current.status, StatusCode::UNAUTHORIZED, "{}", current.body);
+
+    let malformed = post(
+        &base,
+        "/stellar/auth/logout",
+        json!({"network": NETWORK, "signer_id": "delegated:nope"}),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(
+        malformed.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        malformed.body
+    );
+    assert_eq!(malformed.body["code"], "invalid_input");
+}

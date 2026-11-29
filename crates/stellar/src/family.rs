@@ -251,6 +251,10 @@ impl Network for StellarFamily {
         signer.to_string()
     }
 
+    fn parse_logout_signer(&self, raw: &str) -> Result<String, StellarError> {
+        SignerId::parse(raw).map(|signer| signer.to_string())
+    }
+
     fn challenge_view(&self, challenge: &Challenge) -> Result<ChallengeView, StellarError> {
         let network = self.network(&challenge.network)?;
         Ok(ChallengeView {

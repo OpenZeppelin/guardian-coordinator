@@ -13,6 +13,7 @@ use crate::account_storage;
 use crate::chain::{
     ContextRule, ContextType, RULE_NOT_FOUND_MARKER, instance_executable, parse_context_rule,
 };
+use crate::config::NetworkConfig;
 use crate::delegated::{ChainState, DelegatedEntry, DelegatedSigner, chain_check};
 use crate::encoding::{decode_canonical_base64, decode_lower_hex_32, encode_base64};
 use crate::error::{AccountCodeReason, InvalidProposalReason, StellarError};
@@ -27,8 +28,9 @@ use crate::proposal::proposal_id;
 use crate::rpc::{MAX_KEYS_PER_CALL, Simulation};
 use crate::signature::{ApprovalContext, bundle_values, verify_approval};
 
-pub const MAX_PAYLOAD_BYTES: usize = 262_144;
-pub const MAX_AUTH_ENTRY_BYTES: usize = 65_536;
+/// LIM-1 and LIM-2 defaults; a network's config can change them.
+pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 262_144;
+pub const DEFAULT_MAX_AUTH_ENTRY_BYTES: usize = 65_536;
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -59,7 +61,7 @@ pub struct CheckedCreate {
 }
 
 impl CreateRequest {
-    pub fn check(&self) -> Result<CheckedCreate, StellarError> {
+    pub fn check(&self, network: &NetworkConfig) -> Result<CheckedCreate, StellarError> {
         let nonce = parse_entry_nonce(&self.nonce)
             .ok_or_else(|| StellarError::invalid_input("nonce is not a canonical int64"))?;
         let digest = decode_lower_hex_32(&self.auth_digest).ok_or_else(|| {
@@ -71,12 +73,12 @@ impl CreateRequest {
         decode_canonical_base64(&self.signature.value).ok_or_else(|| {
             StellarError::invalid_input("signature value is not canonical base64")
         })?;
-        if self.payload.len() > MAX_PAYLOAD_BYTES {
+        if self.payload.len() > network.payload_max_bytes {
             return Err(StellarError::PayloadTooLarge {
-                limit_bytes: MAX_PAYLOAD_BYTES,
+                limit_bytes: network.payload_max_bytes,
             });
         }
-        if entry.len() > MAX_AUTH_ENTRY_BYTES {
+        if entry.len() > network.auth_entry_max_bytes {
             return Err(StellarError::InvalidProposal {
                 reason: InvalidProposalReason::EntryTooLarge,
             });
@@ -154,7 +156,7 @@ pub struct ProposalView {
     pub rule_snapshot: RuleSnapshot,
     pub signatures: Vec<ProposalSignature>,
     pub created_at: i64,
-    pub checked_at_ledger: Option<i64>,
+    pub checked_at_ledger: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -386,6 +388,9 @@ impl Proposals for StellarFamily {
         let address = ContractAddress::parse(&request.account_address).ok_or_else(|| {
             StellarError::invalid_input("account address is not a canonical contract strkey")
         })?;
+        // Request syntax, the acting signer's form included, before the
+        // network check (AUTHZ-8 steps 1 and 2).
+        SignerId::parse(&request.signer_id)?;
         self.network(network.as_str())?;
         let id = AccountId::derive(network, address);
         Ok((
@@ -514,6 +519,8 @@ impl Proposals for StellarFamily {
         &self,
         request: &CreateRequest,
     ) -> Result<(AccountTarget, String), StellarError> {
+        // The acting signer's form before the network check (AUTHZ-8).
+        SignerId::parse(&request.signer_id)?;
         self.target(&request.account_id)
             .map(|(target, _)| (target, request.signer_id.clone()))
     }
@@ -528,7 +535,7 @@ impl Proposals for StellarFamily {
         let network = self.network(&account.network)?;
         let address = ContractAddress::parse(&account.address)
             .ok_or_else(StellarError::rpc_validation_failed)?;
-        let CheckedCreate { nonce, digest, .. } = request.check()?;
+        let CheckedCreate { nonce, digest, .. } = request.check(&network.config)?;
 
         let instance_key = ledger::contract_instance(&address);
         let nonce_key = ledger::entry_nonce(address.to_sc_address(), nonce);
@@ -717,7 +724,9 @@ impl Proposals for StellarFamily {
                 })
                 .collect(),
             created_at: proposal.created_at_ms,
-            checked_at_ledger: observed_ledger,
+            // Every Stellar observation and admission reads the latest
+            // ledger; only an empty list has none, and it builds no view.
+            checked_at_ledger: observed_ledger.unwrap_or_default(),
         }
     }
 

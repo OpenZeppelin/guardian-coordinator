@@ -280,13 +280,11 @@ async fn logout<N: Network>(
     ApiJson(body): ApiJson<LogoutRequest>,
 ) -> Result<Response, ApiError> {
     state.network.check_network(&body.network)?;
-    let signer_id = match &body.signer_id {
-        Some(raw) => {
-            let signer = state.network.parse_login_signer(raw)?;
-            Some(state.network.signer_id(&signer))
-        }
-        None => None,
-    };
+    let signer_id = body
+        .signer_id
+        .as_deref()
+        .map(|raw| state.network.parse_logout_signer(raw))
+        .transpose()?;
     let name = cookie_name(N::FAMILY, &body.network, state.config.secure_cookies);
     let clear = || clear_cookie(&name, state.config.secure_cookies);
     let Some(token) = read_cookie(&headers, &name) else {

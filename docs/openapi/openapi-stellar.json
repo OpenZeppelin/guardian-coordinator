@@ -1786,7 +1786,8 @@
           "account_wasm_hash",
           "rule_snapshot",
           "signatures",
-          "created_at"
+          "created_at",
+          "checked_at_ledger"
         ],
         "properties": {
           "account_address": {
@@ -1805,10 +1806,7 @@
             "type": "string"
           },
           "checked_at_ledger": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64"
           },
           "context_rule_id": {

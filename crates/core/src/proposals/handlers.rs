@@ -550,8 +550,9 @@ async fn approve<N: Proposals>(
     ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<ApproveRequest<N::SignatureInput>>,
 ) -> Result<Response, ApiError> {
-    let account = state.network.parse_account_id(&body.account_id)?;
+    // Request syntax before the network check (Stellar AUTHZ-8).
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
+    let account = state.network.parse_account_id(&body.account_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
     state.limits.check_proposal_write(auth.session.session_id)?;
     let actor = auth.actor(&state, &acting)?;
@@ -590,8 +591,9 @@ async fn cancel<N: Proposals>(
     ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<CancelRequest>,
 ) -> Result<Response, ApiError> {
-    let account = state.network.parse_account_id(&body.account_id)?;
+    // Request syntax before the network check (Stellar AUTHZ-8).
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
+    let account = state.network.parse_account_id(&body.account_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);

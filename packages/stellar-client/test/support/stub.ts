@@ -46,7 +46,7 @@ export const proposalBody = () => ({
   },
   signatures: [{ signer_id: ED25519, kind: 'ed25519', value: SIG64, signed_at: 1 }],
   created_at: 1,
-  checked_at_ledger: null,
+  checked_at_ledger: 10,
 });
 
 export const bundleBody = () => ({

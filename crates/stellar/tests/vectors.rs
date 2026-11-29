@@ -950,6 +950,32 @@ fn rpc_passphrase_checks() {
 #[test]
 fn create_request_syntax() {
     let network = s(&vectors()["defaults"]["network"]);
+    // A network with every limit at its default (LIM-1, LIM-2).
+    let config = coordinator_stellar::config::StellarConfig::from_json(
+        &json!({"networks": [{
+            "name": network,
+            "network_passphrase": "vectors",
+            "rpc_urls": ["http://127.0.0.1:1"],
+            "account_wasm_hashes": ["00".repeat(32)],
+            "ed25519_verifier_wasm_hashes": [],
+            "webauthn_verifier_wasm_hashes": [],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let limits = &config.networks[network];
+    assert_eq!(
+        limits.payload_max_bytes as u64,
+        vectors()["defaults"]["limits"]["payload_bytes"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        limits.auth_entry_max_bytes as u64,
+        vectors()["defaults"]["limits"]["auth_entry_bytes"]
+            .as_u64()
+            .unwrap()
+    );
     let mut checked = 0;
     for case in runnable("create_requests", None) {
         let request = &case["input"]["request"];
@@ -957,7 +983,7 @@ fn create_request_syntax() {
             .map_err(|e| StellarError::invalid_input(e.to_string()))
             .and_then(|request| {
                 let account = AccountId::parse(&request.account_id, |name| name == network)?;
-                let checked = request.check()?;
+                let checked = request.check(limits)?;
                 Ok((request, account, checked))
             });
         let expected = &case["expected"];

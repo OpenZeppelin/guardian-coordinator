@@ -29,6 +29,17 @@ no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 | `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. `*` is refused; https only under `GUARDIAN_ENV=prod` |
 | `GUARDIAN_INSECURE_COOKIES` | unset | Exactly `true` drops `Secure` from cookies, for local HTTP only; any other value is ignored (cookies stay secure); refused under `GUARDIAN_ENV=prod` |
 
+## Sessions
+
+Shared by both families; any value outside its range stops startup.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GUARDIAN_SESSION_TTL_SECS` | 28800 (300 to 28800) | Signer session lifetime, reported in `/status` (Stellar SESS-9) |
+| `GUARDIAN_MAX_SIGNERS_PER_SESSION` | 16 (1 to 64) | Signers one session can hold (LIM-6) |
+| `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` | 64 (at least 1) | Unconsumed, unexpired login challenges per client address, IPv6 by /64 (LIM-13) |
+| `GUARDIAN_MAX_OPEN_CHALLENGES_TOTAL` | 100000 (at least the per-client limit) | Unconsumed, unexpired login challenges in total (LIM-13) |
+
 ## Networks
 
 A family is served when its variable names a file listing at least one
@@ -41,7 +52,7 @@ compiled and what is served.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file. Each network lists `account_wasm_hashes`: the account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`) |
+| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file. Each network lists `account_wasm_hashes`: the account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`). Optional per network: `max_proposal_lifetime_ledgers` (121680), `payload_max_bytes` (262144, LIM-1), `auth_entry_max_bytes` (65536, LIM-2), `webauthn_sig_data_max_bytes` (4096), `delegated_entry_max_bytes` (2048), `rpc_timeout_ms` (10000, 100 to 60000, LIM-16) |
 | `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file |
 | `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (at most 3600) | How often each RPC URL's network identity is checked again |
 
