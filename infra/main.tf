@@ -112,7 +112,7 @@ module "ecr" {
   source         = "../../guardian-commons/terraform/modules/ecr"
   name           = var.name
   kms_key_arn    = module.kms.key_arn
-  push_role_arns = var.github == null ? [] : [module.deploy_role[0].role_arn]
+  push_role_arns = var.deploy_role_arns
 }
 
 module "service" {
@@ -170,24 +170,6 @@ module "alerting" {
   metrics_heartbeat        = { namespace = local.metrics_namespace, metric_name = "coordinator_build_info" }
 }
 
-module "deploy_role" {
-  count           = var.github == null ? 0 : 1
-  source          = "../../guardian-commons/terraform/modules/github-oidc"
-  create_provider = var.github.create_provider
-  role_name       = "${var.name}-deploy"
-  repository      = var.github.repository
-  environment     = var.github.environment
-  # The Deploy workflow's plan job runs here without reviewers and publishes
-  # the plan; reviewers of the protected environment approve the apply job.
-  additional_environments = [coalesce(var.github.plan_environment, "${var.github.environment}-plan")]
-  workflow_path           = ".github/workflows/deploy.yml"
-  workflow_refs           = var.github.workflow_refs
-  state_bucket_arn        = var.github.state_bucket_arn
-  state_key_prefix        = "${var.name}/"
-  state_kms_key_arn       = var.github.state_kms_key
-  policy_arns             = var.github.policy_arns
-}
-
 # Plan-time checks on the whole stack's inputs.
 resource "terraform_data" "checks" {
   input = var.name
@@ -233,7 +215,7 @@ resource "terraform_data" "checks" {
       # variants are for dev and staging until they are qualified too
       # (docs/AGREEMENTS.md).
       condition     = var.stage != "prod" || !var.start_service || (var.image_families != null && length(setsubtract(toset(local.known_families), coalesce(var.image_families, toset([])))) == 0)
-      error_message = var.image_families == null ? "prod needs image_families (the image's io.openzeppelin.guardian-coordinator.families label); the Deploy workflow passes it. A plan by hand passes -var 'image_families=[\"stellar\",\"evm\"]' after checking the label." : "prod deploys only the image with every family (${join(", ", local.known_families)}); this image has ${join(", ", sort(tolist(coalesce(var.image_families, toset([])))))}. Variant images are not qualified."
+      error_message = var.image_families == null ? "prod needs image_families (the image's io.openzeppelin.guardian-coordinator.families label); the deploy (guardian-workflows) passes it. A plan by hand passes -var 'image_families=[\"stellar\",\"evm\"]' after checking the label." : "prod deploys only the image with every family (${join(", ", local.known_families)}); this image has ${join(", ", sort(tolist(coalesce(var.image_families, toset([])))))}. Variant images are not qualified."
     }
     precondition {
       condition     = var.stage == "dev" || alltrue([for name, value in local.rate_limits : value >= var.capacity.max])

@@ -85,7 +85,7 @@ jobs:
     name: Publish the image to GHCR
     needs: build
     # Every push to main or a tag; by hand only from main or a release tag,
-    # the refs the Deploy workflow accepts provenance from.
+    # the refs the deploy (guardian-workflows) accepts provenance from.
     if: >-
       github.repository_owner == 'OpenZeppelin' && (github.event_name == 'push'
       || (github.event_name == 'workflow_dispatch'
@@ -96,7 +96,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-      # Signed build provenance: the Deploy workflow verifies it instead of
+      # Signed build provenance: the deploy (guardian-workflows) verifies it instead of
       # trusting the image's own revision label.
       id-token: write
       attestations: write
@@ -221,11 +221,46 @@ jobs:
           {
             echo "## Image ($FAMILIES)"
             echo
-            echo "Digest for the Deploy workflow: \`$DIGEST\`"
+            echo "Digest for the deploy (guardian-workflows): \`$DIGEST\`"
             echo
             echo "Tags:"
             echo "$TAGS" | sed 's/^/- /'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-testnet:
+    name: Ask guardian-workflows to deploy testnet
+    needs: publish
+    # Images from main only: testnet follows main. Release variants and tags
+    # are deployed by hand there.
+    if: github.repository_owner == 'OpenZeppelin' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The dispatch token is a secret of this environment, limited to main, so
+    # no workflow on another branch can read it.
+    environment: guardian-workflows-dispatch
+    permissions: {}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Dispatch coordinator-image-published
+        env:
+          # A GitHub App installed only on guardian-workflows; the deploy there
+          # re-checks the commit (main's head) and the attestation.
+          GH_TOKEN: ${{ secrets.GUARDIAN_WORKFLOWS_DISPATCH_TOKEN }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::GUARDIAN_WORKFLOWS_DISPATCH_TOKEN is not set; deploy testnet by hand in guardian-workflows"
+            exit 0
+          fi
+          gh api repos/OpenZeppelin/guardian-workflows/dispatches \
+            -f event_type=coordinator-image-published \
+            -f "client_payload[sha]=$GITHUB_SHA" \
+            -f "client_payload[digest]=$DIGEST"
+          echo "testnet deploy requested for $GITHUB_SHA ($DIGEST)"
 
   release:
     name: Release ${{ github.ref_name }}

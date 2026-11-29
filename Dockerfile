@@ -30,7 +30,7 @@ FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d
 ARG MIN_CA_CERTIFICATES_VERSION
 ARG GUARDIAN_GIT_COMMIT=unknown
 ARG FAMILIES=stellar,evm
-# The Deploy workflow reads this to refuse a stack that serves a family the
+# The deploy (guardian-workflows) reads this to refuse a stack that serves a family the
 # image lacks.
 LABEL org.opencontainers.image.revision=${GUARDIAN_GIT_COMMIT} \
       io.openzeppelin.guardian-coordinator.families=${FAMILIES}

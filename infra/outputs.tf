@@ -32,12 +32,8 @@ output "alarm_topic_arn" {
   value = module.alerting.topic_arn
 }
 
-output "deploy_role_arn" {
-  value = one(module.deploy_role[*].role_arn)
-}
-
 output "expected_task_count" {
-  description = "Tasks the service should run after this apply; the Deploy workflow waits for them, since the count is raised after the deployment ECS waits on."
+  description = "Tasks the service should run after this apply; the deploy (guardian-workflows) waits for them, since the count is raised after the deployment ECS waits on."
   value       = var.start_service ? var.capacity.min : 0
 }
 

@@ -192,19 +192,10 @@ variable "alarm_emails" {
   default = []
 }
 
-variable "github" {
-  description = "Deploy role for this stack's GitHub environment; null to manage it elsewhere. The role may also push to this stack's ECR repository."
-  type = object({
-    create_provider  = bool
-    repository       = string
-    environment      = string
-    plan_environment = optional(string)
-    workflow_refs    = list(string)
-    state_bucket_arn = string
-    state_kms_key    = string
-    policy_arns      = list(string)
-  })
-  default = null
+variable "deploy_role_arns" {
+  description = "Roles that deploy this stack and may push images to its ECR repository. The roles are managed outside the stack (guardian-workflows coordinator/bootstrap), so a deploy cannot change its own permissions."
+  type        = list(string)
+  default     = []
 }
 
 variable "gate_deployments_on_alarms" {

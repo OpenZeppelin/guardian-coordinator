@@ -1,45 +1,47 @@
 # Deploying the coordinator
 
 `infra/` is the coordinator's AWS stack: ECS Fargate behind an HTTPS load
-balancer, Postgres on RDS, secrets in Secrets Manager, alarms to Slack or email,
-an ECR repository and a GitHub deploy role. It is a thin root module over the
+balancer, Postgres on RDS, secrets in Secrets Manager, alarms to Slack or
+email, and an ECR repository. It is a thin root module over the
 `guardian-commons` Terraform modules; their guide
 (`guardian-commons/terraform/README.md`) covers state, `bin/tf` and what each
-module enforces.
+module enforces. Its plan-time checks mirror the server's startup rules, which
+is why the stack lives here, versioned with the code.
 
-The module sources point at a `guardian-commons` checkout next to this
-repository, like the Rust workspace. Switch them to tagged git sources when
-`guardian-commons` is published. CI and the Deploy workflow check out
-`guardian-commons` at the commit in `COMMONS_REF` (repository root; the Rust build and the image use it too), so a deploy runs only
-module and `bin/tf` code this repository has reviewed; bump it in a pull
-request.
+Where it runs is kept elsewhere. The environments (tfvars, backends, CA
+bundles), the AWS deploy roles and the workflows that deploy a commit are in
+the private repository `OpenZeppelin/guardian-workflows`, under
+`coordinator/`; its README is the operator's guide. A deploy there checks out
+this repository at the commit being deployed, `guardian-commons` at that
+commit's `COMMONS_REF`, and runs this `infra/` with the environment's files.
+So a deploy runs only module and `bin/tf` code this repository reviewed, and
+an image is always deployed with the `infra/` of its own commit.
 
-## Once per AWS account
+`infra/envs/example/` shows what an environment sets. Environments are never
+committed here; the deploy refuses a commit that has one under
+`infra/envs/<env>/`.
 
-Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
-(an admin role). It prints the backend settings for each stack.
+## Running the stack by hand
+
+For a throwaway stack or a first look, without guardian-workflows: create the
+state bucket with `guardian-commons/terraform/bin/bootstrap-state`, copy
+`infra/envs/example/` to `infra/envs/<env>/` (do not commit it), and:
+
+```bash
+../guardian-commons/terraform/bin/tf infra <env> plan
+../guardian-commons/terraform/bin/tf infra <env> apply
+../guardian-commons/terraform/bin/tf infra <env> output secrets_to_fill
+```
 
 ## A new environment
 
-1. Copy `infra/envs/example/` to `infra/envs/<env>/`. Fill in
-   `backend.tfbackend` with the bootstrap's settings (key
-   `<name>/terraform.tfstate`) and `terraform.tfvars`. Replace `rds-ca.pem`
-   with the regional bundle from https://truststore.pki.rds.amazonaws.com.
-   Keep `start_service = false`.
+1. First apply with `start_service = false`. It creates everything, alarms
+   included, but no task runs, and the secrets an operator fills are created
+   empty. `no-healthy-targets` is in alarm until the first task serves.
 
-2. First apply, with an admin role. It creates everything, alarms included,
-   but no task runs, and the secrets an operator fills are created empty.
-   `no-healthy-targets` is in alarm until the first task serves:
-
-   ```bash
-   ../guardian-commons/terraform/bin/tf infra <env> plan
-   ../guardian-commons/terraform/bin/tf infra <env> apply
-   ../guardian-commons/terraform/bin/tf infra <env> output secrets_to_fill
-   ```
-
-3. Put a value in each secret from `secrets_to_fill`. Values never pass
-   through Terraform, so they are not in state. Write each one from a file, never
-   on the command line:
+2. Put a value in each secret from `secrets_to_fill`. Values never pass
+   through Terraform, so they are not in state. Write each one from a file,
+   never on the command line:
 
    | Secret | Value |
    |---|---|
@@ -57,49 +59,30 @@ Create the state bucket with `guardian-commons/terraform/bin/bootstrap-state`
    offline: losing it makes every encrypted row unreadable. The secret has
    `prevent_destroy`.
 
-4. Set up GitHub, once per repository and environment:
-   - the OIDC subject template (`gh api` command in the commons Terraform guide);
-   - two GitHub environments: `<env>-plan` without reviewers (its job plans
-     and publishes the plan) and `<env>` with required reviewers (its job
-     applies). Both hold the variables `AWS_DEPLOY_ROLE_ARN` (output
-     `deploy_role_arn`) and `AWS_REGION`. Restrict both to the `main` branch,
-     except prod's, which deploys from release tags: allow only `v*` tags there;
-   - `github.policy_arns` in the tfvars must let the role plan and apply this
-     stack, read secret versions, and push to ECR (`ecr:GetAuthorizationToken`
-     plus the push actions; the repository policy already allows only this role
-     to push).
-
-5. Set `start_service = true` and deploy (below). The plan refuses to start the
+3. Set `start_service = true` and deploy. The plan refuses to start the
    service while the storage key, or every network configuration, has no
    value.
 
-6. After the first healthy deploy, set `gate_deployments_on_alarms = true`, so
+4. After the first healthy deploy, set `gate_deployments_on_alarms = true`, so
    a deployment that raises the 5xx rate is rolled back. Before that the alarm
    has no traffic to judge. Required in practice for prod: every prod plan
    warns until it is on. Dev and staging may leave it off.
 
-## Deploying an image
+## What a deploy needs from the stack
 
-Run the `Deploy` workflow with the environment and the image digest that the
-`Image` workflow published: from `main` for dev and staging, from a release
-tag for prod (below). The workflow:
+The deploy workflow passes `image` (this stack's ECR repository, pinned by
+digest) and `image_families` (the image's families label), and uses the
+outputs `ecr_repository_url`, `expected_task_count`, `cluster_name` and
+`service_name`. `deploy_role_arns` names the roles that deploy the stack; they
+may push to its ECR repository. The roles, their deploy policy and their
+permissions boundary are created outside the stack (guardian-workflows
+`coordinator/README.md`, One-time setup), so a deploy cannot change its own
+permissions. Changing any of these names or meanings is a change to
+guardian-workflows too.
 
-1. verifies the image's signed build provenance (`gh attestation verify`,
-   signed by this repository's `Image` workflow) and refuses an image built
-   from any commit other than the one the workflow runs at or an earlier one
-   on it. An earlier one is a rollback: that image with the current
-   infrastructure. Run from a tag, the tag must point at a commit on `main`;
-2. copies the image by digest from GHCR to the stack's ECR repository (tag
-   `sha256-<digest>`);
-3. plans in the `plan` job and writes the plan to the run summary;
-4. after a reviewer of `<env>` approves the `apply` job, plans again and
-   refuses to continue if that plan differs from the published one, then
-   applies. A deployment the circuit breaker rolls back fails the apply;
-5. waits up to 15 minutes until the service runs `expected_task_count` tasks,
-   all healthy behind the load balancer. This is needed on its own: the task
-   count is raised by Application Auto Scaling after the ECS deployment the
-   apply waits on, so on the first start (and whenever `capacity.min` grows)
-   a crash-looping task would otherwise leave the workflow green.
+A first apply has no state yet, so no ECR repository to mirror an image into:
+the deploy then plans without an image, which the stack accepts while
+`start_service = false`.
 
 ## Releases
 
@@ -109,10 +92,13 @@ commit on `main`, matching the workspace version in `Cargo.toml` (which
 `/status` reports); the workflow then creates the GitHub release with the image
 digest and the pinned guardian-commons commit.
 
-Prod deploys from release tags only: set the prod stack's
-`github.workflow_refs = ["refs/tags/v*"]`, and protect `v*` tags with a GitHub
-tag ruleset (who may create them, no updates or deletions). Dev and staging
-keep `["refs/heads/main"]`.
+Prod will deploy release tags only: guardian-workflows adds that rule with the
+first prod environment. Protect `v*` tags with a GitHub tag ruleset (who may
+create them, no updates or deletions).
+
+On every image published from `main`, the Image workflow asks guardian-workflows
+to deploy it to `testnet` (secret `GUARDIAN_WORKFLOWS_DISPATCH_TOKEN`; without
+it, testnet is deployed by hand).
 
 Artifact attestations for a private repository need GitHub Enterprise Cloud;
 without it the `Image` workflow's attest step fails, and so does every deploy.
@@ -141,7 +127,7 @@ family, the one qualification covers, until variants are qualified too
 (`docs/AGREEMENTS.md`).
 
 Each image carries the label `io.openzeppelin.guardian-coordinator.families`.
-The Deploy workflow reads it from the attested image, refuses an image
+The deploy (guardian-workflows) reads it from the attested image, refuses an image
 without it, and passes it to Terraform. Terraform refuses a plan whose
 `families` include one the image lacks (the server would refuse that family's
 configuration at startup anyway) and, in prod, any image but the one with
