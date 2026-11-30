@@ -40,7 +40,9 @@ const { sep53MessageHash, stellarSignerId, webauthnSessionChallenge } = await im
 const { delegatedEntry, ed25519Seed, p256Scalar, prepareTransfer } = await import(
   '../../packages/stellar-client/test/support/stellar.ts'
 );
-const { Keypair } = await import('@stellar/stellar-sdk');
+const { Address, Contract, Keypair, Operation, rpc, scValToNative, TransactionBuilder, xdr } = await import(
+  '@stellar/stellar-sdk'
+);
 const { privateKeyToAccount } = await import('viem/accounts');
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -86,6 +88,115 @@ function stellarSigners() {
     wallet: stellarSignerId({ delegated: wallet.publicKey() }),
   };
   return { a, passkey, wallet, ids };
+}
+
+// Executing a bundle: what the app does once enough signers approved. The
+// coordinator never submits; it hands out the signatures, and the app puts
+// them in the account's auth entry and pays for the transaction.
+
+// Soroban orders map keys by value (type first, then contents), not by their
+// XDR bytes; the host refuses a map that is out of order. Covers the key
+// shapes of a signer: vectors of symbols, addresses and bytes.
+const scTypeValue = (v) => xdr.ScValType[v.type].value;
+const addressBytes = (address) =>
+  address.type === 'scAddressTypeAccount' ? address.accountId.ed25519.value : address.contractId.value;
+function compareScVal(a, b) {
+  const type = scTypeValue(a) - scTypeValue(b);
+  if (type !== 0) return type;
+  switch (a.type) {
+    case 'scvSymbol':
+      return Buffer.compare(Buffer.from(a.sym.bytes), Buffer.from(b.sym.bytes));
+    case 'scvBytes':
+      return Buffer.compare(Buffer.from(a.bytes.value), Buffer.from(b.bytes.value));
+    case 'scvU32':
+      return a.u32 - b.u32;
+    case 'scvAddress': {
+      const kind = xdr.ScAddressType[a.address.type].value - xdr.ScAddressType[b.address.type].value;
+      return kind !== 0 ? kind : Buffer.compare(Buffer.from(addressBytes(a.address)), Buffer.from(addressBytes(b.address)));
+    }
+    case 'scvVec': {
+      const x = Array.from(a.vec ?? []);
+      const y = Array.from(b.vec ?? []);
+      for (let i = 0; i < Math.min(x.length, y.length); i++) {
+        const c = compareScVal(x[i], y[i]);
+        if (c !== 0) return c;
+      }
+      return x.length - y.length;
+    }
+    default:
+      throw new Error(`no ordering for ${a.type} map keys`);
+  }
+}
+
+// The AuthPayload the account's __check_auth reads: the rule ids and, per
+// signer, the value the bundle gives for it.
+function authPayload(contextRuleId, signatures) {
+  const signers = signatures
+    .map((s) => new xdr.ScMapEntry({
+      key: xdr.ScVal.fromXDR(s.signerXdr, 'base64'),
+      val: xdr.ScVal.scvBytes(Buffer.from(s.authPayloadValue, 'base64')),
+    }))
+    .sort((x, y) => compareScVal(x.key, y.key));
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('context_rule_ids'), val: xdr.ScVal.scvVec([xdr.ScVal.scvU32(contextRuleId)]) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('signers'), val: xdr.ScVal.scvMap(signers) }),
+  ]);
+}
+
+const stellarRpc = () => new rpc.Server(env('STELLAR_LOCAL_RPC_URL'), { allowHttp: true });
+const feePayer = () => Keypair.fromSecret(env('STELLAR_LOCAL_SOURCE_SECRET'));
+
+async function nativeBalance(address) {
+  const server = stellarRpc();
+  const source = feePayer();
+  const tx = new TransactionBuilder(await server.getAccount(source.publicKey()), {
+    fee: '100',
+    networkPassphrase: env('STELLAR_LOCAL_PASSPHRASE'),
+  })
+    .addOperation(new Contract(env('STELLAR_LOCAL_NATIVE_ASSET')).call('balance', new Address(address).toScVal()))
+    .setTimeout(60)
+    .build();
+  const simulation = await server.simulateTransaction(tx);
+  if (simulation.error) throw new Error(`balance read failed: ${simulation.error}`);
+  return scValToNative(simulation.result.retval).toString();
+}
+
+async function executeBundle({ authEntryXdr, contextRuleId, signatures, account }) {
+  const server = stellarRpc();
+  const source = feePayer();
+  const passphrase = env('STELLAR_LOCAL_PASSPHRASE');
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(authEntryXdr, 'base64');
+  entry.credentials.addressV2.signature = authPayload(contextRuleId, signatures);
+  const entries = [
+    entry,
+    ...signatures
+      .filter((s) => s.delegatedAuthEntryXdr)
+      .map((s) => xdr.SorobanAuthorizationEntry.fromXDR(s.delegatedAuthEntryXdr, 'base64')),
+  ];
+  // The call the signers approved is the auth entry's root invocation.
+  const call = entry.rootInvocation.function.contractFn;
+  const tx = new TransactionBuilder(await server.getAccount(source.publicKey()), { fee: '100', networkPassphrase: passphrase })
+    .addOperation(Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(call), auth: entries }))
+    .setTimeout(60)
+    .build();
+  const before = await nativeBalance(account);
+  // With auth entries attached, simulation runs __check_auth (enforcing mode):
+  // too few signatures, a used nonce or a wrong signature fail here.
+  const simulation = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(simulation)) return { executed: false, stage: 'simulation', error: simulation.error };
+  const prepared = rpc.assembleTransaction(tx, simulation).build();
+  prepared.sign(source);
+  const sent = await server.sendTransaction(prepared);
+  if (sent.status !== 'PENDING') return { executed: false, stage: 'send', status: sent.status, hash: sent.hash };
+  const result = await server.pollTransaction(sent.hash, { attempts: 30 });
+  return {
+    executed: result.status === 'SUCCESS',
+    status: result.status,
+    hash: sent.hash,
+    ledger: result.ledger,
+    balanceBefore: before,
+    balanceAfter: await nativeBalance(account),
+  };
 }
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
@@ -150,6 +261,7 @@ const helpers = {
     }
     throw new Error(`unknown Stellar signer ${signer}`);
   },
+  'POST /local/stellar/execute': (bundle) => executeBundle(bundle),
   'POST /local/evm/sign-typed': async ({ signer, typedData }) => {
     const account = evmAccount(EVM_SEEDS[signer]);
     const types = Object.fromEntries(Object.entries(typedData.types).filter(([name]) => name !== 'EIP712Domain'));

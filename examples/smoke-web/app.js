@@ -67,6 +67,37 @@ const needs = (proposal, what) => {
   if (!proposal) throw new Error(`create a ${what} proposal first`);
   return proposal;
 };
+const expect = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+// The client throws GuardianStellarHttpError with the wire code; returns it.
+const refusedWith = async (promise) => {
+  try {
+    await promise;
+  } catch (error) {
+    return error?.code ?? error?.message;
+  }
+  throw new Error('the request was not refused');
+};
+
+// The fixture account's default rule has no threshold policy, so every signer
+// of the rule must sign before the chain accepts the transaction.
+const signedCount = (p) => `${p.signatures.length} of ${p.ruleSnapshot.signers.length} signers`;
+
+// What an app does to execute: read the bundle and submit it (serve.mjs plays
+// the app's Stellar SDK and fee payer).
+const submitBundle = (bundle) =>
+  local('/local/stellar/execute', {
+    account: S.account,
+    authEntryXdr: bundle.authEntryXdr,
+    contextRuleId: bundle.contextRuleId,
+    signatures: bundle.signatures.map((s) => ({
+      signerXdr: s.signerXdr,
+      authPayloadValue: toBase64(s.authPayloadValue),
+      delegatedAuthEntryXdr: s.delegatedAuthEntryXdr,
+    })),
+  });
+const stellarExecute = async (proposalId) => submitBundle(await stellar.getExecutableProposal(stellarAccount, proposalId));
 
 const actions = {
   async status() {
@@ -96,14 +127,30 @@ const actions = {
     });
     state.stellarProposal = proposal;
     show('created', proposal);
+    write(`signed: ${signedCount(proposal)}`);
   },
   async 'stellar-approve-passkey'() {
     const p = needs(state.stellarProposal, 'Stellar');
-    show('approved', await stellar.approveProposal(stellarAccount, p.proposalId, S.signers.passkey, await stellarSignature('passkey', p)));
+    state.stellarProposal = await stellar.approveProposal(stellarAccount, p.proposalId, S.signers.passkey, await stellarSignature('passkey', p));
+    show('approved', state.stellarProposal);
+    write(`signed: ${signedCount(state.stellarProposal)}`);
   },
   async 'stellar-approve-wallet'() {
     const p = needs(state.stellarProposal, 'Stellar');
-    show('approved', await stellar.approveProposal(stellarAccount, p.proposalId, S.signers.wallet, await stellarSignature('wallet', p)));
+    state.stellarProposal = await stellar.approveProposal(stellarAccount, p.proposalId, S.signers.wallet, await stellarSignature('wallet', p));
+    show('approved', state.stellarProposal);
+    write(`signed: ${signedCount(state.stellarProposal)}`);
+  },
+  async 'stellar-execute'() {
+    const p = needs(state.stellarProposal, 'Stellar');
+    write(`executing with ${signedCount(p)}`);
+    const outcome = await stellarExecute(p.proposalId);
+    show('execution', outcome);
+    expect(outcome.executed, `the chain did not execute the bundle (${outcome.stage ?? outcome.status})`);
+    const listed = await stellar.listProposals(stellarAccount);
+    expect(!listed.some((x) => x.proposalId === p.proposalId), 'the executed proposal is still listed');
+    write('the executed proposal is no longer listed (its nonce is consumed on chain)');
+    state.stellarProposal = null;
   },
   async 'stellar-list'() {
     show('proposals', await stellar.listProposals(stellarAccount));
@@ -121,9 +168,48 @@ const actions = {
     write('logged out of Stellar');
   },
   async 'stellar-flow'() {
-    for (const step of ['stellar-login', 'stellar-register', 'stellar-create', 'stellar-approve-passkey', 'stellar-approve-wallet', 'stellar-bundle', 'stellar-list', 'stellar-cancel', 'stellar-logout']) {
+    for (const step of ['stellar-login', 'stellar-register', 'stellar-create', 'stellar-approve-passkey', 'stellar-approve-wallet', 'stellar-bundle', 'stellar-execute', 'stellar-logout']) {
       await actions[step]();
     }
+  },
+  // What must fail: execution short of signers, a second execution, and any
+  // use of a cancelled proposal.
+  async 'stellar-negative'() {
+    await actions['stellar-login']();
+    await actions['stellar-register']();
+
+    await actions['stellar-create']();
+    const p = state.stellarProposal;
+    const short = await stellarExecute(p.proposalId);
+    show('execution with one signer', short);
+    expect(!short.executed, 'the chain executed a bundle short of signers');
+    write('refused on chain: one signer of three');
+    await actions['stellar-approve-passkey']();
+    await actions['stellar-approve-wallet']();
+    const bundle = await stellar.getExecutableProposal(stellarAccount, p.proposalId);
+    const first = await submitBundle(bundle);
+    expect(first.executed, `the full bundle did not execute (${first.stage ?? first.status})`);
+    write(`executed: ${first.hash}`);
+    const replay = await submitBundle(bundle);
+    show('second execution of the same bundle', replay);
+    expect(!replay.executed, 'the chain executed the same bundle twice');
+    write('refused on chain: the nonce is consumed');
+    const gone = await refusedWith(stellar.getExecutableProposal(stellarAccount, p.proposalId));
+    expect(gone === 'proposal_not_found', `the executed proposal answered ${gone}`);
+    write('the coordinator answers proposal_not_found for the executed proposal');
+
+    await actions['stellar-create']();
+    const cancelled = state.stellarProposal;
+    await actions['stellar-cancel']();
+    for (const [what, attempt] of [
+      ['bundle', stellar.getExecutableProposal(stellarAccount, cancelled.proposalId)],
+      ['approve', stellarSignature('passkey', cancelled).then((sig) => stellar.approveProposal(stellarAccount, cancelled.proposalId, S.signers.passkey, sig))],
+    ]) {
+      const code = await refusedWith(attempt);
+      expect(code === 'proposal_not_found', `${what} of a cancelled proposal answered ${code}`);
+    }
+    write('a cancelled proposal has no bundle and takes no approval');
+    await actions['stellar-logout']();
   },
 
   async 'evm-login'() {

@@ -1,5 +1,6 @@
-// Opens the smoke page in headless Chromium, runs each family's whole flow and
-// fails unless both finish. Run by `scripts/smoke-web.sh --check`.
+// Opens the smoke page in headless Chromium, runs each family's whole flow
+// (Stellar's up to execution on chain) and the Stellar negative checks, and
+// fails unless all finish. Run by `scripts/smoke-web.sh --check`.
 
 import { chromium } from '@playwright/test';
 
@@ -12,7 +13,7 @@ try {
   await page.goto(url);
   await page.waitForFunction(() => document.getElementById('families')?.textContent.includes('families served'));
   console.log(await page.textContent('#families'));
-  for (const flow of ['stellar-flow', 'evm-flow']) {
+  for (const flow of ['stellar-flow', 'stellar-negative', 'evm-flow']) {
     await page.click(`button[data-action="${flow}"]`);
     await page.waitForFunction(
       (name) => {
