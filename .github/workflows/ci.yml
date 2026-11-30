@@ -290,6 +290,7 @@ jobs:
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
         with:
           toolchain: 1.98.1
+          components: llvm-tools-preview
 
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libpq-dev postgresql-client
@@ -299,6 +300,33 @@ jobs:
         with:
           prefix-key: v1-rust
           cache-on-failure: true
+
+      # Coverage, on pushes to main only (instrumentation slows the tests
+      # about twice; pull requests run uninstrumented). Every later cargo
+      # build in this job is instrumented: the unit tests, the end-to-end
+      # suite, and the servers the client scripts and the smoke page start.
+      # Codecov reports it; it never fails a check (codecov.yml).
+      - name: Install cargo-llvm-cov
+        if: github.event_name == 'push'
+        uses: taiki-e/install-action@4a44d353abec8bd780e47de38e5bc5ea77053391 # cargo-llvm-cov
+
+      - name: Instrument this job's builds for coverage
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          # show-env quotes some values; GITHUB_ENV takes them literally, so
+          # evaluate each and write the plain value.
+          while IFS= read -r line; do
+            eval "${line}"
+            name=${line#export }
+            name=${name%%=*}
+            echo "${name}=${!name}" >> "${GITHUB_ENV}"
+          done < <(cargo llvm-cov show-env --sh)
+
+      - name: Run the unit tests under coverage
+        if: github.event_name == 'push'
+        run: cargo test --workspace
 
       - name: Install the Stellar CLI
         run: |
@@ -342,6 +370,21 @@ jobs:
 
       - name: Run both families' flows from the smoke page in Chromium
         run: ./scripts/smoke-web.sh --check
+
+      - name: Coverage report
+        if: github.event_name == 'push'
+        run: cargo llvm-cov report --lcov --output-path lcov.info
+
+      - name: Upload coverage to Codecov
+        if: github.event_name == 'push'
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          files: ./lcov.info
+          flags: rust
+          # Coverage is reported, never a gate: a Codecov outage does not
+          # fail main's CI.
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Show server and chain logs
         if: failure()

@@ -87,7 +87,10 @@ the deploy then plans without an image, which the stack accepts while
 ## Releases
 
 Every image the `Image` workflow publishes (pushes to `main` and `v*` tags)
-carries a signed build-provenance attestation. A release is a `vX.Y.Z` tag on a
+carries a signed build-provenance attestation, plus BuildKit's SBOM and full
+provenance. Release images (a `v*` tag, or a variant built by hand from one)
+wait for approval in the GitHub environment `release`, which the npm publish
+shares; images from `main` are not gated, so testnet follows `main`. A release is a `vX.Y.Z` tag on a
 commit on `main`, matching the workspace version in `Cargo.toml` (which
 `/status` reports); the workflow then creates the GitHub release with the image
 digest and the pinned guardian-commons commit.
@@ -99,6 +102,12 @@ create them, no updates or deletions).
 On every image published from `main`, the Image workflow asks guardian-workflows
 to deploy it to `testnet` (secret `GUARDIAN_WORKFLOWS_DISPATCH_TOKEN`; without
 it, testnet is deployed by hand).
+
+The same `v*` tag also starts `publish-npm.yml`, which publishes each
+TypeScript client whose `package.json` version is not on npm yet (trusted
+publishing with provenance; clients keep their own versions, so bump a
+client's version to release it). A manual run publishes selected clients and
+is a dry run by default.
 
 Artifact attestations for a private repository need GitHub Enterprise Cloud;
 without it the `Image` workflow's attest step fails, and so does every deploy.

@@ -1,0 +1,61 @@
+# cargo-deny: run in CI (`dependency-scan.yml`) and locally with
+# `cargo deny check`. guardian-commons must be checked out next to this
+# repository, as for a build.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory fails the check, unmaintained and unsound crates
+# included. An accepted one is listed here with why it does not reach this
+# service; remove the entry when the fix lands.
+ignore = [
+  # Diesel 2.2: the fixes are in Diesel 2.3.8, which needs diesel-async 0.6
+  # (a migration of the store code). None applies here: the coordinator uses
+  # only the Postgres backend and never builds COPY FROM or COPY TO.
+  { id = "RUSTSEC-2026-0111", reason = "SQLite backend; Postgres only here" },
+  { id = "RUSTSEC-2026-0134", reason = "MySQL backend; Postgres only here" },
+  { id = "RUSTSEC-2026-0135", reason = "SQLite backend; Postgres only here" },
+  { id = "RUSTSEC-2026-0136", reason = "COPY FROM/TO options; never used here" },
+  { id = "RUSTSEC-2026-0137", reason = "SQLite backend; Postgres only here" },
+  { id = "RUSTSEC-2026-0138", reason = "diesel-async MySQL backend; Postgres only here" },
+  { id = "RUSTSEC-2026-0172", reason = "SQLite backend; Postgres only here" },
+  # crypto-bigint 0.5 under k256/ecdsa 0.16 (EVM signature recovery): the
+  # timing issues concern secret operands; the coordinator only verifies
+  # public signatures with public keys. Goes with the k256 0.14 upgrade.
+  { id = "RUSTSEC-2026-0387", reason = "verification of public data only" },
+  # chrono: no maintained successor yet; used for timestamps only.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained notice; no safe upgrade exists" },
+  # curve25519-dalek 4: only the AVX-512 backend is affected, which needs an
+  # explicit cfg or target-cpu=native; the image builds the default backend.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not built" },
+]
+
+[licenses]
+confidence-threshold = 0.9
+# Compatible with AGPL-3.0-only, the license of this workspace and of
+# guardian-commons.
+allow = [
+  "AGPL-3.0-only",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# Path dependencies (the workspace and guardian-commons) carry no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

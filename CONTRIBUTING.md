@@ -67,6 +67,23 @@ cargo test --workspace
 stale, when a `GUARDIAN_*` variable is missing from `docs/CONFIGURATION.md`,
 or when a Stellar acceptance scenario loses its test.
 
+A change to dependencies (`Cargo.lock`, `package-lock.json`, any
+`Cargo.toml` or `package.json`) also runs the dependency scan, which runs
+daily as well:
+
+```bash
+cargo deny check                       # RustSec advisories, licenses, sources (deny.toml)
+npm audit --omit=dev --audit-level=low # the clients' runtime dependencies
+npm audit --audit-level=moderate       # build and test tooling
+```
+
+An advisory that does not reach this service is accepted in `deny.toml` with
+the reason; otherwise update the dependency.
+
+Coverage is measured on `main` (unit tests and the end-to-end suite together)
+and reported by Codecov; it does not gate pull requests. Locally:
+`cargo llvm-cov --workspace --html` for the unit tests alone.
+
 Add the rows that match your change:
 
 | Change touches | Also run |
@@ -109,5 +126,8 @@ Add the rows that match your change:
 - New behavior comes with a test that fails without it.
 - CODEOWNERS review every pull request.
 
-By contributing you agree that your contributions are licensed under the
-repository's license, AGPL-3.0-only (`LICENSE`).
+Before a first pull request can be merged, its author signs the
+[OpenZeppelin Contributor License Agreement](https://github.com/OpenZeppelin/cla-assistant/blob/main/openzeppelin_2025_cla.md):
+the CLA check comments on the pull request with the sentence to post.
+Contributions are licensed under the repository's license, AGPL-3.0-only
+(`LICENSE`).

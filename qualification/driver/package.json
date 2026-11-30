@@ -16,7 +16,7 @@
     "@types/node": "20.19.43",
     "typescript": "^5.7.2",
     "viem": "^2.47.5",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.18.0"

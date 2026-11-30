@@ -1,0 +1,162 @@
+name: Publish npm packages
+
+# Publishes the TypeScript clients to npm with trusted publishing (OIDC, no
+# token) and provenance. A vX.Y.Z tag publishes every client whose
+# package.json version is not on npm yet; the clients keep their own versions,
+# so a release that does not bump a client skips it. The trigger is the tag
+# push itself: the Image workflow creates the GitHub release with
+# GITHUB_TOKEN, and events caused by that token start no other workflow. A
+# manual run publishes the selected clients, as a dry run by default.
+#
+# Setup, once: on npmjs.com, add this repository and workflow file
+# (publish-npm.yml) with environment `release` as a trusted publisher of each
+# package. The `release` environment (required reviewers) also gates release
+# images in the Image workflow. npm generates provenance only for public
+# repositories: until this one is public, run dry runs only.
+#
+# client-core is bundled into each client and never published.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Dry run (build, test and pack; publish nothing)
+        type: boolean
+        default: true
+      stellar-client:
+        description: "@openzeppelin/guardian-coordinator-stellar-client"
+        type: boolean
+        default: false
+      evm-client:
+        description: "@openzeppelin/guardian-coordinator-evm-client"
+        type: boolean
+        default: false
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'OpenZeppelin'
+    environment: release
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Select packages
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          STELLAR: ${{ inputs.stellar-client }}
+          EVM: ${{ inputs.evm-client }}
+        run: |
+          set -euo pipefail
+          packages=()
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            packages=(stellar-client evm-client)
+          else
+            [[ "${STELLAR}" == "true" ]] && packages+=(stellar-client)
+            [[ "${EVM}" == "true" ]] && packages+=(evm-client)
+          fi
+          if [[ ${#packages[@]} -eq 0 ]]; then
+            echo "::error::select at least one package"
+            exit 1
+          fi
+          echo "packages=${packages[*]}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      # The npm workspace includes the qualification driver, which depends on
+      # guardian-commons; npm ci needs it in place.
+      - name: Checkout guardian-commons
+        uses: ./.github/actions/checkout-commons
+        with:
+          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Check npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          version=$(npm --version)
+          if [[ "$(printf '%s\n11.5.1\n' "${version}" | sort -V | head -n1)" != "11.5.1" ]]; then
+            echo "::error::npm ${version} is older than 11.5.1, the first with trusted publishing"
+            exit 1
+          fi
+
+      - name: Install, typecheck and build
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Test, check and publish
+        env:
+          PACKAGES: ${{ steps.select.outputs.packages }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### npm publish"
+            echo
+            echo "| Package | Version | Result |"
+            echo "| --- | --- | --- |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          failed=0
+          for package in ${PACKAGES}; do
+            dir="packages/${package}"
+            name=$(jq -r .name "${dir}/package.json")
+            version=$(jq -r .version "${dir}/package.json")
+            row() { echo "| \`${name}\` | \`${version}\` | $1 |" >> "${GITHUB_STEP_SUMMARY}"; }
+
+            if [[ "$(jq -r '.private // false' "${dir}/package.json")" == "true" ]]; then
+              row "refused: package.json is private"; failed=1; continue
+            fi
+            # client-core is bundled; a published client must not import it.
+            if grep -q 'guardian-coordinator-client-core' "${dir}/dist/index.js" "${dir}/dist/index.d.ts"; then
+              row "refused: the bundle imports client-core"; failed=1; continue
+            fi
+            if ! npm test -w "${name}"; then
+              row "tests failed"; failed=1; continue
+            fi
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              row "already published, skipped"; continue
+            fi
+            # A prerelease must not move `latest`.
+            tag=latest
+            [[ "${version}" == *-* ]] && tag=next
+            if [[ "${DRY_RUN}" == "true" ]]; then
+              if npm publish -w "${name}" --access public --tag "${tag}" --dry-run; then
+                row "dry run ok (tag ${tag})"
+              else
+                row "dry run failed"; failed=1
+              fi
+            elif npm publish -w "${name}" --access public --provenance --tag "${tag}"; then
+              row "published (tag ${tag})"
+            else
+              row "publish failed"; failed=1
+            fi
+          done
+          exit "${failed}"

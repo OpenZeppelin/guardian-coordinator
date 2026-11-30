@@ -1,0 +1,114 @@
+name: CLA Assistant
+
+# OpenZeppelin's Contributor License Agreement, as in Guardian: signatures and
+# the allowlist live in the private OpenZeppelin/cla-sigs repository (secret
+# CLA_SIGS_ACCESS_PAT). A pull request by someone not on the allowlist is
+# labelled `cla: unsigned` and fails this check until its author posts the
+# sign comment.
+#
+# pull_request_target runs in the context of the base branch with write
+# permissions; this workflow never checks out or runs the pull request's code.
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize, labeled]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  statuses: write
+  checks: write
+  issues: write
+
+jobs:
+  cla:
+    name: CLA
+    runs-on: ubuntu-latest
+    if: >-
+      github.repository_owner == 'OpenZeppelin'
+      && (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout the allowlist
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: OpenZeppelin/cla-sigs
+          token: ${{ secrets.CLA_SIGS_ACCESS_PAT }}
+          persist-credentials: false
+          sparse-checkout: |
+            allowlist.txt
+          sparse-checkout-cone-mode: false
+
+      - name: Read the allowlist
+        id: allowlist
+        env:
+          # The pull request's author; on a comment, the issue's author (the
+          # same person for a pull request).
+          AUTHOR: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+        run: |
+          set -euo pipefail
+          # Comma or newline separated logins; compared whole, so `bob` is not
+          # allowed by `bobby`.
+          list=$(tr '\n' ',' < allowlist.txt | tr -s ', ' ',' | sed 's/^,//; s/,$//')
+          echo "list=${list}" >> "${GITHUB_OUTPUT}"
+          if tr ',' '\n' <<< "${list}" | grep -qxF -- "${AUTHOR}"; then
+            echo "allowed=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "allowed=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: CLA Assistant
+        id: cla
+        continue-on-error: true
+        if: >-
+          github.event_name == 'pull_request_target'
+          || github.event.comment.body == 'recheck'
+          || github.event.comment.body == 'I confirm that I have read and hereby agree to the OpenZeppelin Contributor License Agreement'
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_SIGS_ACCESS_PAT }}
+        with:
+          path-to-signatures: signatures/${{ github.event.repository.name }}/v1_cla.json
+          path-to-document: https://github.com/OpenZeppelin/cla-assistant/blob/main/openzeppelin_2025_cla.md
+          branch: main
+          allowlist: ${{ steps.allowlist.outputs.list }}
+          remote-organization-name: OpenZeppelin
+          remote-repository-name: cla-sigs
+          custom-notsigned-prcomment: >
+            Thank you for your contribution to ${{ github.event.repository.name }}. Before we can merge it, please sign our
+            [Contributor License Agreement](https://github.com/OpenZeppelin/cla-assistant/blob/main/openzeppelin_2025_cla.md)
+            by posting a comment on this pull request with the sentence below.
+          custom-pr-sign-comment: I confirm that I have read and hereby agree to the OpenZeppelin Contributor License Agreement
+
+      - name: Label the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          ALLOWED: ${{ steps.allowlist.outputs.allowed }}
+          OUTCOME: ${{ steps.cla.outcome }}
+        run: |
+          set -euo pipefail
+          labels="repos/${GITHUB_REPOSITORY}/issues/${PR}/labels"
+          drop() { gh api -X DELETE "${labels}/$(jq -rn --arg l "$1" '$l|@uri')" >/dev/null 2>&1 || true; }
+          add() { gh api -X POST "${labels}" -f "labels[]=$1" >/dev/null; }
+          if [[ "${ALLOWED}" == "true" ]]; then
+            drop "cla: unsigned"; drop "cla: signed"; add "cla: allowlist"
+          elif [[ "${OUTCOME}" == "success" ]]; then
+            drop "cla: unsigned"; add "cla: signed"
+          elif [[ "${OUTCOME}" == "skipped" ]]; then
+            # A comment that is neither the sign sentence nor `recheck`.
+            exit 0
+          else
+            add "cla: unsigned"
+            echo "::error::the author has not signed the OpenZeppelin CLA"
+            exit 1
+          fi

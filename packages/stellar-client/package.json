@@ -1,8 +1,16 @@
 {
   "name": "@openzeppelin/guardian-coordinator-stellar-client",
   "version": "0.1.0",
-  "private": true,
   "description": "TypeScript client for the Guardian Coordinator Stellar family",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenZeppelin/guardian-coordinator.git",
+    "directory": "packages/stellar-client"
+  },
+  "homepage": "https://github.com/OpenZeppelin/guardian-coordinator/tree/main/packages/stellar-client#readme",
+  "bugs": {
+    "url": "https://github.com/OpenZeppelin/guardian-coordinator/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -32,10 +40,14 @@
     "esbuild": "0.28.2",
     "tsup": "^8.5.0",
     "typescript": "^5.7.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20.19.0"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
 }

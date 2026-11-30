@@ -1,0 +1,63 @@
+name: Scorecard supply-chain security
+
+# OpenSSF Scorecard, as in Guardian: results go to code scanning and to the
+# public Scorecard API (badge). Both need a public repository (code scanning
+# on a private one needs GitHub Advanced Security), so the analysis runs only
+# when the repository variable SCORECARD_ENABLED is `true`, set at the public
+# switch. It stays a single job of approved actions: publish_results makes the
+# Scorecard API check the workflow's shape.
+
+on:
+  # For the Branch-Protection check; only the default branch is supported.
+  branch_protection_rule:
+  # Keeps the Maintained check current.
+  schedule:
+    - cron: "22 3 * * 2"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    # Set the repository variable SCORECARD_ENABLED to `true` when the
+    # repository goes public (docs/PRE_PUBLIC_CHECKLIST.md).
+    if: github.repository_owner == 'OpenZeppelin' && vars.SCORECARD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Upload results to code scanning.
+      security-events: write
+      # Publish results for the badge.
+      id-token: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@4eaacf0543bb3f2c246792bd56e8cdeffafb205a # v2.4.3
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload the results as an artifact
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@0499de31b99561a6d14a36a5f662c2a54f91beee # v3.29.5
+        with:
+          sarif_file: results.sarif

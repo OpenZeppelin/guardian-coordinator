@@ -91,8 +91,12 @@ which is usual for an open project, but they are written as internal notes.
 - `docs/DEPLOY.md` and `image.yml` name the private guardian-workflows
   repository and the token's name (not its value).
 
-- [ ] Before the switch: confirm no workflow uses `pull_request_target` or
-      passes secrets to code from a pull request (none does today).
+- [ ] Before the switch: confirm no workflow passes secrets to code from a
+      pull request. Only `cla.yml` uses `pull_request_target`, and it never
+      checks out or runs the pull request's code.
+- [ ] Set the repository variable `SCORECARD_ENABLED=true` at the switch:
+      `scorecard.yml` (OpenSSF Scorecard, results to code scanning and the
+      public badge API) runs only then.
 - [ ] Set branch protection and required reviews on `main`, and turn on
       GitHub secret scanning and push protection.
 - [ ] Decide whether naming guardian-workflows in `docs/DEPLOY.md` is fine
@@ -116,6 +120,8 @@ packages), `SECURITY.md`, `CODEOWNERS`.
       ones to publish.
 - [x] `CONTRIBUTING.md`: setup with guardian-commons next to the checkout,
       tools, checks by change, rules and pull request expectations.
-- [ ] Confirm whether OpenZeppelin requires a CLA or DCO sign-off for
-      outside contributions; `CONTRIBUTING.md` states only the license.
+- [x] CLA: `cla.yml`, OpenZeppelin's CLA Assistant as in Guardian.
+- [ ] Add the `CLA_SIGS_ACCESS_PAT` secret (read the allowlist, write
+      signatures in OpenZeppelin/cla-sigs) before the first outside pull
+      request.
 - [ ] README: say how to get guardian-commons, once item 2 is settled.
