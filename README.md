@@ -230,6 +230,10 @@ workflow builds it on every pull request and pushes
 pushes; the package is private, so pulls need a GitHub token with
 `read:packages`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Layout
 
 | Path | Contents |
