@@ -381,14 +381,18 @@ async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountT
                 return;
             }
             let mut ids = Vec::new();
+            let mut reasons = Vec::new();
             for (proposal, liveness) in stored.iter().zip(&observation.states) {
                 if matches!(liveness, Liveness::Expired | Liveness::Consumed) {
                     ids.push(proposal.instance_id);
-                    telemetry::proposals_deleted(N::FAMILY, deletion_reason(liveness), 1);
+                    reasons.push(deletion_reason(liveness));
                 }
             }
             if state.proposals.delete_instances(&ids).await.is_err() {
                 return;
+            }
+            for reason in reasons {
+                telemetry::proposals_deleted(N::FAMILY, reason, 1);
             }
             if !ids.is_empty() {
                 return;

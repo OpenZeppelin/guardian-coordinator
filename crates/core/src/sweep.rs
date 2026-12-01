@@ -18,6 +18,9 @@ pub const AUTH_LOCK_NAME: &str = "coordinator.sweep:auth";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SweepConfig {
     pub interval: Duration,
+    /// The wait before the first sweep; `None` is 30 to 90 seconds (see
+    /// `first_sweep_delay`). Tests set zero to sweep at once.
+    pub first_delay: Option<Duration>,
 }
 
 impl SweepConfig {
@@ -25,7 +28,10 @@ impl SweepConfig {
         if !(MIN_INTERVAL..=MAX_INTERVAL).contains(&interval) {
             return Err("the sweep interval must be between 60 and 86400 seconds".into());
         }
-        Ok(Self { interval })
+        Ok(Self {
+            interval,
+            first_delay: None,
+        })
     }
 }
 
@@ -33,6 +39,7 @@ impl Default for SweepConfig {
     fn default() -> Self {
         Self {
             interval: DEFAULT_INTERVAL,
+            first_delay: None,
         }
     }
 }
@@ -63,10 +70,15 @@ struct Acquired {
 /// connection and lock indefinitely.
 const SWEEP_STATEMENT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How long the sweep waits for a new storage connection.
+const SWEEP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 async fn connect(url: &CredentialUrl) -> Result<AsyncPgConnection, String> {
-    let mut conn = crate::storage::connect(url)
+    // `storage::connect` names only the scheme and host, never credentials.
+    let mut conn = tokio::time::timeout(SWEEP_CONNECT_TIMEOUT, crate::storage::connect(url))
         .await
-        .map_err(|_| "the sweep could not connect to storage".to_string())?;
+        .map_err(|_| "the sweep timed out connecting to storage".to_string())?
+        .map_err(|error| format!("the sweep could not connect to storage: {error}"))?;
     diesel::sql_query(format!(
         "SET statement_timeout = {}",
         SWEEP_STATEMENT_TIMEOUT.as_millis()
@@ -243,14 +255,34 @@ fn sweep_run(family: &'static str, network: &str, outcome: &'static str) {
     metrics::counter!(telemetry::SWEEP_RUNS, "family" => family, "network" => network.to_owned(), "outcome" => outcome).increment(1);
 }
 
+/// The first sweep runs 30 to 90 seconds after start (never later than one
+/// interval), not at once: tasks that start together in a deploy then do not
+/// all connect and read the chain at the same moment, and a deploy more
+/// frequent than the interval still lets sweeps run.
+fn first_sweep_delay(interval: Duration) -> Duration {
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos() % 60_000)
+        .unwrap_or(0);
+    (Duration::from_secs(30) + Duration::from_millis(u64::from(jitter))).min(interval)
+}
+
+fn ticker(config: SweepConfig) -> tokio::time::Interval {
+    let delay = config
+        .first_delay
+        .unwrap_or_else(|| first_sweep_delay(config.interval));
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + delay, config.interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker
+}
+
 pub fn spawn_proposal_sweeper<N: Network>(
     url: CredentialUrl,
     config: SweepConfig,
     network: Arc<N>,
 ) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(config.interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticker = ticker(config);
         loop {
             ticker.tick().await;
             sweep_family(&url, network.as_ref()).await;
@@ -260,8 +292,7 @@ pub fn spawn_proposal_sweeper<N: Network>(
 
 pub fn spawn_auth_sweeper(url: CredentialUrl, config: SweepConfig) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(config.interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticker = ticker(config);
         loop {
             ticker.tick().await;
             match sweep_auth(&url).await {
@@ -316,6 +347,16 @@ mod tests {
             all.len(),
             keys.len() + others.len(),
             "every advisory lock key is distinct"
+        );
+    }
+
+    #[test]
+    fn the_first_sweep_waits_but_not_past_one_interval() {
+        let delay = first_sweep_delay(Duration::from_secs(3600));
+        assert!(delay >= Duration::from_secs(30) && delay < Duration::from_secs(90));
+        assert_eq!(
+            first_sweep_delay(Duration::from_secs(20)),
+            Duration::from_secs(20)
         );
     }
 

@@ -220,6 +220,33 @@ async fn load_signatures_of(
     Ok(grouped)
 }
 
+/// One page of an account's proposals after `after` (creation time, id), one
+/// row more than `limit` when more remain.
+async fn list_page(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    after: Option<(DateTime<Utc>, String)>,
+    limit: i64,
+) -> Result<Vec<ProposalRecord>, DieselError> {
+    let mut query = proposals::table
+        .inner_join(accounts::table)
+        .filter(proposals::account_id.eq(account_id))
+        .select(PROPOSAL_COLUMNS)
+        .into_boxed();
+    if let Some((created, id)) = after {
+        query = query.filter(
+            proposals::created_at.gt(created).or(proposals::created_at
+                .eq(created)
+                .and(proposals::proposal_id.gt(id))),
+        );
+    }
+    query
+        .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
+        .limit(limit + 1)
+        .load(conn)
+        .await
+}
+
 async fn load_instance(
     conn: &mut AsyncPgConnection,
     instance_id: i64,
@@ -430,6 +457,8 @@ impl ProposalStore {
                 if stored != settings {
                     return Err(TxError(CommonError::AccountSettingsConflict));
                 }
+                // Checked again after the account lock, as the other writes do.
+                session.still_live()?;
                 // Not gated by a pause (Stellar REG-7, AUTHZ-7): a paused
                 // account records its new registrant and stays paused.
                 diesel::update(
@@ -628,22 +657,32 @@ impl ProposalStore {
         proposal_id: &str,
     ) -> Result<Option<RawProposal>, CommonError> {
         let (mut conn, _timer) = self.conn("load").await?;
-        let record: Option<ProposalRecord> = proposals::table
-            .inner_join(accounts::table)
-            .filter(proposals::account_id.eq(account_id))
-            .filter(proposals::proposal_id.eq(proposal_id))
-            .select(PROPOSAL_COLUMNS)
-            .first(&mut conn)
+        // One snapshot for the proposal and its signatures: a cancel or sweep
+        // between two separate reads would return the row without them.
+        let proposal: Option<RawProposal> = conn
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(|conn| {
+                async move {
+                    let record: Option<ProposalRecord> = proposals::table
+                        .inner_join(accounts::table)
+                        .filter(proposals::account_id.eq(account_id))
+                        .filter(proposals::proposal_id.eq(proposal_id))
+                        .select(PROPOSAL_COLUMNS)
+                        .first(conn)
+                        .await
+                        .optional()?;
+                    match record {
+                        None => Ok(None),
+                        Some(record) => assemble(conn, record).await.map(Some),
+                    }
+                }
+                .scope_boxed()
+            })
             .await
-            .optional()
             .map_err(storage)?;
-        match record {
-            None => Ok(None),
-            Some(record) => {
-                let proposal = assemble(&mut conn, record).await.map_err(storage)?;
-                self.open(proposal).map(Some)
-            }
-        }
+        proposal.map(|proposal| self.open(proposal)).transpose()
     }
 
     /// One page of the account's stored proposals in creation order, after
@@ -655,31 +694,35 @@ impl ProposalStore {
         after: Option<&Position>,
         limit: i64,
     ) -> Result<(Vec<RawProposal>, Option<Position>), CommonError> {
-        let (mut conn, _timer) = self.conn("list").await?;
-        let mut query = proposals::table
-            .inner_join(accounts::table)
-            .filter(proposals::account_id.eq(account_id))
-            .select(PROPOSAL_COLUMNS)
-            .into_boxed();
-        if let Some(position) = after {
-            let created =
+        let after = match after {
+            None => None,
+            Some(position) => Some((
                 DateTime::from_timestamp_micros(position.created_at_micros).ok_or_else(|| {
                     CommonError::InvalidInput {
                         detail: "cursor time out of range".into(),
                     }
-                })?;
-            query = query.filter(
-                proposals::created_at.gt(created).or(proposals::created_at
-                    .eq(created)
-                    .and(proposals::proposal_id.gt(position.id.clone()))),
-            );
-        }
-        let mut records: Vec<ProposalRecord> = query
-            .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
-            .limit(limit + 1)
-            .load(&mut conn)
+                })?,
+                position.id.clone(),
+            )),
+        };
+        let (mut conn, _timer) = self.conn("list").await?;
+        // One snapshot for the page and its signatures, as in `load`.
+        let (records, mut signatures) = conn
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(|conn| {
+                async move {
+                    let records = list_page(conn, account_id, after, limit).await?;
+                    let ids: Vec<i64> = records.iter().map(|record| record.instance_id).collect();
+                    let signatures = load_signatures_of(conn, &ids).await?;
+                    Ok::<_, DieselError>((records, signatures))
+                }
+                .scope_boxed()
+            })
             .await
             .map_err(storage)?;
+        let mut records = records;
         let next = if records.len() as i64 > limit {
             records.truncate(limit as usize);
             records.last().map(|record| Position {
@@ -689,8 +732,6 @@ impl ProposalStore {
         } else {
             None
         };
-        let ids: Vec<i64> = records.iter().map(|record| record.instance_id).collect();
-        let mut signatures = load_signatures_of(&mut conn, &ids).await.map_err(storage)?;
         let mut out = Vec::with_capacity(records.len());
         for record in records {
             let own = signatures.remove(&record.instance_id).unwrap_or_default();

@@ -98,7 +98,10 @@ async fn the_scrape_covers_every_family_and_carries_no_identifiers() {
     .unwrap();
     let base = start_with(StartOptions {
         stellar_rpc_urls: vec![proxy.url.clone(), second.url.clone()],
-        sweep: Some(SweepConfig::default()),
+        sweep: Some(SweepConfig {
+            first_delay: Some(std::time::Duration::ZERO),
+            ..SweepConfig::default()
+        }),
         operator: Some(OperatorSettings {
             allowlist_path: allowlist,
             origins: Vec::new(),

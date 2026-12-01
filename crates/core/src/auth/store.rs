@@ -134,16 +134,18 @@ impl AuthStore {
                 ))
                 .execute(conn)
                 .await?;
-                let open_for_client: Vec<DateTime<Utc>> = challenges::table
+                let (open_for_client, earliest): (i64, Option<DateTime<Utc>>) = challenges::table
                     .filter(challenges::client_key.eq(client_key))
                     .filter(challenges::consumed_at.is_null())
                     .filter(challenges::expires_at.gt(now))
-                    .select(challenges::expires_at)
-                    .order(challenges::expires_at.asc())
-                    .load(conn)
+                    .select((
+                        diesel::dsl::count_star(),
+                        diesel::dsl::min(challenges::expires_at),
+                    ))
+                    .get_result(conn)
                     .await?;
-                if open_for_client.len() as i64 >= limits.per_client {
-                    let retry = (open_for_client[0] - now).num_seconds().max(1);
+                if open_for_client >= limits.per_client {
+                    let retry = earliest.map_or(1, |at| (at - now).num_seconds().max(1));
                     return Err(TxError(CommonError::RateLimitExceeded {
                         retry_after_secs: retry as u32,
                     }));

@@ -119,7 +119,8 @@ pub fn build_pool_with(
         builder = builder
             .runtime(deadpool::Runtime::Tokio1)
             .wait_timeout(timeout)
-            .create_timeout(timeout);
+            .create_timeout(timeout)
+            .recycle_timeout(timeout);
     }
     builder
         .build()

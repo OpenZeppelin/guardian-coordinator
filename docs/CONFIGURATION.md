@@ -89,7 +89,7 @@ compiled and what is served.
 | Variable | Default | Meaning |
 |---|---|---|
 | `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (one for sessions and challenges, plus one per served family) and one for migrations at startup |
-| `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted |
+| `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted. The first sweep runs 30 to 90 seconds after start |
 | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; a create at the cap first removes executed and expired ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` | `k1` | Key id of `GUARDIAN_STORAGE_ENCRYPTION_KEY`; an error without it |
