@@ -125,16 +125,19 @@ impl EvmFamily {
         account: &[u8; 20],
     ) -> Result<SignerSnapshot, EvmError> {
         let block = BlockTag::Number(chain.rpc.block_number().await?);
-        let answer = chain
-            .rpc
-            .call_at(account, &abi::is_validator_installed(validator), block)
-            .await?;
         // An address with no code (an EOA, or an account not deployed yet)
-        // answers any call with empty data: no validator is installed there.
-        let installed = if answer.is_empty() {
-            false
-        } else {
-            abi::decode_bool(&answer).ok_or_else(EvmError::rpc_validation_failed)?
+        // answers any call with empty data, and a contract without the
+        // function reverts: either way no validator is installed there.
+        let installed = match chain
+            .rpc
+            .call_at_or_revert(account, &abi::is_validator_installed(validator), block)
+            .await?
+        {
+            None => false,
+            Some(answer) if answer.is_empty() => false,
+            Some(answer) => {
+                abi::decode_bool(&answer).ok_or_else(EvmError::rpc_validation_failed)?
+            }
         };
         if !installed {
             return Err(EvmError::ValidatorNotInstalled);

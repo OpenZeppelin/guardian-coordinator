@@ -29,6 +29,8 @@ locals {
         "^coordinator_http_handlers_running$",
         "^coordinator_rpc_call_duration_seconds$",
         "^coordinator_rpc_identity_mismatches_total$",
+        "^coordinator_rpc_breaker_opened_total$",
+        "^coordinator_rpc_fallbacks_total$",
         "^coordinator_db_pool_waiting$",
         "^coordinator_db_pool_available$",
       ]
@@ -50,7 +52,11 @@ locals {
     "coordinator_storage_operation_duration_seconds",
   ]
 
-  rpc_failure_outcomes = ["transport", "http_status", "rpc_error", "invalid_body"]
+  # Every outcome label but "ok" and "refused" (coordinator_network_api::
+  # telemetry::RpcOutcome). "refused" (a contract's revert, which a caller can
+  # cause) is left out of both the failures and the total, so it neither fires
+  # the alarm nor dilutes real failures.
+  rpc_failure_outcomes = ["transport", "timeout", "http_status", "rpc_error", "invalid_body"]
 
   # The sweep runs every GUARDIAN_SWEEP_INTERVAL_SECS (default 3600); the
   # alarm needs three failed runs, so its window spans three intervals, in

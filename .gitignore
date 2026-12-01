@@ -4,3 +4,6 @@
 node_modules/
 dist/
 /qualification/stack/runs/
+
+# LLVM coverage profiles (cargo llvm-cov)
+*.profraw

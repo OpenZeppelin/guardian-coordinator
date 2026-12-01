@@ -53,9 +53,13 @@ async fn bounded(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let running = RunningHandler::enter();
+    // RPC reads fit before the request's deadline and keep to one URL
+    // (coordinator_network_api::pool). A handler that outlives the deadline
+    // starts no further RPC attempt; its caller already has 504.
+    let deadline = std::time::Instant::now() + limit;
     let handler = tokio::spawn(async move {
         let _running = running;
-        next.run(request).await
+        coordinator_network_api::pool::within_request(deadline, next.run(request)).await
     });
     match tokio::time::timeout(limit, handler).await {
         Ok(Ok(response)) => response,

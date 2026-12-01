@@ -22,4 +22,5 @@ utoipa.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+metrics.workspace = true
 tracing-subscriber.workspace = true

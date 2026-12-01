@@ -7,8 +7,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use coordinator_network_api::ProbeReport;
 use coordinator_network_api::secret::CredentialUrl;
+use coordinator_network_api::{ProbeReport, WireError};
 use coordinator_stellar::ids::ContractAddress;
 use coordinator_stellar::ledger;
 use coordinator_stellar::rpc::{RpcConfig, SorobanRpc};
@@ -21,12 +21,16 @@ const DOWN: u8 = 2;
 const HANG: u8 = 3;
 const REDIRECT: u8 = 4;
 const OVERSIZED: u8 = 5;
+/// getLatestLedger returns a sequence that is not a number.
+const GARBAGE: u8 = 6;
 
 #[derive(Default)]
 struct Stub {
     mode: AtomicU8,
     identity_calls: AtomicU32,
     reads: AtomicU32,
+    /// Reads still to refuse with 503 before serving.
+    fail_reads: AtomicU32,
     redirect_to: std::sync::Mutex<String>,
     batch_sizes: std::sync::Mutex<Vec<usize>>,
 }
@@ -73,7 +77,18 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
         }
         _ => {
             stub.reads.fetch_add(1, Ordering::SeqCst);
-            json!({"sequence": 42})
+            if stub
+                .fail_reads
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            if mode == GARBAGE {
+                json!({"sequence": "forty-two"})
+            } else {
+                json!({"sequence": 42})
+            }
         }
     };
     let padding = if mode == OVERSIZED {
@@ -294,4 +309,105 @@ async fn a_response_over_the_size_limit_is_refused_and_the_next_url_serves() {
     assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
     assert_eq!(first.reads.load(Ordering::SeqCst), 0);
     assert_eq!(second.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_malformed_result_moves_to_the_next_url_and_counts() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    let rpc = rpc(&[&first_url, &second_url]);
+    first.mode.store(GARBAGE, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    }
+    let before = first.reads.load(Ordering::SeqCst);
+    assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    assert_eq!(
+        first.reads.load(Ordering::SeqCst),
+        before,
+        "URL 1 is tried last after three malformed results"
+    );
+    assert_eq!(second.reads.load(Ordering::SeqCst), 4);
+}
+
+// The endpoint pool through SorobanRpc::call.
+
+#[tokio::test]
+async fn a_single_url_is_retried_once_after_a_503() {
+    let (only, only_url) = stub().await;
+    let rpc = rpc(&[&only_url]);
+    only.fail_reads.store(1, Ordering::SeqCst);
+    assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    only.fail_reads.store(2, Ordering::SeqCst);
+    assert!(rpc.latest_ledger().await.is_err(), "one retry, not two");
+}
+
+#[tokio::test]
+async fn a_request_keeps_to_the_url_that_answered_it() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    let rpc = rpc(&[&first_url, &second_url]);
+    rpc.latest_ledger().await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    coordinator_network_api::pool::within_request(deadline, async {
+        first.fail_reads.store(1, Ordering::SeqCst);
+        rpc.latest_ledger().await.unwrap();
+        assert_eq!(second.reads.load(Ordering::SeqCst), 1);
+        rpc.latest_ledger().await.unwrap();
+        assert_eq!(second.reads.load(Ordering::SeqCst), 2, "stays on URL 2");
+    })
+    .await;
+    let first_reads = first.reads.load(Ordering::SeqCst);
+    rpc.latest_ledger().await.unwrap();
+    assert_eq!(
+        first.reads.load(Ordering::SeqCst),
+        first_reads + 1,
+        "a new request starts at URL 1"
+    );
+}
+
+#[tokio::test]
+async fn reads_stop_at_the_request_deadline() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    let rpc = rpc(&[&first_url, &second_url]);
+    rpc.latest_ledger().await.unwrap();
+    first.mode.store(HANG, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let deadline = started + Duration::from_millis(400);
+    let result = coordinator_network_api::pool::within_request(deadline, rpc.latest_ledger()).await;
+    assert_eq!(
+        result.unwrap_err().code(),
+        "rpc_unavailable",
+        "the hung URL used the request's whole time"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(second.reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_hung_url_is_tried_last_once_its_breaker_opens() {
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    let rpc = SorobanRpc::new(RpcConfig {
+        network: "stub".into(),
+        passphrase: PASSPHRASE.into(),
+        urls: vec![
+            CredentialUrl::new(first_url.clone()),
+            CredentialUrl::new(second_url.clone()),
+        ],
+        timeout: Duration::from_millis(300),
+    })
+    .unwrap();
+    rpc.latest_ledger().await.unwrap();
+    first.mode.store(HANG, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    }
+    let hung_reads = first.reads.load(Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert_eq!(first.reads.load(Ordering::SeqCst), hung_reads);
+    assert!(second.reads.load(Ordering::SeqCst) >= 4);
 }

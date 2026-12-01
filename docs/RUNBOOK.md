@@ -72,7 +72,8 @@ widget names it.
 
 1. `GET /status`: per network `status`, `rpc_urls_usable` and the observation
    age.
-2. Logs for `rpc` warnings from that network.
+2. Logs for `rpc` warnings from that network; "RPC URL failed repeatedly"
+   names a URL (by its index in the configuration) that is being skipped.
 3. Provider outage: add or swap an RPC URL in the network's configuration
    secret (`<name>/stellar` or `<name>/evm`), then deploy (DEPLOY.md, Changing
    a configuration secret).
@@ -88,9 +89,23 @@ configuration secret and deploy.
 ### `<name>-rpc-failure-rate`
 
 Over 25% of RPC calls failed for 15 minutes. Dashboard: RPC calls by network
-and outcome. `transport` and `http_status` point at the provider or egress
-(`egress_ports`); `rpc_error` and `invalid_body` at a provider returning
-errors or a node out of sync. Add or swap URLs as above.
+and outcome. `transport`, `timeout` and `http_status` point at the provider
+or egress (`egress_ports`); `rpc_error` and `invalid_body` (also a result of
+the wrong shape) at a provider returning errors or a node out of sync. Add or
+swap URLs as above. `refused` (an EVM call that reverted, ran out of gas or
+returned over 1 MiB) is a contract's answer or cannot be blamed on the URL,
+and is not part of the alarm.
+
+A URL whose calls to one RPC method fail 3 times in a row (a timeout that had
+less than half the RPC timeout because the request's own deadline was near, a
+contract's revert, or a wrong-network answer does not count) is tried last for
+that method for 30 seconds, so those reads go to the other URLs first
+(`coordinator_rpc_breaker_opened_total`, and an "RPC URL failed repeatedly"
+warning). A call to that method that answers puts it back: the health
+probe's `eth_blockNumber` or `getLatestLedger` restores only that method,
+and other methods (`eth_call`, `getLedgerEntries`, `simulateTransaction`)
+wait for a read's trial after the 30 seconds. With one URL per network there
+is nothing to skip to, so configure at least two from different providers.
 
 ### `<name>-db-pool-waiting`
 

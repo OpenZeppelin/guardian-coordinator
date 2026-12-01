@@ -10,6 +10,7 @@ pub const HTTP_HANDLERS_RUNNING: &str = "coordinator_http_handlers_running";
 pub const RPC_CALLS: &str = "coordinator_rpc_calls_total";
 pub const RPC_DURATION: &str = "coordinator_rpc_call_duration_seconds";
 pub const RPC_FALLBACKS: &str = "coordinator_rpc_fallbacks_total";
+pub const RPC_BREAKER_OPENED: &str = "coordinator_rpc_breaker_opened_total";
 pub const RPC_IDENTITY_MISMATCHES: &str = "coordinator_rpc_identity_mismatches_total";
 pub const NETWORK_HEALTH: &str = "coordinator_network_health";
 pub const NETWORK_RPC_URLS_USABLE: &str = "coordinator_network_rpc_urls_usable";
@@ -50,6 +51,9 @@ pub const LABELS: [&str; 11] = [
 pub enum RpcOutcome {
     Ok,
     Transport,
+    Timeout,
+    /// A URL answered, refusing the request (a revert): not a failure.
+    Refused,
     HttpStatus,
     RpcError,
     InvalidBody,
@@ -60,6 +64,8 @@ impl RpcOutcome {
         match self {
             RpcOutcome::Ok => "ok",
             RpcOutcome::Transport => "transport",
+            RpcOutcome::Timeout => "timeout",
+            RpcOutcome::Refused => "refused",
             RpcOutcome::HttpStatus => "http_status",
             RpcOutcome::RpcError => "rpc_error",
             RpcOutcome::InvalidBody => "invalid_body",
@@ -76,6 +82,11 @@ pub fn rpc_call(
 ) {
     metrics::counter!(RPC_CALLS, "family" => family, "network" => network.to_owned(), "method" => method, "outcome" => outcome.as_str()).increment(1);
     metrics::histogram!(RPC_DURATION, "family" => family, "network" => network.to_owned(), "method" => method).record(elapsed.as_secs_f64());
+}
+
+pub fn rpc_breaker_opened(family: &'static str, network: &str) {
+    metrics::counter!(RPC_BREAKER_OPENED, "family" => family, "network" => network.to_owned())
+        .increment(1);
 }
 
 pub fn rpc_fallback(family: &'static str, network: &str) {

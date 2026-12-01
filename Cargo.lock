@@ -722,6 +722,7 @@ dependencies = [
  "hex",
  "http",
  "k256",
+ "metrics",
  "reqwest",
  "serde",
  "serde_json",
@@ -742,6 +743,8 @@ dependencies = [
  "metrics",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing",
  "utoipa",
 ]
 

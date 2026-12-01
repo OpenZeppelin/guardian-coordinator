@@ -3,6 +3,7 @@ pub mod endpoints;
 pub mod error;
 pub mod family;
 pub mod network;
+pub mod pool;
 pub mod proposals;
 pub use guardian_secret as secret;
 pub mod telemetry;

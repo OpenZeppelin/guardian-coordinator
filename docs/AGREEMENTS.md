@@ -29,7 +29,7 @@ coordinator changes.
 | `404 proposal_not_found` instead of `403 signer_not_authorized` when a non-member reads, approves or cancels a proposal, so ids cannot be probed | PROP read and approve errors | contract-changes, Both families |
 | `409 proposal_payload_conflict` (new code) for a create that names an existing proposal id with another payload; clients check payload against digest before signing | PROP-3 (opaque entry), duplicate create | contract-changes, Both families |
 | `stellar_account_code_unsupported` with reason `too_many_rules` for accounts whose rule ids pass 1000 | REG-3 reasons | contract-changes, Stellar |
-| RPC fallback also after an HTTP 4xx (an expired API key's 401 or 403) or a malformed 200 response, not only after transport failures, timeouts, 429, 5xx and JSON-RPC errors; each read starts again at the first URL. No unreadable value is ever treated as an answer (CHAIN-10) | NET-7 | contract-changes, Stellar |
+| RPC fallback also after an HTTP 4xx (an expired API key's 401 or 403) or a malformed 200 response, not only after transport failures, timeouts, 429, 5xx and JSON-RPC errors. A URL whose calls to one RPC method failed 3 times in a row is tried last for that method for 30 seconds (a failure already seen, so still NET-7's "only after a failure"), and the last URL left is retried once after a 429, 5xx or connection error. A request's reads stay on the URL that answered it (NET-7's SHOULD). No unreadable value is ever treated as an answer (CHAIN-10) | NET-7 | contract-changes, Stellar |
 
 ## With leads, security and product
 

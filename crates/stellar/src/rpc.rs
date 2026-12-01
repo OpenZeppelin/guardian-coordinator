@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use coordinator_network_api::pool::{self, EndpointPool, Failure, PoolPolicy, Stop};
 use coordinator_network_api::secret::CredentialUrl;
 use coordinator_network_api::telemetry::{self, RpcOutcome};
 use coordinator_network_api::{CommonError, EndpointIdentity, ProbeReport, Transition, Usable};
@@ -17,6 +18,8 @@ use crate::error::StellarError;
 use crate::ids::ContractAddress;
 use crate::ledger;
 
+/// How far past its budget a probe round runs before it is dropped.
+const PROBE_CUSHION: Duration = Duration::from_millis(50);
 pub const MAX_KEYS_PER_CALL: usize = 200;
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,11 +43,10 @@ pub struct SorobanRpc {
     network: String,
     passphrase: String,
     endpoints: Vec<Endpoint>,
+    pool: EndpointPool,
     client: reqwest::Client,
+    timeout: Duration,
 }
-
-#[derive(Debug)]
-struct Failed;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LedgerEntries {
@@ -76,6 +78,13 @@ impl SorobanRpc {
             .build()
             .map_err(|e| format!("failed to build the RPC client: {e}"))?;
         Ok(Self {
+            pool: EndpointPool::new(
+                "stellar",
+                &config.network,
+                config.urls.len(),
+                PoolPolicy::default(),
+            ),
+            timeout: config.timeout,
             network: config.network,
             passphrase: config.passphrase,
             endpoints: config
@@ -90,20 +99,29 @@ impl SorobanRpc {
         })
     }
 
-    async fn post(
+    /// One JSON-RPC call to one URL, within `limit` when the request has a
+    /// deadline (the smaller of it and the configured timeout). `parse`
+    /// validates the result before the call is recorded, so a malformed
+    /// result is reported as `invalid_body`, not `ok`.
+    async fn post<T>(
         &self,
         endpoint: &Endpoint,
         method: &'static str,
         params: Value,
-    ) -> Result<Value, Failed> {
+        limit: Option<Duration>,
+        parse: impl FnOnce(Value) -> Option<T>,
+    ) -> Result<T, Failure> {
         let started = std::time::Instant::now();
-        let result = self.post_raw(endpoint, method, params).await;
+        let result = self
+            .post_raw(endpoint, method, params, limit)
+            .await
+            .and_then(|value| parse(value).ok_or(Failure::BadResult));
         let outcome = match &result {
             Ok(_) => RpcOutcome::Ok,
-            Err(outcome) => *outcome,
+            Err(failure) => failure.outcome(),
         };
         telemetry::rpc_call("stellar", &self.network, method, outcome, started.elapsed());
-        result.map_err(|_| Failed)
+        result
     }
 
     async fn post_raw(
@@ -111,34 +129,64 @@ impl SorobanRpc {
         endpoint: &Endpoint,
         method: &'static str,
         params: Value,
-    ) -> Result<Value, RpcOutcome> {
+        limit: Option<Duration>,
+    ) -> Result<Value, Failure> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let timeout = limit.map_or(self.timeout, |limit| limit.min(self.timeout));
         let response = self
             .client
             .post(endpoint.url.expose_secret())
+            .timeout(timeout)
             .json(&body)
             .send()
             .await
-            .map_err(|_| RpcOutcome::Transport)?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    Failure::Timeout {
+                        fair: timeout >= self.timeout / 2,
+                    }
+                } else {
+                    Failure::Transport
+                }
+            })?;
         let status = response.status();
         // Any non-2xx status is the endpoint's refusal (429, 5xx, but also an
         // expired API key's 401 or 403), not a malformed answer.
         if !status.is_success() {
-            return Err(RpcOutcome::HttpStatus);
+            return Err(Failure::Status {
+                code: status.as_u16(),
+                retry_after: pool::retry_after(response.headers()),
+            });
         }
-        let mut payload = read_json(response).await.ok_or(RpcOutcome::InvalidBody)?;
-        if payload.get("error").is_some() {
-            return Err(RpcOutcome::RpcError);
+        let mut payload = match read_json(response).await {
+            Ok(payload) => payload,
+            Err(Body::Timeout) => {
+                return Err(Failure::Timeout {
+                    fair: timeout >= self.timeout / 2,
+                });
+            }
+            Err(Body::Transport) => return Err(Failure::Transport),
+            Err(Body::TooLarge | Body::Malformed) => return Err(Failure::InvalidBody),
+        };
+        // Some proxies send `"error": null` with a result.
+        if payload.get("error").is_some_and(|e| !e.is_null()) {
+            return Err(Failure::RpcError);
         }
         payload
             .get_mut("result")
             .map(Value::take)
-            .ok_or(RpcOutcome::InvalidBody)
+            .ok_or(Failure::InvalidBody)
     }
 
-    async fn check_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
+    async fn check_identity(
+        &self,
+        endpoint: &Endpoint,
+        limit: Option<Duration>,
+    ) -> Result<(), Failure> {
         let started = Instant::now();
-        let result = self.post(endpoint, "getNetwork", json!({})).await?;
+        let result = self
+            .post(endpoint, "getNetwork", json!({}), limit, Some)
+            .await?;
         let served = result["passphrase"].as_str();
         let matches = served.is_some_and(|served| passphrase_matches(&self.passphrase, served));
         match endpoint.identity.record(matches, started) {
@@ -156,14 +204,22 @@ impl SorobanRpc {
             ),
             Transition::Unchanged => {}
         }
-        if matches { Ok(()) } else { Err(Failed) }
+        if matches {
+            Ok(())
+        } else {
+            Err(Failure::WrongNetwork)
+        }
     }
 
-    async fn ensure_identity(&self, endpoint: &Endpoint) -> Result<(), Failed> {
+    async fn ensure_identity(
+        &self,
+        endpoint: &Endpoint,
+        limit: Option<Duration>,
+    ) -> Result<(), Failure> {
         match endpoint.identity.usable_now() {
             Usable::Yes => Ok(()),
-            Usable::No => Err(Failed),
-            Usable::CheckFirst => self.check_identity(endpoint).await,
+            Usable::No => Err(Failure::WrongNetwork),
+            Usable::CheckFirst => self.check_identity(endpoint, limit).await,
         }
     }
 
@@ -172,21 +228,50 @@ impl SorobanRpc {
     }
 
     pub async fn probe_urls(&self, budget: Duration, recheck: Duration) -> ProbeReport {
-        let rounds = self.endpoints.iter().map(|endpoint| async move {
-            let round = async {
-                if endpoint.identity.due(Instant::now(), recheck) {
-                    let _ = self.check_identity(endpoint).await;
+        let rounds = self
+            .endpoints
+            .iter()
+            .enumerate()
+            .map(|(index, endpoint)| async move {
+                // None: the URL serves another network, which the identity check
+                // handles; the breaker hears only whether the URL answers.
+                // Each call gets the probe's remaining time, so a hung call
+                // is recorded as a timeout before the round is dropped.
+                let deadline = Instant::now() + budget;
+                let left = || Some(deadline.saturating_duration_since(Instant::now()));
+                let round = async {
+                    if endpoint.identity.due(Instant::now(), recheck) {
+                        match self.check_identity(endpoint, left()).await {
+                            Ok(()) | Err(Failure::WrongNetwork) => {}
+                            // No answer at all: the URL is down, which the breaker
+                            // should hear even before the URL's first identity match.
+                            Err(_) => return Some(false),
+                        }
+                    }
+                    if endpoint.identity.usable_now() != Usable::Yes {
+                        return None;
+                    }
+                    if Instant::now() >= deadline {
+                        return Some(false);
+                    }
+                    Some(
+                        self.post(endpoint, "getLatestLedger", json!({}), left(), |result| {
+                            ledger_number(&result["sequence"]).ok()
+                        })
+                        .await
+                        .is_ok(),
+                    )
+                };
+                // A backstop only: the calls' own timeouts end first, so a
+                // hung call is recorded as a timeout.
+                let answered = tokio::time::timeout(budget + PROBE_CUSHION, round)
+                    .await
+                    .unwrap_or(Some(false));
+                if let Some(ok) = answered {
+                    self.pool.record_probe(index, "getLatestLedger", ok);
                 }
-                if endpoint.identity.usable_now() != Usable::Yes {
-                    return false;
-                }
-                match self.post(endpoint, "getLatestLedger", json!({})).await {
-                    Ok(result) => ledger_number(&result["sequence"]).is_ok(),
-                    Err(Failed) => false,
-                }
-            };
-            tokio::time::timeout(budget, round).await.unwrap_or(false)
-        });
+                answered.unwrap_or(false)
+            });
         let usable = futures_util::future::join_all(rounds)
             .await
             .into_iter()
@@ -198,24 +283,45 @@ impl SorobanRpc {
         }
     }
 
-    async fn call(&self, method: &'static str, params: Value) -> Result<Value, StellarError> {
-        for (index, endpoint) in self.endpoints.iter().enumerate() {
-            if index > 0 {
-                telemetry::rpc_fallback("stellar", &self.network);
-            }
-            if self.ensure_identity(endpoint).await.is_err() {
-                continue;
-            }
-            if let Ok(result) = self.post(endpoint, method, params.clone()).await {
-                return Ok(result);
-            }
-        }
-        Err(StellarError::Common(CommonError::RpcUnavailable))
+    /// One read through the pool. `parse` validates the result inside the
+    /// attempt, so a malformed result counts against that URL and moves on.
+    /// (A contract failing in a simulation is a well-formed result: it comes
+    /// back in the result's `error` field.)
+    async fn call<T>(
+        &self,
+        method: &'static str,
+        params: Value,
+        parse: impl Fn(Value) -> Option<T>,
+    ) -> Result<T, StellarError> {
+        let parse = &parse;
+        self.pool
+            .run(method, |index, limit| {
+                let endpoint = &self.endpoints[index];
+                let params = params.clone();
+                async move {
+                    let started = Instant::now();
+                    self.ensure_identity(endpoint, limit).await?;
+                    // An identity check used part of the attempt's time.
+                    let limit = limit.map(|l| l.saturating_sub(started.elapsed()));
+                    if limit.is_some_and(|l| l < self.pool.min_attempt()) {
+                        // No time left for the read itself: no request.
+                        return Err(Failure::Timeout { fair: false });
+                    }
+                    self.post(endpoint, method, params, limit, parse).await
+                }
+            })
+            .await
+            .map_err(|stop| match stop {
+                Stop::Unavailable => StellarError::Common(CommonError::RpcUnavailable),
+                Stop::Refused(_) => StellarError::rpc_validation_failed(),
+            })
     }
 
     pub async fn latest_ledger(&self) -> Result<u32, StellarError> {
-        let result = self.call("getLatestLedger", json!({})).await?;
-        ledger_number(&result["sequence"])
+        self.call("getLatestLedger", json!({}), |result| {
+            ledger_number(&result["sequence"]).ok()
+        })
+        .await
     }
 
     pub async fn ledger_entries(&self, keys: &[LedgerKey]) -> Result<LedgerEntries, StellarError> {
@@ -230,34 +336,11 @@ impl SorobanRpc {
                 encoded.push(key);
             }
         }
-        let result = self
-            .call("getLedgerEntries", json!({"keys": encoded}))
-            .await?;
-        let latest_ledger = ledger_number(&result["latestLedger"])?;
-        let mut entries = HashMap::new();
-        if let Some(items) = result.get("entries").filter(|v| !v.is_null()) {
-            let items = items
-                .as_array()
-                .ok_or_else(StellarError::rpc_validation_failed)?;
-            for item in items {
-                let key = item["key"]
-                    .as_str()
-                    .ok_or_else(StellarError::rpc_validation_failed)?;
-                if !encoded.iter().any(|k| k == key) {
-                    return Err(StellarError::rpc_validation_failed());
-                }
-                let data = item["xdr"]
-                    .as_str()
-                    .and_then(decode_canonical_base64)
-                    .and_then(|bytes| decode_xdr::<LedgerEntryData>(&bytes).ok())
-                    .ok_or_else(StellarError::rpc_validation_failed)?;
-                entries.insert(key.to_owned(), data);
-            }
-        }
-        Ok(LedgerEntries {
-            latest_ledger,
-            entries,
+        let requested = &encoded;
+        self.call("getLedgerEntries", json!({"keys": encoded}), |result| {
+            parse_entries(&result, requested)
         })
+        .await
     }
 
     pub async fn simulate_view(
@@ -267,43 +350,85 @@ impl SorobanRpc {
         args: Vec<ScVal>,
     ) -> Result<Simulation, StellarError> {
         let envelope = view_envelope(contract, function, args)?;
-        let result = self
-            .call("simulateTransaction", json!({"transaction": envelope}))
-            .await?;
-        let latest_ledger = ledger_number(&result["latestLedger"])?;
-        if let Some(error) = result.get("error").and_then(Value::as_str) {
-            return Ok(Simulation::Failed {
-                error: error.to_owned(),
-                latest_ledger,
-            });
-        }
-        let value = result["results"][0]["xdr"]
-            .as_str()
-            .and_then(decode_canonical_base64)
-            .and_then(|bytes| decode_xdr::<ScVal>(&bytes).ok())
-            .ok_or_else(StellarError::rpc_validation_failed)?;
-        Ok(Simulation::Returned {
-            value,
-            latest_ledger,
-        })
+        self.call(
+            "simulateTransaction",
+            json!({"transaction": envelope}),
+            |result| parse_simulation(&result),
+        )
+        .await
     }
 }
 
-async fn read_json(mut response: reqwest::Response) -> Option<Value> {
+fn parse_entries(result: &Value, requested: &[String]) -> Option<LedgerEntries> {
+    let latest_ledger = ledger_number(&result["latestLedger"]).ok()?;
+    let mut entries = HashMap::new();
+    if let Some(items) = result.get("entries").filter(|v| !v.is_null()) {
+        for item in items.as_array()? {
+            let key = item["key"].as_str()?;
+            if !requested.iter().any(|k| k == key) {
+                return None;
+            }
+            let data = item["xdr"]
+                .as_str()
+                .and_then(decode_canonical_base64)
+                .and_then(|bytes| decode_xdr::<LedgerEntryData>(&bytes).ok())?;
+            entries.insert(key.to_owned(), data);
+        }
+    }
+    Some(LedgerEntries {
+        latest_ledger,
+        entries,
+    })
+}
+
+fn parse_simulation(result: &Value) -> Option<Simulation> {
+    let latest_ledger = ledger_number(&result["latestLedger"]).ok()?;
+    if let Some(error) = result.get("error").and_then(Value::as_str) {
+        return Some(Simulation::Failed {
+            error: error.to_owned(),
+            latest_ledger,
+        });
+    }
+    let value = result["results"][0]["xdr"]
+        .as_str()
+        .and_then(decode_canonical_base64)
+        .and_then(|bytes| decode_xdr::<ScVal>(&bytes).ok())?;
+    Some(Simulation::Returned {
+        value,
+        latest_ledger,
+    })
+}
+
+enum Body {
+    TooLarge,
+    Malformed,
+    /// The transport's timeout passed while the body streamed.
+    Timeout,
+    /// The connection failed while the body streamed.
+    Transport,
+}
+
+async fn read_json(mut response: reqwest::Response) -> Result<Value, Body> {
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
     {
-        return None;
+        return Err(Body::TooLarge);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        if e.is_timeout() {
+            Body::Timeout
+        } else {
+            Body::Transport
+        }
+    })? {
         if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return None;
+            return Err(Body::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).ok()
+    serde_json::from_slice(&body).map_err(|_| Body::Malformed)
 }
 
 fn ledger_number(value: &Value) -> Result<u32, StellarError> {

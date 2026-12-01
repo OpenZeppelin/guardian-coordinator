@@ -266,10 +266,18 @@ jobs:
         run: ./scripts/test-postgres-tls.sh
 
   networks:
-    name: Local Stellar and Anvil End to End
+    # On pushes to main a second, instrumented run measures coverage. It has
+    # its own cache: cargo does not fingerprint the coverage wrapper, so an
+    # instrumented target directory restored into a plain run would be reused
+    # as is. The plain run keeps this job's name for required checks.
+    name: Local Stellar and Anvil End to End${{ matrix.coverage && ' (coverage)' || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     if: github.repository_owner == 'OpenZeppelin'
+    strategy:
+      fail-fast: false
+      matrix:
+        coverage: ${{ github.event_name == 'push' && fromJSON('[false, true]') || fromJSON('[false]') }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -299,19 +307,20 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           prefix-key: v1-rust
+          key: ${{ matrix.coverage && 'coverage' || 'plain' }}
           cache-on-failure: true
 
-      # Coverage, on pushes to main only (instrumentation slows the tests
-      # about twice; pull requests run uninstrumented). Every later cargo
-      # build in this job is instrumented: the unit tests, the end-to-end
-      # suite, and the servers the client scripts and the smoke page start.
-      # Codecov reports it; it never fails a check (codecov.yml).
+      # Coverage (the matrix's instrumented run, on pushes to main only;
+      # instrumentation slows the tests about twice). Every later cargo build
+      # in this run is instrumented: the unit tests, the end-to-end suite, and
+      # the servers the client scripts and the smoke page start. Codecov
+      # reports it; it never fails a check (codecov.yml).
       - name: Install cargo-llvm-cov
-        if: github.event_name == 'push'
+        if: matrix.coverage
         uses: taiki-e/install-action@4a44d353abec8bd780e47de38e5bc5ea77053391 # cargo-llvm-cov
 
       - name: Instrument this job's builds for coverage
-        if: github.event_name == 'push'
+        if: matrix.coverage
         run: |
           set -euo pipefail
           cargo llvm-cov clean --workspace
@@ -325,7 +334,7 @@ jobs:
           done < <(cargo llvm-cov show-env --sh)
 
       - name: Run the unit tests under coverage
-        if: github.event_name == 'push'
+        if: matrix.coverage
         run: cargo test --workspace
 
       - name: Install the Stellar CLI
@@ -372,11 +381,11 @@ jobs:
         run: ./scripts/smoke-web.sh --check
 
       - name: Coverage report
-        if: github.event_name == 'push'
+        if: matrix.coverage
         run: cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
-        if: github.event_name == 'push'
+        if: matrix.coverage
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           files: ./lcov.info
@@ -396,7 +405,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: playwright-traces
+          # Both matrix runs can fail; artifact names must differ.
+          name: playwright-traces${{ matrix.coverage && '-coverage' || '' }}
           path: target/playwright
           retention-days: 7
           if-no-files-found: ignore
