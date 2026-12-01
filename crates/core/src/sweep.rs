@@ -332,6 +332,7 @@ mod tests {
             lock_key(&proposal_lock_name("evm", "31337")),
             lock_key(AUTH_LOCK_NAME),
             lock_key(crate::operator::store::CHALLENGE_LOCK_NAME),
+            lock_key(crate::storage::encryption::ENCRYPTION_GUARD_LOCK_NAME),
         ];
         assert_eq!(
             keys[0],

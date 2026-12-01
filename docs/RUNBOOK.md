@@ -94,8 +94,9 @@ and outcome. `transport`, `timeout` and `http_status` point at the provider
 or egress (`egress_ports`); `rpc_error` and `invalid_body` (also a result of
 the wrong shape) at a provider returning errors or a node out of sync. Add or
 swap URLs as above. `refused` (an EVM call that reverted, ran out of gas or
-returned over 1 MiB) is a contract's answer or cannot be blamed on the URL,
-and is not part of the alarm.
+returned over 1 MiB, or a Stellar ledger-entry or simulation answer over 8 MiB)
+is a contract's answer or cannot be blamed on the URL, and is not part of the
+alarm.
 
 A URL whose calls to one RPC method fail 3 times in a row (a timeout that had
 less than half the RPC timeout because the request's own deadline was near, a
@@ -130,7 +131,9 @@ database error). Nothing is lost while it lasts; the tables grow.
 Free storage below 15% of the allocated size: RDS storage autoscaling grows
 the volume only below 10% free, up to `database_max_allocated_storage_gb`
 (default 200), so the alarm is an early warning. Check what grows (`proposals`, `operator_actions`, sweeps
-failing) before it reaches the ceiling. CPU and memory: Performance Insights
+failing) before it reaches the ceiling. `operator_actions` is append-only and
+never swept; archive and prune rows older than your retention window if it
+grows. CPU and memory: Performance Insights
 for the top statements, then `database_instance_class`.
 
 ## Secrets

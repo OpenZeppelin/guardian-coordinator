@@ -4,9 +4,7 @@
 
 not_covered = [
   "on-chain execution of Stellar bundles through the TypeScript client (the Rust end-to-end suite executes them)",
-  "operator surface (pause, unpause, audit) through the shipped image",
   "upgrading a database written by an earlier release",
-  "storage encryption through the shipped image",
   "browser runtime of the Stellar client (the client's Playwright suite covers it)",
 ]
 

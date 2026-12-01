@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_ENVIRONMENT_PATTERNS } from '@openzeppelin/guardian-qualification';
 import { defineQualification } from '@openzeppelin/guardian-qualification/vitest';
 
+import * as encryption from './actions/encryption.ts';
 import * as evm from './actions/evm.ts';
+import * as operator from './actions/operator.ts';
 import * as server from './actions/server.ts';
 import * as stellar from './actions/stellar.ts';
 import { buildContext, type CoordinatorContext, coordinatorDown } from './context.ts';
@@ -42,5 +44,9 @@ defineQualification<CoordinatorContext>({
     'evm-approval-rules': evm.approvalRules,
     'evm-creation-rules': evm.creationRules,
     'evm-expiry-rules': evm.expiryRules,
+    'storage-encryption': encryption.storageEncryption,
+    'storage-encryption-survives-restart': encryption.storageEncryptionSurvivesRestart,
+    'operator-pause-audit': operator.operatorPauseAudit,
+    'operator-survives-restart': operator.operatorSurvivesRestart,
   },
 });

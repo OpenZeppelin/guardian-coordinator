@@ -89,6 +89,8 @@ refusal:
 | `det-evm-creation-rules`, `det-stellar-creation-rules` | the proposer is a member with a valid signature; the account is registered; an EVM lifetime is 1 to 608400 seconds and the payload at most 256 KiB (checked past the client's own validation, as a hostile caller would send it); a Stellar proposal expires within the network's maximum lifetime |
 | `det-evm-expiry-rules` | an expired proposal is unreadable and unlisted, and its id can be proposed again without the old approvals |
 | `det-evm-proposal-flow`, `det-stellar-proposal-flow` | the happy paths, including threshold-many approvals, the executable bundle and logout |
+| `det-storage-encryption`, `det-storage-encryption-after-restart` | sensitive account and proposal columns are stored as AES-256-GCM envelopes with an encryption marker and decrypt across a server restart |
+| `det-operator-pause-audit`, `det-operator-after-restart` | operator allowlist, RBAC and Origin enforcement, pause/unpause gating signer mutations while reads continue, and operator session and audit persistence across a server restart |
 
 ## Negative controls
 

@@ -282,3 +282,41 @@ async fn the_startup_guard_keeps_plaintext_and_encrypted_stores_apart() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn concurrent_first_starts_serialize_the_encryption_guard() {
+    let db = FreshDb::new("concurrent_guard").await;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+    let mut tasks = Vec::new();
+    for i in 0..4usize {
+        let pool = db.pool.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            let columns = encryption::prepare(&pool, Some(provider(1, "k1"))).await?;
+            // The first task to pass prepare immediately writes an encrypted
+            // account; later replicas waiting on the guard must still see the
+            // marker rather than misclassifying the new row as plaintext.
+            let guard = session(&pool, &format!("token-conc-{i}"), &format!("s{i}")).await;
+            ProposalStore::new(pool, ProposalLimits::default())
+                .with_encryption(columns)
+                .register(
+                    &guard,
+                    &AccountTarget {
+                        account_id: format!("{FAMILY}:{NETWORK}:CCONC{i}"),
+                        network: NETWORK.into(),
+                        address: format!("CCONC{i}"),
+                    },
+                    json!({"replica": i}),
+                )
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            Ok::<(), String>(())
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap().expect("replica start must succeed");
+    }
+    db.drop().await;
+}

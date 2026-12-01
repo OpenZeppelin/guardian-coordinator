@@ -246,6 +246,37 @@ qual_wait_cmd 30 docker exec "${pg}" psql -U postgres -c 'select 1' || qual_die 
 join_json() { local IFS=,; echo "$*"; }
 [[ ${#stellar_networks[@]} -gt 0 ]] && echo "{\"networks\":[$(join_json "${stellar_networks[@]}")]}" >"${run_dir}/config/stellar.json"
 [[ ${#evm_chains[@]} -gt 0 ]] && echo "{\"chains\":[$(join_json "${evm_chains[@]}")]}" >"${run_dir}/config/evm.json"
+
+storage_encryption_key="$(openssl rand -base64 32)"
+export QUAL_STORAGE_ENCRYPTION_KEY="${storage_encryption_key}"
+
+operator_origin="https://ops.qualification.test"
+IFS=$'\t' read -r operator_admin_pub operator_admin_priv operator_reader_pub operator_reader_priv < <(
+  node --input-type=module -e '
+    import { generateKeyPairSync } from "node:crypto";
+    import { writeFileSync } from "node:fs";
+    const [outPath] = process.argv.slice(1);
+    const make = () => {
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const spki = publicKey.export({ format: "der", type: "spki" });
+      const pubHex = spki.subarray(spki.length - 32).toString("hex");
+      const privB64 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+      return { pubHex, privB64 };
+    };
+    const admin = make();
+    const reader = make();
+    writeFileSync(outPath, JSON.stringify({
+      operators: [
+        { public_key: admin.pubHex, permissions: ["dashboard:read", "accounts:pause"] },
+        { public_key: reader.pubHex, permissions: ["dashboard:read"] },
+      ],
+    }), { mode: 0o644 });
+    console.log([admin.pubHex, admin.privB64, reader.pubHex, reader.privB64].join("\t"));
+  ' "${run_dir}/config/operators.json"
+)
+export QUAL_OPERATOR_ADMIN_PRIVATE_KEY="${operator_admin_priv}"
+export QUAL_OPERATOR_READER_PRIVATE_KEY="${operator_reader_priv}"
+
 chmod -R a+rX "${run_dir}/config"
 
 app_args=(
@@ -253,6 +284,9 @@ app_args=(
   -e "GUARDIAN_DEPLOYMENT_ID=${deployment_id}"
   -e GUARDIAN_INSECURE_COOKIES=true
   -e "GUARDIAN_HTTP_ADDR=$(qual_container_listen "${app_port}" 3100)"
+  -e "GUARDIAN_STORAGE_ENCRYPTION_KEY=${storage_encryption_key}"
+  -e GUARDIAN_OPERATOR_ALLOWLIST_PATH=/config/operators.json
+  -e "GUARDIAN_OPERATOR_ORIGINS=${operator_origin}"
   -e GUARDIAN_RATE_VERIFY_PER_MIN=1000
   -e GUARDIAN_RATE_REGISTER_PER_MIN=1000
   -e GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN=1000
@@ -265,7 +299,7 @@ app_args=(
 # shellcheck disable=SC2046
 docker run -d --name "${app}" $(qual_container_net_args "${app_port}" 3100) "${app_args[@]}" "${image}" >/dev/null
 qual_on_exit "docker rm -f '${app}'"
-qual_on_exit "docker logs '${app}' 2>&1 | qual_redact QUAL_PG_PASSWORD STELLAR_TESTNET_SOURCE_SECRET > '${out}/server.log'"
+qual_on_exit "docker logs '${app}' 2>&1 | qual_redact QUAL_PG_PASSWORD QUAL_STORAGE_ENCRYPTION_KEY QUAL_OPERATOR_ADMIN_PRIVATE_KEY QUAL_OPERATOR_READER_PRIVATE_KEY STELLAR_TESTNET_SOURCE_SECRET > '${out}/server.log'"
 url="http://127.0.0.1:${app_port}"
 qual_wait_http "${url}/ready" 90 || qual_die 2 "the server did not become ready (see ${out}/server.log)"
 
@@ -283,6 +317,12 @@ run_leg() {
     export QUAL_PROFILE="${profile}" QUAL_NETWORK="${network}" QUAL_PHASE="${phase}" QUAL_RUN_ID="${run_id}"
     export QUAL_OUT_DIR="${out}" QUAL_COORDINATOR_URL="${url}" QUAL_DEPLOYMENT_ID="${deployment_id}"
     export QUAL_IMAGE_REVISION="${revision}" QUAL_SCENARIOS="${scenarios[*]-}"
+    export QUAL_PG_CONTAINER="${pg}"
+    export QUAL_OPERATOR_ORIGIN="${operator_origin}"
+    export QUAL_OPERATOR_ADMIN_PUBLIC_KEY="${operator_admin_pub}"
+    export QUAL_OPERATOR_ADMIN_PRIVATE_KEY="${operator_admin_priv}"
+    export QUAL_OPERATOR_READER_PUBLIC_KEY="${operator_reader_pub}"
+    export QUAL_OPERATOR_READER_PRIVATE_KEY="${operator_reader_priv}"
     case "${network}" in
       stellar-*) export QUAL_STELLAR_NETWORK="${network}" ;;
       evm-*) export QUAL_EVM_CHAIN_ID="$(chain_id_of "${network}")" ;;

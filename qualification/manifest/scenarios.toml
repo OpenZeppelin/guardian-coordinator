@@ -169,6 +169,56 @@ actions = ["evm-expiry-rules"]
 step_budget = "30s"
 required = true
 
+# --- deterministic: storage encryption and operator surface -------------------
+
+[[scenario]]
+id = "det-storage-encryption"
+title = "Sensitive account and proposal columns are sealed at rest with an encryption marker and round-trip through the API"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["storage-encryption"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-storage-encryption-after-restart"
+title = "Encrypted proposals and their bundles decrypt cleanly after a server restart"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+phase = "post-restart"
+restart_of = "det-storage-encryption"
+actions = ["storage-encryption-survives-restart"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-operator-pause-audit"
+title = "Operator allowlist, RBAC, Origin check, pause/unpause gating signer mutations, and audit persistence"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+actions = ["operator-pause-audit"]
+step_budget = "60s"
+required = true
+
+[[scenario]]
+id = "det-operator-after-restart"
+title = "Operator session and audit entries survive a server restart, pause stays effective, and logout revokes the session"
+profile = "deterministic"
+sdk = "typescript"
+runtime = "server-side"
+networks = ["evm-anvil"]
+phase = "post-restart"
+restart_of = "det-operator-pause-audit"
+actions = ["operator-survives-restart"]
+step_budget = "60s"
+required = true
+
 # --- live ---------------------------------------------------------------------
 
 [[scenario]]

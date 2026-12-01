@@ -17,7 +17,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use coordinator_network_api::secret::SecretString;
 use diesel::prelude::*;
-use diesel_async::RunQueryDsl;
+use diesel_async::scoped_futures::ScopedFutureExt;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use guardian_storage_encryption::{
     Aes256GcmCipher, EncryptionMarker, KeySettings, KeySource, MarkerStore, StorageCipher,
     StorageKeyProvider, apply_startup_guard,
@@ -33,6 +34,7 @@ pub const ENV_KEY_FILE: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE";
 pub const ENV_SECRET_ID: &str = "GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID";
 pub const DEFAULT_KID: &str = "k1";
 const MARKER_KEY: &str = "encryption";
+pub(crate) const ENCRYPTION_GUARD_LOCK_NAME: &str = "coordinator.storage:encryption-guard";
 
 /// A loaded set of storage encryption keys.
 pub type KeyProvider = Arc<dyn StorageKeyProvider>;
@@ -178,32 +180,18 @@ impl Aad<'_> {
     }
 }
 
-struct PgMarkerStore {
-    pool: PgPool,
-}
-
-impl PgMarkerStore {
-    async fn conn(
-        &self,
-    ) -> Result<
-        diesel_async::pooled_connection::deadpool::Object<diesel_async::AsyncPgConnection>,
-        String,
-    > {
-        self.pool
-            .get()
-            .await
-            .map_err(|error| format!("cannot reach the database: {error}"))
-    }
+struct PgMarkerStore<'a> {
+    conn: tokio::sync::Mutex<&'a mut AsyncPgConnection>,
 }
 
 #[async_trait]
-impl MarkerStore for PgMarkerStore {
+impl MarkerStore for PgMarkerStore<'_> {
     async fn read_encryption_marker(&self) -> Result<Option<EncryptionMarker>, String> {
-        let mut conn = self.conn().await?;
+        let mut conn = self.conn.lock().await;
         let value: Option<Value> = storage_metadata::table
             .filter(storage_metadata::key.eq(MARKER_KEY))
             .select(storage_metadata::value)
-            .first(&mut conn)
+            .first(&mut **conn)
             .await
             .optional()
             .map_err(|error| format!("cannot read the storage encryption marker: {error}"))?;
@@ -216,7 +204,7 @@ impl MarkerStore for PgMarkerStore {
     }
 
     async fn write_encryption_marker(&self, marker: &EncryptionMarker) -> Result<(), String> {
-        let mut conn = self.conn().await?;
+        let mut conn = self.conn.lock().await;
         let value = serde_json::to_value(marker).map_err(|error| error.to_string())?;
         // A concurrent first start may have written it already; that marker wins
         // and the next start checks it.
@@ -226,35 +214,67 @@ impl MarkerStore for PgMarkerStore {
                 storage_metadata::value.eq(value),
             ))
             .on_conflict_do_nothing()
-            .execute(&mut conn)
+            .execute(&mut **conn)
             .await
             .map(|_| ())
             .map_err(|error| format!("cannot write the storage encryption marker: {error}"))
     }
 
     async fn has_payload_records(&self) -> Result<bool, String> {
-        let mut conn = self.conn().await?;
+        let mut conn = self.conn.lock().await;
         let accounts: bool = diesel::select(diesel::dsl::exists(
             accounts::table.select(accounts::account_id),
         ))
-        .get_result(&mut conn)
+        .get_result(&mut **conn)
         .await
         .map_err(|error| error.to_string())?;
         let proposals: bool = diesel::select(diesel::dsl::exists(
             proposals::table.select(proposals::instance_id),
         ))
-        .get_result(&mut conn)
+        .get_result(&mut **conn)
         .await
         .map_err(|error| error.to_string())?;
         Ok(accounts || proposals)
     }
 }
 
+struct GuardError(String);
+
+impl From<diesel::result::Error> for GuardError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self(format!("cannot prepare storage encryption: {error}"))
+    }
+}
+
 /// Runs the startup guard and returns the column cipher to use. Call after
 /// migrations and before serving.
 pub async fn prepare(pool: &PgPool, provider: Option<KeyProvider>) -> Result<ColumnCipher, String> {
-    let store = PgMarkerStore { pool: pool.clone() };
-    apply_startup_guard(&store, provider.as_deref()).await?;
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|error| format!("cannot reach the database: {error}"))?;
+    let key = crate::sweep::lock_key(ENCRYPTION_GUARD_LOCK_NAME);
+    // Serialize the marker check, emptiness probe and marker write across
+    // replicas starting together against a fresh database.
+    conn.transaction::<_, GuardError, _>(|conn| {
+        let provider = provider.as_deref();
+        async move {
+            diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
+                .bind::<diesel::sql_types::BigInt, _>(key)
+                .execute(conn)
+                .await?;
+            let store = PgMarkerStore {
+                conn: tokio::sync::Mutex::new(conn),
+            };
+            apply_startup_guard(&store, provider)
+                .await
+                .map_err(GuardError)?;
+            Ok(())
+        }
+        .scope_boxed()
+    })
+    .await
+    .map_err(|error| error.0)?;
     Ok(match provider {
         Some(provider) => ColumnCipher::new(provider),
         None => ColumnCipher::plaintext(),

@@ -314,7 +314,11 @@ load balancer's 60-second idle timeout, and the sweep interval within 60 to
 
 ## Not covered yet
 
-- DNS: point the API hostname at the `load_balancer_dns_name` output.
+- DNS: point the API hostname at the `load_balancer_dns_name` output. Because
+  session cookies are `SameSite=Strict`, the API hostname must be same-site
+  with every browser client origin (for example `coordinator.example.com` and
+  `app.example.com`) and with any web operator console origin listed in
+  `operators.origins`.
 - The TLS certificate: `certificate_arn` is an ACM certificate for that
   hostname, issued and validated outside the stack.
 - A CDN, and the WAF rules themselves: the stack attaches a web ACL

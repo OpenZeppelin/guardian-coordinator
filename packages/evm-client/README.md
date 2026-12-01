@@ -54,6 +54,33 @@ app and the coordinator are on the same site (registrable domain, for example
 both under `openzeppelin.com`). An app on another site can call the API but
 cannot keep a session.
 
+### Which deployment id to pass
+
+The deployment id names one coordinator deployment. The operator sets it
+(`GUARDIAN_DEPLOYMENT_ID`), by convention to the deployment's public host name,
+and publishes it with the URL: for example `https://coordinator.example.org`
+with the deployment id `coordinator.example.org`. Staging and production must have
+different ids.
+
+The id is part of every login message the user signs. Before the signer is
+called, the client checks that the challenge names `expectedDeploymentId` and
+throws `challenge_mismatch` if it does not, so a signature made for one
+deployment never opens a session on another, and a server that relays another
+deployment's challenge is caught before the user is asked to sign.
+
+Put the id in the app's own configuration, next to the URL, one per
+environment. Do not read it from the server: `status()` reports it, but a
+server that relays challenges would report the id that matches them, so the
+check would pass. With the host-name convention the app can derive it from its
+own configured URL:
+
+```ts
+const url = 'https://coordinator.example.org';
+const expectedDeploymentId = new URL(url).hostname;
+```
+
+`null` turns the check off; use it only in local development.
+
 ## Sign in
 
 `login` asks the coordinator for a challenge, checks it, passes the EIP-712

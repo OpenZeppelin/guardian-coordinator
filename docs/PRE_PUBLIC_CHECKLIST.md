@@ -104,6 +104,16 @@ which is usual for an open project, but they are written as internal notes.
       public badge API) runs only then.
 - [ ] Set branch protection and required reviews on `main`, and turn on
       GitHub secret scanning and push protection.
+- [ ] Add a tag ruleset protecting `v*` tags (no updates or deletions),
+      create the `release` GitHub environment with required reviewers, and
+      register npm trusted publishers for
+      `@openzeppelin/guardian-coordinator-stellar-client` and
+      `@openzeppelin/guardian-coordinator-evm-client`. Run `publish-npm.yml`
+      in dry-run mode before cutting the first `v*` tag.
+- [ ] Run the qualification suite and negative controls on the release
+      commit (`qualification/stack/run.sh --profile deterministic`,
+      `--profile live` on `stellar-testnet` and `evm-sepolia-fork`, and
+      `qualification/controls/run.sh` to confirm no control patch went stale).
 - [ ] Decide whether naming guardian-workflows in `docs/DEPLOY.md` is fine
       (it reveals only that a private deploy repository exists).
 
