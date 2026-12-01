@@ -28,6 +28,17 @@ const client = new GuardianStellarClient({
 explicitly; the challenge's deployment id must still be well formed. Requests
 time out after `timeoutMs` (default 10,000) and are never retried.
 
+Every method takes an optional last argument `{ signal, timeoutMs }` (for
+`login`, the same object that holds `expectedNetworkPassphrase`). `signal` is an
+`AbortSignal`: when it fires, the call fails with `aborted`, for example when a
+component unmounts or the user switches account. `timeoutMs` overrides the
+client's timeout for that call.
+
+```ts
+const controller = new AbortController();
+const proposals = await client.listProposals(accountId, { signal: controller.signal });
+```
+
 In a browser the session cookie lives in the browser's cookie store. In Node the
 client keeps its own cookie jar, one per client instance.
 
@@ -99,7 +110,8 @@ challenge before anything is sent.
 
 Logging in a second signer of the same network adds it to the same session.
 `logout(network, signerId)` removes one signer; `logout(network)` ends the
-session for all of them.
+session for all of them. `logout(network, { signerId, signal })` is the same
+call with options.
 
 ### When login throws `session_changed`
 
@@ -147,7 +159,7 @@ const proposal = await client.createProposal({
   accountId,
   signerId,
   contextRuleId: 0,
-  nonce: '1234567890123',
+  nonce: '1234567890123', // or a bigint
   signatureExpirationLedger: 5300000,
   authDigest,
   authEntryXdr,
@@ -197,7 +209,7 @@ signerId)` returns a raw challenge, and `accountId(network, address)` is
 | Class | When | Fields |
 |---|---|---|
 | `GuardianStellarHttpError` | the coordinator answered with a non-2xx status | `status`, `statusText`, `code`, `rawCode`, `message`, `meta`, `body` |
-| `GuardianStellarClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout` or `network_error` |
+| `GuardianStellarClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout`, `aborted` or `network_error` |
 
 `code` on an HTTP error is the wire code in normalized spelling
 (`GUARDIAN_ACCOUNT_PAUSED` becomes `account_paused`), or `null` for a code the

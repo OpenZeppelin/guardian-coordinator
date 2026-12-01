@@ -1,5 +1,12 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Transport, withLock } from '@openzeppelin/guardian-coordinator-client-core';
+import {
+  checkClientOptions,
+  collectPages,
+  requireSuccess,
+  sessionLockName as lockName,
+  Transport,
+  withLock,
+} from '@openzeppelin/guardian-coordinator-client-core';
 
 import { toBase64, toHex, utf8 } from './encoding.js';
 import {
@@ -16,24 +23,26 @@ import {
   parseRegistration,
   parseSession,
   parseStatus,
-  requireSuccess,
 } from './parse.js';
 import { buildStellarSessionMessage } from './session.js';
 import type {
+  ConfigureStellarAccountRequest,
   CreateStellarProposalRequest,
   ExecutableStellarProposal,
   GuardianStatus,
+  RequestOptions,
   StellarAccountRegistration,
   StellarProposal,
   StellarSession,
   StellarSessionChallenge,
+  StellarLoginOptions,
+  StellarLogoutOptions,
   StellarSessionSigner,
   StellarSignatureInput,
 } from './types.js';
 import {
   arg,
   challengeProblem,
-  DEPLOYMENT_ID,
   field,
   hexArg,
   isArray,
@@ -57,31 +66,14 @@ export interface GuardianStellarClientOptions {
 }
 
 export function sessionLockName(network: string): string {
-  return `guardian-coordinator:stellar:${network}`;
+  return lockName('stellar', network);
 }
 
 const accountIdArg = (value: unknown, name = 'accountId'): string =>
   arg(value, (v): v is string => isString(v) && parseAccountId(v) !== null, name);
 
-const MAX_LIST_PAGES = 1000;
-
 function query(accountId: string): string {
   return new URLSearchParams({ account_id: accountId }).toString();
-}
-
-function requireHttpUrl(value: unknown): void {
-  let url: URL | null = null;
-  try {
-    url = new URL(String(value));
-  } catch {
-    url = null;
-  }
-  if (typeof value !== 'string' || url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
-    invalidArgument('guardianUrl must be an absolute http or https URL');
-  }
-  if (value.includes('?') || value.includes('#') || url.username !== '' || url.password !== '') {
-    invalidArgument('guardianUrl must not have a query, fragment or credentials');
-  }
 }
 
 function signatureFor(signerId: string, signature: StellarSignatureInput): { kind: string; value: string } {
@@ -98,64 +90,65 @@ export class GuardianStellarClient {
   private readonly transport: Transport;
 
   constructor(opts: GuardianStellarClientOptions) {
-    if (opts === null || typeof opts !== 'object') invalidArgument('options are required');
-    requireHttpUrl(opts.guardianUrl);
-    if (!('expectedDeploymentId' in opts) || opts.expectedDeploymentId === undefined) {
-      invalidArgument('expectedDeploymentId is required; pass null to turn the check off');
-    }
-    if (opts.expectedDeploymentId !== null && !DEPLOYMENT_ID.test(opts.expectedDeploymentId)) {
-      invalidArgument('expectedDeploymentId is not a deployment id');
-    }
-    const timeoutMs = opts.timeoutMs ?? 10_000;
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) invalidArgument('timeoutMs must be a positive integer');
+    const checked = checkClientOptions(opts, 'guardianUrl', invalidArgument);
     this.transport = new Transport({
-      baseUrl: opts.guardianUrl,
-      timeoutMs,
-      fetch: opts.fetch ?? globalThis.fetch.bind(globalThis),
+      baseUrl: checked.baseUrl,
+      timeoutMs: checked.timeoutMs,
+      fetch: checked.fetch,
       errors: {
         http: (status, statusText, body) => new GuardianStellarHttpError(status, statusText, body),
         client: (code, message) => new GuardianStellarClientError(code, message),
       },
     });
     this.guardianUrl = this.transport.baseUrl;
-    this.expectedDeploymentId = opts.expectedDeploymentId;
+    this.expectedDeploymentId = checked.expectedDeploymentId;
   }
 
-  async status(): Promise<GuardianStatus> {
-    return parseStatus(await this.transport.request('GET', '/status'));
+  async status(options?: RequestOptions): Promise<GuardianStatus> {
+    return parseStatus(await this.transport.request('GET', '/status', undefined, options));
   }
 
   accountId(network: string, accountAddress: string): string {
     return stellarAccountId(network, accountAddress);
   }
 
-  async challenge(network: string, signerId: string): Promise<StellarSessionChallenge> {
-    const challenge = await this.fetchChallenge(network, signerId);
+  async challenge(network: string, signerId: string, options?: RequestOptions): Promise<StellarSessionChallenge> {
+    const challenge = await this.fetchChallenge(network, signerId, options);
     const problem = challengeProblem(challenge);
     if (problem !== null) invalidResponse(problem);
     return challenge;
   }
 
-  private async fetchChallenge(network: string, signerId: string): Promise<StellarSessionChallenge> {
-    const body = await this.transport.request('POST', '/stellar/auth/challenge', {
-      network: arg(network, isNetwork, 'network'),
-      signer_id: signerIdArg(signerId, 'signerId'),
-    });
+  private async fetchChallenge(network: string, signerId: string, options?: RequestOptions): Promise<StellarSessionChallenge> {
+    const body = await this.transport.request(
+      'POST',
+      '/stellar/auth/challenge',
+      {
+        network: arg(network, isNetwork, 'network'),
+        signer_id: signerIdArg(signerId, 'signerId'),
+      },
+      options,
+    );
     return parseChallenge(body);
   }
 
-  async login(signer: StellarSessionSigner, opts?: { expectedNetworkPassphrase?: string }): Promise<StellarSession> {
+  async login(signer: StellarSessionSigner, opts?: StellarLoginOptions): Promise<StellarSession> {
     if (signer === null || typeof signer !== 'object') invalidArgument('signer is required');
     const network = arg(signer.network, isNetwork, 'signer.network');
     const signerId = signerIdArg(signer.signerId, 'signer.signerId');
     if (!SIGNER_KINDS.has(signer.kind)) invalidArgument('signer.kind must be ed25519, webauthn or delegated');
     if (signerIdKind(signerId) !== signer.kind) invalidArgument(`signer.signerId is not the id of a ${signer.kind} signer`);
     if (typeof signer.signSessionMessage !== 'function') invalidArgument('signer.signSessionMessage is required');
+    this.transport.checkOptions(opts);
+    const request: RequestOptions = {
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    };
     const expectedPassphrase = opts?.expectedNetworkPassphrase;
     if (expectedPassphrase !== undefined && typeof expectedPassphrase !== 'string') {
       invalidArgument('expectedNetworkPassphrase must be a string');
     }
-    const challenge = await this.fetchChallenge(network, signerId);
+    const challenge = await this.fetchChallenge(network, signerId, request);
     this.checkChallenge(challenge, network, signerId, expectedPassphrase);
     const message = buildStellarSessionMessage(challenge);
     const proof = await signer.signSessionMessage(message);
@@ -163,12 +156,17 @@ export class GuardianStellarClient {
     const fixed = FIXED_PROOF_LENGTH[signer.kind];
     if (fixed !== undefined && proof.length !== fixed) invalidArgument(`a ${signer.kind} proof must be ${fixed} bytes`);
     const body = await withLock(sessionLockName(network), () =>
-      this.transport.request('POST', '/stellar/auth/verify', {
-        network,
-        signer_id: signerId,
-        nonce: challenge.nonce,
-        proof: { kind: signer.kind, value: toBase64(proof) },
-      }),
+      this.transport.request(
+        'POST',
+        '/stellar/auth/verify',
+        {
+          network,
+          signer_id: signerId,
+          nonce: challenge.nonce,
+          proof: { kind: signer.kind, value: toBase64(proof) },
+        },
+        request,
+      ),
     );
     const session = parseSession(body);
     if (
@@ -182,39 +180,65 @@ export class GuardianStellarClient {
     return session;
   }
 
-  async logout(network: string, signerId?: string): Promise<void> {
+  /**
+   * Ends the session on `network`, or only one signer's part of it:
+   * `logout(network, signerId?, options?)` or `logout(network, { signerId?, signal?, timeoutMs? })`.
+   */
+  async logout(network: string, signerId?: string, options?: RequestOptions): Promise<void>;
+  async logout(network: string, options?: StellarLogoutOptions): Promise<void>;
+  async logout(network: string, signerIdOrOptions?: string | StellarLogoutOptions, options?: RequestOptions): Promise<void> {
+    let signerId: unknown = signerIdOrOptions;
+    let request = options;
+    if (Array.isArray(signerIdOrOptions)) invalidArgument('the second argument must be a signer id or an options object');
+    if (signerIdOrOptions !== null && typeof signerIdOrOptions === 'object') {
+      if (options !== undefined) invalidArgument('pass options either as the second or the third argument');
+      ({ signerId, ...request } = signerIdOrOptions);
+    }
     const body = {
       network: arg(network, isNetwork, 'network'),
       ...(signerId === undefined ? {} : { signer_id: signerIdArg(signerId, 'signerId') }),
     };
-    requireSuccess(await withLock(sessionLockName(body.network), () => this.transport.request('POST', '/stellar/auth/logout', body)));
-  }
-
-  async configure(req: { network: string; accountAddress: string; signerId: string }): Promise<StellarAccountRegistration> {
-    if (req === null || typeof req !== 'object') invalidArgument('request is required');
-    return parseRegistration(
-      await this.transport.request('POST', '/stellar/accounts', {
-        network: arg(req.network, isNetwork, 'network'),
-        account_address: arg(req.accountAddress, (v): v is string => isString(v) && isContractAddress(v), 'accountAddress'),
-        signer_id: signerIdArg(req.signerId, 'signerId'),
-      }),
+    requireSuccess(
+      await withLock(sessionLockName(body.network), () => this.transport.request('POST', '/stellar/auth/logout', body, request)),
+      invalidResponse,
     );
   }
 
-  async createProposal(req: CreateStellarProposalRequest): Promise<StellarProposal> {
+  async configure(req: ConfigureStellarAccountRequest, options?: RequestOptions): Promise<StellarAccountRegistration> {
+    if (req === null || typeof req !== 'object') invalidArgument('request is required');
+    return parseRegistration(
+      await this.transport.request(
+        'POST',
+        '/stellar/accounts',
+        {
+          network: arg(req.network, isNetwork, 'network'),
+          account_address: arg(req.accountAddress, (v): v is string => isString(v) && isContractAddress(v), 'accountAddress'),
+          signer_id: signerIdArg(req.signerId, 'signerId'),
+        },
+        options,
+      ),
+    );
+  }
+
+  async createProposal(req: CreateStellarProposalRequest, options?: RequestOptions): Promise<StellarProposal> {
     if (req === null || typeof req !== 'object') invalidArgument('request is required');
     return parseProposal(
-      await this.transport.request('POST', '/stellar/proposals', {
-        account_id: accountIdArg(req.accountId),
-        signer_id: signerIdArg(req.signerId, 'signerId'),
-        context_rule_id: arg(req.contextRuleId, isU32, 'contextRuleId'),
-        nonce: arg(req.nonce, isInt64Decimal, 'nonce'),
-        signature_expiration_ledger: arg(req.signatureExpirationLedger, isU32, 'signatureExpirationLedger'),
-        auth_digest: hexArg(req.authDigest, 'authDigest'),
-        auth_entry_xdr: arg(req.authEntryXdr, isNonEmptyBase64, 'authEntryXdr'),
-        payload: arg(req.payload, isString, 'payload'),
-        signature: signatureFor(req.signerId, req.signature),
-      }),
+      await this.transport.request(
+        'POST',
+        '/stellar/proposals',
+        {
+          account_id: accountIdArg(req.accountId),
+          signer_id: signerIdArg(req.signerId, 'signerId'),
+          context_rule_id: arg(req.contextRuleId, isU32, 'contextRuleId'),
+          nonce: arg(typeof req.nonce === 'bigint' ? req.nonce.toString() : req.nonce, isInt64Decimal, 'nonce'),
+          signature_expiration_ledger: arg(req.signatureExpirationLedger, isU32, 'signatureExpirationLedger'),
+          auth_digest: hexArg(req.authDigest, 'authDigest'),
+          auth_entry_xdr: arg(req.authEntryXdr, isNonEmptyBase64, 'authEntryXdr'),
+          payload: arg(req.payload, isString, 'payload'),
+          signature: signatureFor(req.signerId, req.signature),
+        },
+        options,
+      ),
     );
   }
 
@@ -222,28 +246,24 @@ export class GuardianStellarClient {
    * Every active proposal of the account visible to the session, following
    * `next_cursor` across pages until it is null.
    */
-  async listProposals(accountId: string): Promise<StellarProposal[]> {
+  async listProposals(accountId: string, options?: RequestOptions): Promise<StellarProposal[]> {
     const id = accountIdArg(accountId);
-    const out: StellarProposal[] = [];
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    for (let page = 0; page < MAX_LIST_PAGES; page++) {
-      const params = new URLSearchParams({ account_id: id });
-      if (cursor !== null) params.set('cursor', cursor);
-      const body = await this.transport.request('GET', `/stellar/proposals?${params}`);
-      out.push(...field(body, 'proposals', isArray).map(parseProposal));
-      const next = (body as Record<string, unknown>)['next_cursor'];
-      if (next === undefined || next === null) return out;
-      if (!isString(next) || seen.has(next)) invalidResponse('response field next_cursor is malformed or repeats');
-      seen.add(next);
-      cursor = next;
-    }
-    invalidResponse(`the proposal list did not end within ${MAX_LIST_PAGES} pages`);
+    return collectPages(
+      (cursor) => {
+        const params = new URLSearchParams({ account_id: id });
+        if (cursor !== null) params.set('cursor', cursor);
+        return this.transport.request('GET', `/stellar/proposals?${params}`, undefined, options);
+      },
+      (body) => field(body, 'proposals', isArray).map(parseProposal),
+      invalidResponse,
+    );
   }
 
-  async getProposal(accountId: string, proposalId: string): Promise<StellarProposal> {
+  async getProposal(accountId: string, proposalId: string, options?: RequestOptions): Promise<StellarProposal> {
     const id = hexArg(proposalId, 'proposalId');
-    return parseProposal(await this.transport.request('GET', `/stellar/proposals/${id}?${query(accountIdArg(accountId))}`));
+    return parseProposal(
+      await this.transport.request('GET', `/stellar/proposals/${id}?${query(accountIdArg(accountId))}`, undefined, options),
+    );
   }
 
   async approveProposal(
@@ -251,31 +271,52 @@ export class GuardianStellarClient {
     proposalId: string,
     signerId: string,
     signature: StellarSignatureInput,
+    options?: RequestOptions,
   ): Promise<StellarProposal> {
     const id = hexArg(proposalId, 'proposalId');
     return parseProposal(
-      await this.transport.request('POST', `/stellar/proposals/${id}/approve`, {
-        account_id: accountIdArg(accountId),
-        signer_id: signerIdArg(signerId, 'signerId'),
-        signature: signatureFor(signerId, signature),
-      }),
+      await this.transport.request(
+        'POST',
+        `/stellar/proposals/${id}/approve`,
+        {
+          account_id: accountIdArg(accountId),
+          signer_id: signerIdArg(signerId, 'signerId'),
+          signature: signatureFor(signerId, signature),
+        },
+        options,
+      ),
     );
   }
 
-  async getExecutableProposal(accountId: string, proposalId: string): Promise<ExecutableStellarProposal> {
+  async getExecutableProposal(
+    accountId: string,
+    proposalId: string,
+    options?: RequestOptions,
+  ): Promise<ExecutableStellarProposal> {
     const id = hexArg(proposalId, 'proposalId');
     return parseBundle(
-      await this.transport.request('GET', `/stellar/proposals/${id}/executable?${query(accountIdArg(accountId))}`),
+      await this.transport.request(
+        'GET',
+        `/stellar/proposals/${id}/executable?${query(accountIdArg(accountId))}`,
+        undefined,
+        options,
+      ),
     );
   }
 
-  async cancelProposal(accountId: string, proposalId: string, signerId: string): Promise<void> {
+  async cancelProposal(accountId: string, proposalId: string, signerId: string, options?: RequestOptions): Promise<void> {
     const id = hexArg(proposalId, 'proposalId');
     requireSuccess(
-      await this.transport.request('POST', `/stellar/proposals/${id}/cancel`, {
-        account_id: accountIdArg(accountId),
-        signer_id: signerIdArg(signerId, 'signerId'),
-      }),
+      await this.transport.request(
+        'POST',
+        `/stellar/proposals/${id}/cancel`,
+        {
+          account_id: accountIdArg(accountId),
+          signer_id: signerIdArg(signerId, 'signerId'),
+        },
+        options,
+      ),
+      invalidResponse,
     );
   }
 

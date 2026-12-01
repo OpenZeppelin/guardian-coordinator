@@ -8,8 +8,17 @@ export interface CoordinatorNetworkHealth {
   observedAt: string | null;
   lastSuccessAt: string | null;
   observationAgeMs: number | null;
+  /** Null until the network has been observed. */
   rpcUrlsUsable: number | null;
   rpcUrlsTotal: number | null;
+}
+
+/** Per-call options every method takes last. */
+export interface RequestOptions {
+  /** Cancels the call; it then fails with the client error code `aborted`. */
+  signal?: AbortSignal;
+  /** Overrides the client's `timeoutMs` for this call. */
+  timeoutMs?: number;
 }
 
 export interface CoordinatorEvmDomainStatus {
@@ -121,7 +130,33 @@ export interface CreateEvmProposalRequest {
   nonce: string | bigint;
   ttlSeconds: number;
   payload: string;
-  signature: string;
+  /** A 65-byte ECDSA signature of `userOpHash`, as hex or as `{ kind: 'ecdsa', value }`. */
+  signature: string | EvmSignatureInput;
+}
+
+/** The wire form of a proposal signature. Only `ecdsa` exists today; other kinds will be added here. */
+export interface EvmSignatureInput {
+  kind: 'ecdsa';
+  value: string;
+}
+
+export interface ApproveEvmProposalRequest {
+  accountId: string;
+  proposalId: string;
+  signerId: string;
+  signature: string | EvmSignatureInput;
+}
+
+export interface CancelEvmProposalRequest {
+  accountId: string;
+  proposalId: string;
+  signerId: string;
+}
+
+export interface EvmLogoutRequest {
+  chainId: number;
+  /** Ends only this signer's part of the session; omit to end the whole session. */
+  signerId?: string;
 }
 
 export interface RegisterEvmAccountRequest {

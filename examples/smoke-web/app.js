@@ -65,7 +65,7 @@ const stellarLogin = (signer) =>
 const evmLogin = (signer) =>
   recoverSession(
     () => evm.login(signer, E.chainId),
-    () => evm.logout(E.chainId),
+    () => evm.logout({ chainId: E.chainId }),
   );
 
 const state = { stellarProposal: null, passkeyProposal: null, walletProposal: null, threeProposal: null, evmProposal: null };
@@ -631,7 +631,7 @@ const actions = {
   },
   async 'evm-approve'() {
     const p = needs(state.evmProposal, 'EVM');
-    show('approved', await evm.approveProposal(evmAccount, p.proposalId, E.signers[1], await evmHashSignature(1, p.userOpHash)));
+    show('approved', await evm.approveProposal({ accountId: evmAccount, proposalId: p.proposalId, signerId: E.signers[1], signature: await evmHashSignature(1, p.userOpHash) }));
   },
   async 'evm-list'() {
     show('proposals', await evm.listProposals(evmAccount));
@@ -640,12 +640,12 @@ const actions = {
     show('bundle', await evm.getExecutableProposal(evmAccount, needs(state.evmProposal, 'EVM').proposalId));
   },
   async 'evm-cancel'() {
-    await evm.cancelProposal(evmAccount, needs(state.evmProposal, 'EVM').proposalId, E.signers[0]);
+    await evm.cancelProposal({ accountId: evmAccount, proposalId: needs(state.evmProposal, 'EVM').proposalId, signerId: E.signers[0] });
     write('cancelled');
     state.evmProposal = null;
   },
   async 'evm-logout'() {
-    await evm.logout(E.chainId);
+    await evm.logout({ chainId: E.chainId });
     write('logged out of EVM');
   },
   async 'evm-flow'() {

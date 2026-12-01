@@ -12,11 +12,29 @@ export type StellarSignatureInput =
   | { kind: 'webauthn'; sigData: Uint8Array }
   | { kind: 'delegated'; delegatedAuthEntryXdr: string };
 
+export interface ConfigureStellarAccountRequest {
+  network: string;
+  accountAddress: string;
+  signerId: string;
+}
+
+export interface StellarLoginOptions extends RequestOptions {
+  /** Fail before signing when the challenge names another network passphrase. */
+  expectedNetworkPassphrase?: string;
+}
+
+/** The options form of `logout(network, options)`. */
+export interface StellarLogoutOptions extends RequestOptions {
+  /** Ends only this signer's part of the session; omit to end the whole session. */
+  signerId?: string;
+}
+
 export interface CreateStellarProposalRequest {
   accountId: string;
   signerId: string;
   contextRuleId: number;
-  nonce: string;
+  /** An int64, as a decimal string or a bigint. */
+  nonce: string | bigint;
   signatureExpirationLedger: number;
   authDigest: string;
   authEntryXdr: string;
@@ -40,8 +58,17 @@ export interface GuardianNetworkHealth {
   observedAt: string | null;
   lastSuccessAt: string | null;
   observationAgeMs: number | null;
+  /** Null until the network has been observed. */
   rpcUrlsUsable: number | null;
   rpcUrlsTotal: number | null;
+}
+
+/** Per-call options every method takes last. */
+export interface RequestOptions {
+  /** Cancels the call; it then fails with the client error code `aborted`. */
+  signal?: AbortSignal;
+  /** Overrides the client's `timeoutMs` for this call. */
+  timeoutMs?: number;
 }
 
 export interface GuardianStellarDomainStatus {

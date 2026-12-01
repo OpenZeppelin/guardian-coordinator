@@ -64,6 +64,7 @@ export type ClientErrorCode =
   | 'invalid_response'
   | 'challenge_mismatch'
   | 'timeout'
+  | 'aborted'
   | 'network_error';
 
 export class CoordinatorClientError extends Error {

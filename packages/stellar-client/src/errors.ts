@@ -78,6 +78,7 @@ export type GuardianStellarClientErrorCode =
   | 'invalid_response'
   | 'challenge_mismatch'
   | 'timeout'
+  | 'aborted'
   | 'network_error';
 
 export class GuardianStellarClientError extends Error {

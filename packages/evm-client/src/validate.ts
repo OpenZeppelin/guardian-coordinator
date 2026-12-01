@@ -17,25 +17,30 @@ function argument(condition: boolean, message: string): void {
   }
 }
 
+export function requireObject(value: unknown, field: string): void {
+  argument(value !== null && typeof value === 'object' && !Array.isArray(value), `${field} is required`);
+}
+
 export function normalizeAddress(value: string, field = 'address'): Address {
+  argument(typeof value === 'string', `${field} must be a 20-byte hex address`);
   const lower = value.toLowerCase();
   argument(ADDRESS.test(lower), `${field} must be a 20-byte hex address`);
   return lower as Address;
 }
 
 export function requireHash(value: string, field: string): Hex {
-  argument(HASH.test(value), `${field} must be 32 bytes of lowercase hex with 0x`);
+  argument(typeof value === 'string' && HASH.test(value), `${field} must be 32 bytes of lowercase hex with 0x`);
   return value as Hex;
 }
 
 export function requireSignature(value: string, field: string): Hex {
-  argument(SIGNATURE.test(value), `${field} must be a 65-byte hex signature`);
+  argument(typeof value === 'string' && SIGNATURE.test(value), `${field} must be a 65-byte hex signature`);
   return value as Hex;
 }
 
 export function requireNonce(value: string | bigint): string {
   const text = typeof value === 'bigint' ? value.toString() : value;
-  argument(DECIMAL.test(text) && BigInt(text) <= MAX_UINT256, 'nonce must be a uint256 decimal');
+  argument(typeof text === 'string' && DECIMAL.test(text) && BigInt(text) <= MAX_UINT256, 'nonce must be a uint256 decimal');
   return text;
 }
 

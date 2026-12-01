@@ -1,4 +1,4 @@
-export { CoordinatorEvmClient, DOMAIN_NAME, DOMAIN_VERSION, eip1193Signer } from './client.js';
+export { CoordinatorEvmClient, DOMAIN_NAME, DOMAIN_VERSION, eip1193Signer, evmAccountId } from './client.js';
 export type { CoordinatorEvmClientOptions } from './client.js';
 export {
   COORDINATOR_EVM_ERROR_CODES,

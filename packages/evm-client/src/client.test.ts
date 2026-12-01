@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
-import { COORDINATOR_EVM_ERROR_CODES, CoordinatorClientError, CoordinatorEvmClient, CoordinatorHttpError, normalizeErrorCode } from './index.js';
+import {
+  COORDINATOR_EVM_ERROR_CODES,
+  CoordinatorClientError,
+  CoordinatorEvmClient,
+  CoordinatorHttpError,
+  evmAccountId,
+  normalizeErrorCode,
+} from './index.js';
 import type { EvmSigner } from './types.js';
 
 const WALLET = '0x7564105e977516c53be337314c7e53838967bdac';
@@ -141,11 +148,58 @@ describe('status and success answers', () => {
     expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'healthy', rpcUrlsUsable: null });
   });
 
+  it('reads a null rpc_urls_usable, as the server sends for a network not yet observed', async () => {
+    const fetch = vi.fn(async () =>
+      respond(200, {
+        status: 'ok',
+        version: '0.1.0',
+        git_commit: 'abc',
+        started_at: '2026-12-01T00:00:00Z',
+        uptime_seconds: 5,
+        domains: {
+          evm: {
+            deployment_id: 'coordinator.local',
+            session_ttl_seconds: 28800,
+            networks: [{ name: '31337', chain_id: 31337 }],
+            health: [
+              {
+                network: '31337',
+                status: 'unknown',
+                observed_at: null,
+                last_success_at: null,
+                observation_age_ms: null,
+                rpc_urls_usable: null,
+                rpc_urls_total: 2,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const status = await client.status();
+    expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'unknown', rpcUrlsUsable: null, rpcUrlsTotal: 2 });
+  });
+
+  it('answers invalid_argument, not TypeError, for missing or non-string arguments', async () => {
+    const fetch = vi.fn(async () => respond(200, {}));
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const any = <T>(v: unknown) => v as T;
+    await expect(client.login(any(null), 31337)).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.login(any({ address: WALLET }), 31337)).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.register(any(undefined))).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.createProposal(any(null))).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.challenge(31337, any(undefined))).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.logout({ chainId: 31337, signerId: any(7) })).rejects.toMatchObject({ code: 'invalid_argument' });
+    expect(() => client.accountId(31337, any(null))).toThrow(expect.objectContaining({ code: 'invalid_argument' }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('refuses a logout or cancel that does not answer success', async () => {
     const fetch = vi.fn(async () => respond(200, { success: false }));
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
-    await expect(client.logout(31337)).rejects.toMatchObject({ code: 'invalid_response' });
-    await expect(client.cancelProposal(ACCOUNT, `0x${'ab'.repeat(32)}`, WALLET)).rejects.toMatchObject({
+    await expect(client.logout({ chainId: 31337 })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.cancelProposal({ accountId: ACCOUNT, proposalId: `0x${'ab'.repeat(32)}`, signerId: WALLET })).rejects.toMatchObject({
       code: 'invalid_response',
     });
   });
@@ -207,7 +261,7 @@ describe('session recovery', () => {
     await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'session_changed' });
     expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify']);
     expect(wallet.calls).toBe(1);
-    await client.logout(31337);
+    await client.logout({ chainId: 31337 });
     const session = await client.login(wallet, 31337);
     expect(session.signerId).toBe(WALLET);
     expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify', '/evm/auth/logout', '/evm/auth/challenge', '/evm/auth/verify']);
@@ -240,7 +294,7 @@ describe('session recovery', () => {
       const fetch = vi.fn(async () => replies.shift()!);
       const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
       await client.login(signer(), 31337);
-      await client.logout(31337);
+      await client.logout({ chainId: 31337 });
       expect(names).toEqual(['guardian-coordinator:evm:31337', 'guardian-coordinator:evm:31337']);
     } finally {
       if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
@@ -334,9 +388,9 @@ describe('cookies', () => {
       return replies.shift()!;
     });
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
-    await client.logout(31337);
-    await client.logout(31337);
-    await client.logout(31337);
+    await client.logout({ chainId: 31337 });
+    await client.logout({ chainId: 31337 });
+    await client.logout({ chainId: 31337 });
     expect(seen).toEqual([undefined, 'guardian_evm_session_31337=abc', undefined]);
   });
 });
@@ -362,3 +416,76 @@ describe('constructor', () => {
     }
   });
 });
+
+describe('request objects and per-call options', () => {
+  const PROPOSAL = `0x${'ab'.repeat(32)}`;
+  const SIG = `0x${'11'.repeat(65)}`;
+
+  function capture() {
+    const bodies: unknown[] = [];
+    const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
+      return respond(409, { code: 'session_changed', message: 'stop here' });
+    });
+    return { bodies, fetch, client: new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch }) };
+  }
+
+  it('sends a hex signature and a { kind, value } signature the same way', async () => {
+    const { bodies, client } = capture();
+    await client.approveProposal({ accountId: ACCOUNT, proposalId: PROPOSAL, signerId: WALLET, signature: SIG }).catch(() => {});
+    await client
+      .approveProposal({ accountId: ACCOUNT, proposalId: PROPOSAL, signerId: WALLET, signature: { kind: 'ecdsa', value: SIG } })
+      .catch(() => {});
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(bodies[0]).toMatchObject({ signature: { kind: 'ecdsa', value: SIG } });
+  });
+
+  it('refuses an unknown signature kind and a positional call before sending anything', async () => {
+    const { fetch, client } = capture();
+    const bad = { kind: 'eip1271', value: SIG } as never;
+    await expect(client.approveProposal({ accountId: ACCOUNT, proposalId: PROPOSAL, signerId: WALLET, signature: bad })).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
+    await expect((client.cancelProposal as (...a: unknown[]) => Promise<void>)(ACCOUNT, PROPOSAL, WALLET)).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
+    await expect((client.logout as (...a: unknown[]) => Promise<void>)(31337)).rejects.toMatchObject({ code: 'invalid_argument' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('logs one signer out with { chainId, signerId }', async () => {
+    const { bodies, client } = capture();
+    await client.logout({ chainId: 31337, signerId: WALLET.toUpperCase().replace('0X', '0x') }).catch(() => {});
+    expect(bodies[0]).toEqual({ network: '31337', signer_id: WALLET });
+  });
+
+  it('fails with aborted when the caller signal has fired', async () => {
+    const { fetch, client } = capture();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(client.status({ signal: controller.signal })).rejects.toMatchObject({ code: 'aborted' });
+    await expect(client.getProposal(ACCOUNT, PROPOSAL, { signal: controller.signal })).rejects.toMatchObject({ code: 'aborted' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('exports evmAccountId as a standalone helper', () => {
+    expect(evmAccountId(1, WALLET.toUpperCase().replace('0X', '0x'))).toBe(ACCOUNT);
+  });
+
+  it('refuses a number nonce and an array request instead of sending them', async () => {
+    const { fetch, client } = capture();
+    const create = {
+      accountId: ACCOUNT,
+      signerId: WALLET,
+      userOpHash: PROPOSAL,
+      nonce: 42 as unknown as string,
+      ttlSeconds: 60,
+      payload: '{}',
+      signature: SIG,
+    };
+    await expect(client.createProposal(create)).rejects.toMatchObject({ code: 'invalid_argument' });
+    await expect(client.cancelProposal([] as never)).rejects.toMatchObject({ code: 'invalid_argument' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+

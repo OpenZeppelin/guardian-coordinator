@@ -145,7 +145,7 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
     expect(alone.signatures).toHaveLength(1);
     await expect(publicClient.simulateContract({ ...handleOps(signatureOf(alone)), account: bundler.account })).rejects.toThrow(/AA24/);
 
-    const approved = await cb.approveProposal(accountId, created.proposalId, b.address, await b.account.sign({ hash: userOpHash }));
+    const approved = await cb.approveProposal({ accountId, proposalId: created.proposalId, signerId: b.address, signature: await b.account.sign({ hash: userOpHash }) });
     expect(approved.signatures.map((s) => s.signerId).sort()).toEqual([a.address, b.address].sort());
     const bundle = await cb.getExecutableProposal(accountId, created.proposalId);
     expect(bundle.signatures).toHaveLength(2);

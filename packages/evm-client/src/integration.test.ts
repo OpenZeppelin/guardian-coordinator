@@ -61,8 +61,8 @@ describe.skipIf(!url)('against a running coordinator on Anvil', () => {
     expect(created.network).toBe('31337');
 
     const [rb, rd] = await Promise.all([
-      cb.approveProposal(accountId, created.proposalId, b.signer.address, await b.account.sign({ hash: userOpHash })),
-      cd.approveProposal(accountId, created.proposalId, d.signer.address, await d.account.sign({ hash: userOpHash })),
+      cb.approveProposal({ accountId, proposalId: created.proposalId, signerId: b.signer.address, signature: await b.account.sign({ hash: userOpHash }) }),
+      cd.approveProposal({ accountId, proposalId: created.proposalId, signerId: d.signer.address, signature: await d.account.sign({ hash: userOpHash }) }),
     ]);
     expect(Math.max(rb.signatures.length, rd.signatures.length)).toBe(3);
     expect(rb.signatures[0]).toMatchObject({ signerId: a.signer.address, kind: 'ecdsa' });
@@ -74,12 +74,12 @@ describe.skipIf(!url)('against a running coordinator on Anvil', () => {
     expect(bundle.proposalId).toBe(created.proposalId);
     expect((await cd.listProposals(accountId)).some((p) => p.proposalId === created.proposalId)).toBe(true);
 
-    const notOwner = await cb.cancelProposal(accountId, created.proposalId, b.signer.address).catch((e: unknown) => e);
+    const notOwner = await cb.cancelProposal({ accountId, proposalId: created.proposalId, signerId: b.signer.address }).catch((e: unknown) => e);
     expect((notOwner as CoordinatorHttpError).code).toBe('authorization_failed');
-    await ca.cancelProposal(accountId, created.proposalId, a.signer.address);
+    await ca.cancelProposal({ accountId, proposalId: created.proposalId, signerId: a.signer.address });
     const gone = await ca.getProposal(accountId, created.proposalId).catch((e: unknown) => e);
     expect((gone as CoordinatorHttpError).code).toBe('proposal_not_found');
-    await ca.logout(31337);
+    await ca.logout({ chainId: 31337 });
     const after = await ca.listProposals(accountId).catch((e: unknown) => e);
     expect((after as CoordinatorHttpError).code).toBe('authentication_failed');
   });

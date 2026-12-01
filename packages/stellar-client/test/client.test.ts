@@ -615,3 +615,40 @@ describe('listProposals paging', () => {
     await expect(client(looping).listProposals(ACCOUNT_ID)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 });
+
+describe('per-call options', () => {
+  it('accepts logout(network, { signerId }) and logout(network, signerId, options)', async () => {
+    const { fetch, calls } = stubFetch({ 'POST /stellar/auth/logout': () => ({ json: { success: true } }) });
+    const c = client(fetch);
+    await c.logout(NETWORK, { signerId: ED25519, timeoutMs: 5_000 });
+    await c.logout(NETWORK, ED25519, { timeoutMs: 5_000 });
+    await c.logout(NETWORK, {});
+    expect(calls.map((x) => x.body)).toEqual([
+      { network: NETWORK, signer_id: ED25519 },
+      { network: NETWORK, signer_id: ED25519 },
+      { network: NETWORK },
+    ]);
+    expect(await code((c.logout as (...a: unknown[]) => Promise<void>)(NETWORK, { signerId: ED25519 }, {}))).toBe('invalid_argument');
+    expect(await code(c.logout(NETWORK, [] as never))).toBe('invalid_argument');
+    expect(calls).toHaveLength(3);
+  });
+
+  it('passes the caller signal to every request and fails with aborted', async () => {
+    const { fetch } = stubFetch({ 'GET /stellar/proposals': () => ({ json: { proposals: [proposalBody()] } }) });
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(await code(client(fetch).listProposals(ACCOUNT_ID, { signal: aborted.signal }))).toBe('aborted');
+    expect(await code(client(fetch).status({ signal: aborted.signal }))).toBe('aborted');
+    expect(fetch).not.toHaveBeenCalled();
+    const live = new AbortController();
+    await client(fetch).listProposals(ACCOUNT_ID, { signal: live.signal });
+    expect(fetch.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('takes an int64 nonce as a bigint', async () => {
+    const { fetch, calls } = stubFetch({ 'POST /stellar/proposals': () => ({ json: proposalBody() }) });
+    await client(fetch).createProposal({ ...createRequest(), nonce: -5n });
+    expect(calls[0].body.nonce).toBe('-5');
+    expect(await code(client(fetch).createProposal({ ...createRequest(), nonce: 2n ** 63n }))).toBe('invalid_argument');
+  });
+});

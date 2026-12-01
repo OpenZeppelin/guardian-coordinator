@@ -109,30 +109,30 @@ export async function proposalFlow(ctx: CoordinatorContext, _s: unknown, state: 
 
   const { created, userOpHash } = await propose('flow');
   const [rb, rd] = await Promise.all([
-    cb.approveProposal(accountId, created.proposalId, b.signer.address, await b.account.sign({ hash: userOpHash })),
-    cd.approveProposal(accountId, created.proposalId, d.signer.address, await d.account.sign({ hash: userOpHash })),
+    cb.approveProposal({ accountId, proposalId: created.proposalId, signerId: b.signer.address, signature: await b.account.sign({ hash: userOpHash }) }),
+    cd.approveProposal({ accountId, proposalId: created.proposalId, signerId: d.signer.address, signature: await d.account.sign({ hash: userOpHash }) }),
   ]);
   expect(Math.max(rb.signatures.length, rd.signatures.length) === 3, 'concurrent approvals lost a signature');
   const bundle = await cb.getExecutableProposal(accountId, created.proposalId);
   expect(bundle.signatures.length === 3, `the bundle carries ${bundle.signatures.length} signatures`);
 
   const notOwner = await refusal(
-    () => cb.cancelProposal(accountId, created.proposalId, b.signer.address),
+    () => cb.cancelProposal({ accountId, proposalId: created.proposalId, signerId: b.signer.address }),
     'a cancel by a signer who did not propose',
   );
   expect(
     notOwner instanceof CoordinatorHttpError && notOwner.code === 'authorization_failed',
     `a cancel by another signer answered ${code(notOwner)}`,
   );
-  await ca.cancelProposal(accountId, created.proposalId, a.signer.address);
+  await ca.cancelProposal({ accountId, proposalId: created.proposalId, signerId: a.signer.address });
   const gone = await refusal(() => ca.getProposal(accountId, created.proposalId), 'reading a cancelled proposal');
   expect(gone instanceof CoordinatorHttpError && gone.code === 'proposal_not_found', `a cancelled proposal answered ${code(gone)}`);
 
   const kept = await propose('restart');
-  await cb.approveProposal(accountId, kept.created.proposalId, b.signer.address, await b.account.sign({ hash: kept.userOpHash }));
+  await cb.approveProposal({ accountId, proposalId: kept.created.proposalId, signerId: b.signer.address, signature: await b.account.sign({ hash: kept.userOpHash }) });
   state.save('proposal', { accountId, proposalId: kept.created.proposalId, nonce: kept.created.nonce });
 
-  await ca.logout(chainId);
+  await ca.logout({ chainId });
   const after = await refusal(() => ca.listProposals(accountId), 'listing after logout');
   expect(after instanceof CoordinatorHttpError && after.code === 'authentication_failed', `listing after logout answered ${code(after)}`);
 }
@@ -240,7 +240,7 @@ export async function executeOnChain(ctx: CoordinatorContext): Promise<void> {
     payload: JSON.stringify(userOp, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
     signature: await a.account.sign({ hash: userOpHash }),
   });
-  await cb.approveProposal(accountId, created.proposalId, b.address, await b.account.sign({ hash: userOpHash }));
+  await cb.approveProposal({ accountId, proposalId: created.proposalId, signerId: b.address, signature: await b.account.sign({ hash: userOpHash }) });
   const bundle = await cb.getExecutableProposal(accountId, created.proposalId);
   expect(bundle.signatures.length === 2, `the bundle carries ${bundle.signatures.length} signatures`);
 
@@ -339,7 +339,7 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
   expect(again.proposalId === id && again.signatures.length === 1, 'creating the same proposal twice did not return the first one');
 
   rejected(
-    await refusal(async () => f.co.approveProposal(f.accountId, id, f.outsider.signer.address, await f.outsider.account.sign({ hash: userOpHash })), 'an approval by a non-member'),
+    await refusal(async () => f.co.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.outsider.signer.address, signature: await f.outsider.account.sign({ hash: userOpHash }) }), 'an approval by a non-member'),
     'proposal_not_found',
     'an approval by a signer outside the snapshot',
   );
@@ -349,30 +349,30 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
 
   const otherHash = keccak256(toHex(`not-${userOpHash}`));
   rejected(
-    await refusal(async () => f.cb.approveProposal(f.accountId, id, f.b.signer.address, await f.b.account.sign({ hash: otherHash })), 'a signature over another hash'),
+    await refusal(async () => f.cb.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.b.signer.address, signature: await f.b.account.sign({ hash: otherHash }) }), 'a signature over another hash'),
     'invalid_proposal_signature',
     'an approval signed over another hash',
   );
   rejected(
-    await refusal(async () => f.cb.approveProposal(f.accountId, id, f.b.signer.address, await f.d.account.sign({ hash: userOpHash })), "another signer's signature"),
+    await refusal(async () => f.cb.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.b.signer.address, signature: await f.d.account.sign({ hash: userOpHash }) }), "another signer's signature"),
     'invalid_proposal_signature',
     "an approval carrying another member's signature",
   );
   rejected(
-    await refusal(async () => f.cb.approveProposal(f.accountId, id, f.d.signer.address, await f.d.account.sign({ hash: userOpHash })), 'acting as a signer outside the session'),
+    await refusal(async () => f.cb.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.d.signer.address, signature: await f.d.account.sign({ hash: userOpHash }) }), 'acting as a signer outside the session'),
     'authentication_failed',
     'an approval for a signer who is not in the caller session',
   );
 
-  const approved = await f.cb.approveProposal(f.accountId, id, f.b.signer.address, await f.b.account.sign({ hash: userOpHash }));
+  const approved = await f.cb.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.b.signer.address, signature: await f.b.account.sign({ hash: userOpHash }) });
   expect(approved.signatures.length === 2, `the proposal holds ${approved.signatures.length} signatures after one approval`);
   rejected(
-    await refusal(async () => f.cb.approveProposal(f.accountId, id, f.b.signer.address, await f.b.account.sign({ hash: userOpHash })), 'a second approval'),
+    await refusal(async () => f.cb.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.b.signer.address, signature: await f.b.account.sign({ hash: userOpHash }) }), 'a second approval'),
     'proposal_already_signed',
     'a second approval by the same signer',
   );
   rejected(
-    await refusal(async () => f.ca.approveProposal(f.accountId, id, f.a.signer.address, await f.a.account.sign({ hash: userOpHash })), "the proposer's approval"),
+    await refusal(async () => f.ca.approveProposal({ accountId: f.accountId, proposalId: id, signerId: f.a.signer.address, signature: await f.a.account.sign({ hash: userOpHash }) }), "the proposer's approval"),
     'proposal_already_signed',
     'an approval by the proposer, who signed at creation',
   );
@@ -382,7 +382,7 @@ export async function approvalRules(ctx: CoordinatorContext): Promise<void> {
     JSON.stringify(signers) === JSON.stringify([f.a.signer.address, f.b.signer.address].sort()),
     `the bundle carries ${signers.join(', ')}`,
   );
-  await f.ca.cancelProposal(f.accountId, id, f.a.signer.address);
+  await f.ca.cancelProposal({ accountId: f.accountId, proposalId: id, signerId: f.a.signer.address });
 }
 
 /**
@@ -443,5 +443,5 @@ export async function expiryRules(ctx: CoordinatorContext): Promise<void> {
   const renewed = await f.ca.createProposal({ ...body, ttlSeconds: 3600 });
   expect(renewed.proposalId === created.proposalId, 'proposing an expired id again did not reuse the id');
   expect(renewed.signatures.length === 1, 'the renewed proposal kept approvals from the expired one');
-  await f.ca.cancelProposal(f.accountId, renewed.proposalId, f.a.signer.address);
+  await f.ca.cancelProposal({ accountId: f.accountId, proposalId: renewed.proposalId, signerId: f.a.signer.address });
 }

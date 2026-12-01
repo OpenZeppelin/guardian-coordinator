@@ -93,9 +93,9 @@ async function virtualUser(id: number, accountId: string, until: number): Promis
     );
     if (!created) continue;
     const approval = await approver.account.sign({ hash: userOpHash });
-    await timed('approve', () => b.approveProposal(accountId, created.proposalId, approver.signer.address, approval));
+    await timed('approve', () => b.approveProposal({ accountId, proposalId: created.proposalId, signerId: approver.signer.address, signature: approval }));
     await timed('executable', () => b.getExecutableProposal(accountId, created.proposalId));
-    await timed('cancel', () => a.cancelProposal(accountId, created.proposalId, proposer.signer.address));
+    await timed('cancel', () => a.cancelProposal({ accountId, proposalId: created.proposalId, signerId: proposer.signer.address }));
     await timed('list', () => a.listProposals(accountId));
   }
 }

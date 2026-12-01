@@ -33,6 +33,16 @@ const client = new CoordinatorEvmClient({
 explicitly. Requests time out after `timeoutMs` (default 10,000) and are never
 retried.
 
+Every method takes an optional last argument `{ signal, timeoutMs }`. `signal`
+is an `AbortSignal`: when it fires, the call fails with `aborted`, for example
+when a component unmounts or the user switches account. `timeoutMs` overrides
+the client's timeout for that call.
+
+```ts
+const controller = new AbortController();
+const proposals = await client.listProposals(accountId, { signal: controller.signal });
+```
+
 In a browser the session cookie lives in the browser's cookie store. In Node the
 client keeps its own cookie jar, one per client instance.
 
@@ -77,8 +87,8 @@ const signer: EvmSigner = {
 ```
 
 The session is per chain. Logging in a second wallet on the same chain adds it
-to the same session. `logout(chainId, signerId)` removes one wallet;
-`logout(chainId)` ends the session for all of them.
+to the same session. `logout({ chainId, signerId })` removes one wallet;
+`logout({ chainId })` ends the session for all of them.
 
 ### When login throws `session_changed`
 
@@ -93,7 +103,7 @@ try {
   await client.login(signer, chainId);
 } catch (error) {
   if (error instanceof CoordinatorHttpError && error.code === 'session_changed') {
-    await client.logout(chainId);
+    await client.logout({ chainId });
     await client.login(signer, chainId);
   } else {
     throw error;
@@ -115,7 +125,9 @@ Locks API is missing, the package orders these requests within the page only.
 ## Register an account
 
 ```ts
-const accountId = client.accountId(11155111, accountAddress);
+import { evmAccountId } from '@openzeppelin/guardian-coordinator-evm-client';
+
+const accountId = evmAccountId(11155111, accountAddress); // or client.accountId(...)
 const registration = await client.register({
   chainId: 11155111,
   accountAddress,
@@ -143,17 +155,23 @@ const proposal = await client.createProposal({
   signature: proposerSignatureOfTheHash,
 });
 
-await client.approveProposal(accountId, proposal.proposalId, otherSigner.address, otherSignatureOfTheHash);
+await client.approveProposal({
+  accountId,
+  proposalId: proposal.proposalId,
+  signerId: otherSigner.address,
+  signature: otherSignatureOfTheHash,
+});
 
 const proposals = await client.listProposals(accountId);
 const one = await client.getProposal(accountId, proposal.proposalId);
 const bundle = await client.getExecutableProposal(accountId, proposal.proposalId);
-await client.cancelProposal(accountId, proposal.proposalId, signer.address);
+await client.cancelProposal({ accountId, proposalId: proposal.proposalId, signerId: signer.address });
 ```
 
-- Every signature is a 65-byte ECDSA signature over `userOpHash`, as `0x` hex.
-  The coordinator accepts a recovery byte of 0, 1, 27 or 28 and returns 27 or
-  28.
+- Every signature is a 65-byte ECDSA signature over `userOpHash`, as `0x` hex
+  or as `{ kind: 'ecdsa', value }`. The coordinator accepts a recovery byte of
+  0, 1, 27 or 28 and returns 27 or 28. Other signature kinds will be added to
+  the `{ kind, value }` form.
 - `nonce` is the user operation's uint256 nonce, as a decimal string or a
   bigint. `ttlSeconds` is 1 to 608,400.
 - `payload` is opaque to the coordinator: it is stored and returned byte for
@@ -169,7 +187,7 @@ await client.cancelProposal(accountId, proposal.proposalId, signer.address);
   its nonce has been used on chain in a finalized block.
 - Addresses are sent in lowercase; the package lowercases the addresses it is
   given. Only the proposer can cancel.
-- `accountId` arguments must be what `client.accountId()` builds
+- `accountId` arguments must be what `evmAccountId()` builds
   (`evm:<chain id>:<lowercase address>`); anything else is refused with
   `invalid_argument` before a request is sent.
 
@@ -181,7 +199,7 @@ the login itself.
 | Class | When | Fields |
 |---|---|---|
 | `CoordinatorHttpError` | the coordinator answered with a non-2xx status | `status`, `statusText`, `code`, `rawCode`, `message`, `meta`, `body` |
-| `CoordinatorClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout` or `network_error` |
+| `CoordinatorClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout`, `aborted` or `network_error` |
 
 `code` on an HTTP error is the wire code in normalized spelling
 (`GUARDIAN_ACCOUNT_PAUSED` becomes `account_paused`), or `null` for a code the

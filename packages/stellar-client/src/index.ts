@@ -1,4 +1,5 @@
 export { GuardianStellarClient } from './client.js';
+export type { GuardianStellarClientOptions } from './client.js';
 export {
   GUARDIAN_STELLAR_ERROR_CODES,
   GuardianStellarClientError,
