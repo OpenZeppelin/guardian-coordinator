@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks that ../guardian-commons (or COMMONS_DIR) is the commit COMMONS_REF
-# pins, with no uncommitted changes to tracked files. CI and images build
+# Checks that ../guardian-commons (or GUARDIAN_COMMONS_DIR, as the other
+# scripts read it) is the commit COMMONS_REF pins, with no uncommitted
+# changes to tracked files. CI and images build
 # against that commit; a local build uses whatever the checkout holds, so a
 # mismatch means testing something other than what ships.
 #
@@ -11,7 +12,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-commons="${COMMONS_DIR:-${root}/../guardian-commons}"
+commons="${GUARDIAN_COMMONS_DIR:-${root}/../guardian-commons}"
 want="$(tr -d '[:space:]' < "${root}/COMMONS_REF")"
 
 problem=""

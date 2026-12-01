@@ -92,8 +92,10 @@ Tests and clients:
     and the family's end-to-end tests in `crates/server/tests`, run by the
     `networks` CI job.
 11. Add the family to the `families` matrix in `.github/workflows/ci.yml`.
-12. A TypeScript client in `packages/<family>-client` on `client-core`, and
-    its CI.
+12. A TypeScript client in `packages/<family>-client` on `client-core`, with
+    a copy of `LICENSE`, its CI, and its entries in
+    `.github/workflows/publish-npm.yml` (the tag release list and a manual-run
+    input; `family_lists.rs` checks both).
 13. Qualification: a driver action in `qualification/driver` and the
     family's setup in `qualification/stack/run.sh`.
 14. `docs/contract-changes.md` for any wire behavior clients rely on.

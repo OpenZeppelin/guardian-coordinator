@@ -1,6 +1,6 @@
 //! Families are listed by hand outside `KNOWN_FAMILIES`: in the server's
 //! `compile_error!`, the image build script, the Dockerfile, the image smoke
-//! test, the CI matrix and Terraform. Each list must name the same families,
+//! test, the CI matrix, the npm publish workflow and Terraform. Each list must name the same families,
 //! in the same order, so a new family cannot be left out of one of them
 //! (docs/ADDING_A_NETWORK.md).
 
@@ -92,6 +92,21 @@ fn ci_builds_each_family_alone() {
         ".github/workflows/ci.yml",
         &format!("family: [{}]", joined(", ", false)),
     );
+}
+
+#[test]
+fn the_npm_release_publishes_every_family_client() {
+    let clients = known()
+        .iter()
+        .map(|f| format!("{f}-client"))
+        .collect::<Vec<_>>();
+    let workflow = ".github/workflows/publish-npm.yml";
+    assert_contains(workflow, &format!("packages=({})", clients.join(" ")));
+    for client in &clients {
+        // The manual run's input and its selection.
+        assert_contains(workflow, &format!("\n      {client}:\n"));
+        assert_contains(workflow, &format!("packages+=({client})"));
+    }
 }
 
 #[test]

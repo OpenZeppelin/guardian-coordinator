@@ -11,7 +11,8 @@ name: Publish npm packages
 # Setup, once: on npmjs.com, add this repository and workflow file
 # (publish-npm.yml) with environment `release` as a trusted publisher of each
 # package. The `release` environment (required reviewers) also gates release
-# images in the Image workflow. npm generates provenance only for public
+# images in the Image workflow; a dry run runs outside it, so it needs no
+# approval and works from any branch. npm generates provenance only for public
 # repositories: until this one is public, run dry runs only.
 #
 # client-core is bundled into each client and never published.
@@ -46,7 +47,9 @@ jobs:
     name: Publish
     runs-on: ubuntu-latest
     if: github.repository_owner == 'OpenZeppelin'
-    environment: release
+    # Only a run that can publish waits for approval: npm's trusted publisher
+    # names the environment, so a run outside it cannot publish anyway.
+    environment: ${{ (github.event_name == 'push' || !inputs.dry-run) && 'release' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -82,6 +85,23 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # As the Image workflow checks a release tag; the clients keep their own
+      # versions, so the tag is not compared with them.
+      - name: Check a release tag before publishing under it
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $TAG must be vX.Y.Z"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG is not on main"
+            exit 1
+          fi
 
       # The npm workspace includes the qualification driver, which depends on
       # guardian-commons; npm ci needs it in place.
@@ -133,6 +153,10 @@ jobs:
 
             if [[ "$(jq -r '.private // false' "${dir}/package.json")" == "true" ]]; then
               row "refused: package.json is private"; failed=1; continue
+            fi
+            # npm takes a LICENSE only from the package's own directory.
+            if ! cmp -s LICENSE "${dir}/LICENSE"; then
+              row "refused: ${dir}/LICENSE is missing or differs from LICENSE"; failed=1; continue
             fi
             # client-core is bundled; a published client must not import it.
             if grep -q 'guardian-coordinator-client-core' "${dir}/dist/index.js" "${dir}/dist/index.d.ts"; then

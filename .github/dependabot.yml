@@ -37,6 +37,8 @@ updates:
     labels: [dependabot, dependencies]
     open-pull-requests-limit: 5
 
+  # The same holds for npm: qualification/driver depends on
+  # file:../../../guardian-commons/packages/qualification.
   - package-ecosystem: npm
     directory: /
     schedule:

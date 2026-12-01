@@ -54,7 +54,7 @@ stale). Each item names whether it needs agreement before production;
 
 | Change | Source | Needs agreement |
 |---|---|---|
-| Package name `@openzeppelin/guardian-coordinator-stellar-client` (the spec's name is an example); private until the coordinator is published | CLIENT-1 | no |
+| Package name `@openzeppelin/guardian-coordinator-stellar-client` (the spec's name is an example); published to npm once this repository is public (`publish-npm.yml` runs dry runs until then) | CLIENT-1 | no |
 | `GuardianStatus` has `domains.stellar` (optional) and none of Guardian's `environment` or `sessions`, matching the coordinator's status | CLIENT-3, STATUS-4 | covered by the status row above |
 | `GUARDIAN_STELLAR_ERROR_CODES` lists the coordinator's Stellar registry plus `account_released`, which the coordinator never returns | CLIENT-8 | no |
 | Verify and logout are serialized per network across tabs with the Web Lock `guardian-coordinator:stellar:<network>`; without Web Locks only within a page | RFC 0003 4.3 | no |

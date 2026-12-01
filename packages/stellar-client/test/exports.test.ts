@@ -60,3 +60,11 @@ describe.skipIf(!existsSync(dist))('the built package', () => {
     }
   });
 });
+
+describe('the license', () => {
+  // npm packs a LICENSE only from the package's own directory.
+  it('ships a copy of the repository LICENSE', () => {
+    const own = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
+    expect(own).toBe(readFileSync(new URL('../../../LICENSE', import.meta.url), 'utf8'));
+  });
+});
