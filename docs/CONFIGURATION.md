@@ -7,6 +7,28 @@ with a message naming the variable, except where the table says otherwise.
 no longer reads. The AWS stack (`infra/`) sets most of these itself; see
 `DEPLOY.md`, What the stack sets.
 
+## Dev and prod
+
+`GUARDIAN_ENV=prod` changes one default (the log format) and otherwise
+refuses to start with settings unsafe in production, listing every problem at
+once (`crates/server/src/stage.rs`). The variables below are the ones it
+treats differently; every other variable has the same default and range in
+both stages, as the tables further down give them. The AWS stack runs dev
+with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
+
+| Setting | `dev` (or unset) | `prod` | AWS stack (staging, prod) |
+|---|---|---|---|
+| `GUARDIAN_LOG_FORMAT` | default `text` | default `json` | not set: `json` |
+| `GUARDIAN_DATABASE_URL` | any accepted `sslmode`; none connects without TLS and warns | `sslmode=verify-full` with `sslrootcert` required | from the database module's secret, `verify-full` |
+| Storage encryption (`GUARDIAN_STORAGE_ENCRYPTION_KEY`, `_KEY_FILE`, `_KEY_SECRET_ID`) | optional; off without a key source | one key source required | `_KEY_SECRET_ID` |
+| Networks (`GUARDIAN_STELLAR_CONFIG`, `GUARDIAN_EVM_CONFIG`) | optional; with neither, the server serves no family | at least one network required | files under `/etc/guardian/config` |
+| `GUARDIAN_MAX_REPLICAS` | default 1 | required, set explicitly | `capacity.max` |
+| `GUARDIAN_RATE_LIMIT_ENABLED` | default `true`; `false` allowed | `false` refused | cannot be turned off outside dev |
+| Each `GUARDIAN_RATE_*` limit | defaults as below | same defaults, and none may be below `GUARDIAN_MAX_REPLICAS` | defaults, or `extra_environment`; none below `capacity.max` |
+| `GUARDIAN_INSECURE_COOKIES` | `true` allowed (local HTTP) | refused | cannot be set |
+| `GUARDIAN_CORS_ALLOWED_ORIGINS` | any origin except `*` | https origins only | `cors_allowed_origins` |
+| `GUARDIAN_OPERATOR_ORIGINS` | http or https origins (no wildcard, no `null`) | https origins only | `operators` |
+
 ## Required
 
 | Variable | Meaning |
