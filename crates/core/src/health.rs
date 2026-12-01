@@ -17,6 +17,19 @@ use crate::storage::PgPool;
 
 pub const STORAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long one storage check answers `/ready`. `/ready` is reachable from
+/// outside (the load balancer serves every path) and has no rate limit, so
+/// each request must not take a pool connection: requests within this window
+/// share one check, and concurrent ones wait for the check in flight instead
+/// of starting their own. The load balancer checks far less often.
+const READY_CACHE_FOR: Duration = Duration::from_secs(1);
+
+#[derive(Clone)]
+struct ReadyState {
+    pool: PgPool,
+    last: Arc<tokio::sync::Mutex<Option<(std::time::Instant, bool)>>>,
+}
+
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn begin_shutdown() {
@@ -254,14 +267,7 @@ impl HealthRegistry {
     }
 }
 
-async fn ready(State(pool): State<PgPool>) -> Response {
-    if shutting_down() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status": "shutting_down", "storage": "unknown"})),
-        )
-            .into_response();
-    }
+async fn storage_available(pool: &PgPool) -> bool {
     let check = async {
         let mut conn = pool.get().await.map_err(|_| ())?;
         diesel::sql_query("SELECT 1")
@@ -270,8 +276,35 @@ async fn ready(State(pool): State<PgPool>) -> Response {
             .map(|_| ())
             .map_err(|_| ())
     };
-    match tokio::time::timeout(STORAGE_CHECK_TIMEOUT, check).await {
-        Ok(Ok(())) => Json(json!({"status": "ready", "storage": "available"})).into_response(),
+    matches!(
+        tokio::time::timeout(STORAGE_CHECK_TIMEOUT, check).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn ready(State(state): State<ReadyState>) -> Response {
+    if shutting_down() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "shutting_down", "storage": "unknown"})),
+        )
+            .into_response();
+    }
+    let available = {
+        // Held across the check: one check at a time, and the requests
+        // waiting behind it read its answer.
+        let mut last = state.last.lock().await;
+        match *last {
+            Some((at, available)) if at.elapsed() < READY_CACHE_FOR => available,
+            _ => {
+                let available = storage_available(&state.pool).await;
+                *last = Some((std::time::Instant::now(), available));
+                available
+            }
+        }
+    };
+    match available {
+        true => Json(json!({"status": "ready", "storage": "available"})).into_response(),
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status": "not_ready", "storage": "unavailable"})),
@@ -281,7 +314,12 @@ async fn ready(State(pool): State<PgPool>) -> Response {
 }
 
 pub fn ready_router(pool: PgPool) -> Router {
-    Router::new().route("/ready", get(ready)).with_state(pool)
+    Router::new()
+        .route("/ready", get(ready))
+        .with_state(ReadyState {
+            pool,
+            last: Arc::new(tokio::sync::Mutex::new(None)),
+        })
 }
 
 #[cfg(test)]
@@ -310,6 +348,38 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         assert_eq!(body["storage"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn ready_checks_within_a_second_share_one_storage_check() {
+        // An unroutable address: each storage check runs to its timeout.
+        let pool = build_pool(
+            &CredentialUrl::new("postgres://u:p@10.255.255.1:5432/none".into()),
+            1,
+        )
+        .unwrap();
+        let router = ready_router(pool);
+        let get = || {
+            router
+                .clone()
+                .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+        };
+        assert_eq!(
+            get().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let started = std::time::Instant::now();
+        let again = futures_util::future::join_all((0..20).map(|_| get())).await;
+        assert!(
+            again
+                .iter()
+                .all(|r| r.as_ref().unwrap().status() == StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "twenty requests right after a check took {:?}: they ran their own",
+            started.elapsed()
+        );
     }
 
     #[test]

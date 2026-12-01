@@ -16,7 +16,7 @@ export class Transport {
   private readonly jar = new CookieJar();
 
   constructor(options: TransportOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/$/, '');
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs;
     this.fetchImpl = options.fetch;
     this.errors = options.errors;

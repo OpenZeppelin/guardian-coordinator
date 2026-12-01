@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 contracts="${root}/crates/evm/tests/contracts"
 out="${root}/target/evm-local.env"
 rpc_url="http://127.0.0.1:8545"
@@ -16,6 +18,9 @@ if ! curl -s -X POST "${rpc_url}" -H 'content-type: application/json' \
       -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}' | grep -q result && break
     sleep 0.2
   done
+  curl -s -X POST "${rpc_url}" -H 'content-type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}' | grep -q result \
+    || waited_in_vain "Anvil did not start; see target/anvil.log"
 fi
 
 (cd "${contracts}" && forge build --quiet)

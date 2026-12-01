@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 dir="${root}/target/pg-tls"
 name="coordinator-pg-tls-$$"
@@ -21,7 +23,7 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 
 chmod 644 server.key
 
 docker run -d --rm --name "${name}" -e POSTGRES_PASSWORD=tls-test-pw \
-  -p "127.0.0.1:${port}:5432" -v "${dir}:/certs:ro" postgres:16 \
+  -p "127.0.0.1:${port}:5432" -v "${dir}:/certs:ro" "${POSTGRES_IMAGE}" \
   bash -c 'cp /certs/server.crt /certs/server.key /var/lib/postgresql/ \
     && chown postgres /var/lib/postgresql/server.* && chmod 600 /var/lib/postgresql/server.key \
     && exec docker-entrypoint.sh postgres -c ssl=on \
@@ -33,6 +35,7 @@ for _ in $(seq 1 60); do
   if psql "postgres://postgres@127.0.0.1:${port}/postgres?sslmode=require" -c 'select 1' >/dev/null 2>&1; then break; fi
   sleep 0.5
 done
+psql "postgres://postgres@127.0.0.1:${port}/postgres?sslmode=require" -c 'select 1' >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 
 export COORDINATOR_TLS_PG_PORT="${port}"
 export COORDINATOR_TLS_CA="${dir}/ca.pem"

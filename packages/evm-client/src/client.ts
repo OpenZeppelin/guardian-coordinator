@@ -2,6 +2,10 @@ import { Transport, withLock } from '@openzeppelin/guardian-coordinator-client-c
 
 import { CoordinatorClientError, CoordinatorHttpError } from './errors.js';
 import type {
+  CoordinatorEvmDomainStatus,
+  CoordinatorNetworkHealth,
+  CoordinatorNetworkHealthStatus,
+  CoordinatorStatus,
   CreateEvmProposalRequest,
   EvmAccountRegistration,
   EvmProposal,
@@ -24,9 +28,11 @@ import {
   isObject,
   isString,
   normalizeAddress,
+  requireAccountId,
   requireChainId,
   requireHash,
   requireNonce,
+  requirePayload,
   requireProposalId,
   requireSignature,
   requireTtl,
@@ -133,6 +139,57 @@ function parseChallenge(body: unknown): EvmSessionChallenge {
 
 const isSignatureHex = (v: unknown): v is Hex => isString(v) && /^0x[0-9a-f]{130}$/.test(v);
 
+const HEALTH = new Set(['healthy', 'degraded', 'unavailable', 'unknown']);
+const isNullableString = (v: unknown): v is string | null => v === null || isString(v);
+const isNullableInteger = (v: unknown): v is number | null => v === null || isInteger(v);
+
+function optionalField<T>(body: unknown, name: string, check: (v: unknown) => v is T): T | null {
+  const value = (body as Record<string, unknown> | null)?.[name];
+  return value === undefined ? null : responseField(body, name, check);
+}
+
+function parseHealth(value: unknown): CoordinatorNetworkHealth {
+  return {
+    network: responseField(value, 'network', isString),
+    status: responseField(value, 'status', (v): v is CoordinatorNetworkHealthStatus => isString(v) && HEALTH.has(v)),
+    observedAt: responseField(value, 'observed_at', isNullableString),
+    lastSuccessAt: responseField(value, 'last_success_at', isNullableString),
+    observationAgeMs: responseField(value, 'observation_age_ms', isNullableInteger),
+    rpcUrlsUsable: optionalField(value, 'rpc_urls_usable', isInteger),
+    rpcUrlsTotal: optionalField(value, 'rpc_urls_total', isInteger),
+  };
+}
+
+function parseEvmDomain(block: unknown): CoordinatorEvmDomainStatus {
+  const health = isObject(block) ? block.health : undefined;
+  return {
+    deploymentId: responseField(block, 'deployment_id', isDeploymentId),
+    sessionTtlSeconds: responseField(block, 'session_ttl_seconds', isInteger),
+    networks: responseField(block, 'networks', isArray).map((n) => ({
+      name: responseField(n, 'name', isString),
+      chainId: responseField(n, 'chain_id', isInteger),
+    })),
+    ...(health === undefined ? {} : { health: responseField(block, 'health', isArray).map(parseHealth) }),
+  };
+}
+
+function parseStatus(body: unknown): CoordinatorStatus {
+  const domains = responseField(body, 'domains', isObject);
+  return {
+    status: responseField(body, 'status', isString),
+    version: responseField(body, 'version', isString),
+    gitCommit: responseField(body, 'git_commit', isString),
+    startedAt: responseField(body, 'started_at', isString),
+    uptimeSeconds: responseField(body, 'uptime_seconds', isInteger),
+    domains: domains.evm === undefined ? {} : { evm: parseEvmDomain(domains.evm) },
+  };
+}
+
+/** `logout` and `cancel` answer `{"success": true}`; anything else is not a success. */
+function requireSuccess(body: unknown): void {
+  responseField(body, 'success', (v): v is true => v === true);
+}
+
 function parseProposal(body: unknown): EvmProposal {
   const snapshot = responseField(body, 'signer_snapshot', isObject);
   return {
@@ -206,6 +263,10 @@ export class CoordinatorEvmClient {
     this.expectedDeploymentId = options.expectedDeploymentId;
   }
 
+  async status(): Promise<CoordinatorStatus> {
+    return parseStatus(await this.request('GET', '/status'));
+  }
+
   accountId(chainId: number, accountAddress: string): string {
     return `evm:${requireChainId(chainId)}:${normalizeAddress(accountAddress, 'accountAddress')}`;
   }
@@ -254,7 +315,7 @@ export class CoordinatorEvmClient {
       network,
       ...(signerId === undefined ? {} : { signer_id: normalizeAddress(signerId, 'signerId') }),
     };
-    await withLock(sessionLockName(network), () => this.request('POST', '/evm/auth/logout', body));
+    requireSuccess(await withLock(sessionLockName(network), () => this.request('POST', '/evm/auth/logout', body)));
   }
 
   async register(request: RegisterEvmAccountRequest): Promise<EvmAccountRegistration> {
@@ -278,12 +339,12 @@ export class CoordinatorEvmClient {
   async createProposal(request: CreateEvmProposalRequest): Promise<EvmProposal> {
     return parseProposal(
       await this.request('POST', '/evm/proposals', {
-        account_id: request.accountId,
+        account_id: requireAccountId(request.accountId),
         signer_id: normalizeAddress(request.signerId, 'signerId'),
         user_op_hash: requireHash(request.userOpHash, 'userOpHash'),
         nonce: requireNonce(request.nonce),
         ttl_seconds: requireTtl(request.ttlSeconds),
-        payload: request.payload,
+        payload: requirePayload(request.payload),
         signature: { kind: 'ecdsa', value: requireSignature(request.signature, 'signature') },
       }),
     );
@@ -294,6 +355,7 @@ export class CoordinatorEvmClient {
    * `next_cursor` across pages until it is null.
    */
   async listProposals(accountId: string): Promise<EvmProposal[]> {
+    requireAccountId(accountId);
     const out: EvmProposal[] = [];
     const seen = new Set<string>();
     let cursor: string | null = null;
@@ -316,7 +378,7 @@ export class CoordinatorEvmClient {
   async getProposal(accountId: string, proposalId: string): Promise<EvmProposal> {
     const id = requireProposalId(proposalId);
     return parseProposal(
-      await this.request('GET', `/evm/proposals/${id}?${new URLSearchParams({ account_id: accountId })}`),
+      await this.request('GET', `/evm/proposals/${id}?${new URLSearchParams({ account_id: requireAccountId(accountId) })}`),
     );
   }
 
@@ -324,7 +386,7 @@ export class CoordinatorEvmClient {
     const id = requireProposalId(proposalId);
     return parseProposal(
       await this.request('POST', `/evm/proposals/${id}/approve`, {
-        account_id: accountId,
+        account_id: requireAccountId(accountId),
         signer_id: normalizeAddress(signerId, 'signerId'),
         signature: { kind: 'ecdsa', value: requireSignature(signature, 'signature') },
       }),
@@ -335,7 +397,7 @@ export class CoordinatorEvmClient {
     const id = requireProposalId(proposalId);
     const body = await this.request(
       'GET',
-      `/evm/proposals/${id}/executable?${new URLSearchParams({ account_id: accountId })}`,
+      `/evm/proposals/${id}/executable?${new URLSearchParams({ account_id: requireAccountId(accountId) })}`,
     );
     return {
       proposalId: responseField(body, 'proposal_id', isHash),
@@ -355,10 +417,12 @@ export class CoordinatorEvmClient {
 
   async cancelProposal(accountId: string, proposalId: string, signerId: string): Promise<void> {
     const id = requireProposalId(proposalId);
-    await this.request('POST', `/evm/proposals/${id}/cancel`, {
-      account_id: accountId,
-      signer_id: normalizeAddress(signerId, 'signerId'),
-    });
+    requireSuccess(
+      await this.request('POST', `/evm/proposals/${id}/cancel`, {
+        account_id: requireAccountId(accountId),
+        signer_id: normalizeAddress(signerId, 'signerId'),
+      }),
+    );
   }
 
   private checkChallenge(challenge: EvmSessionChallenge, network: string, signerId: Address, chainId: number): void {

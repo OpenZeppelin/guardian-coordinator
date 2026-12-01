@@ -1,5 +1,34 @@
 import type { Address, Hex } from './validate.js';
 
+export type CoordinatorNetworkHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+
+export interface CoordinatorNetworkHealth {
+  network: string;
+  status: CoordinatorNetworkHealthStatus;
+  observedAt: string | null;
+  lastSuccessAt: string | null;
+  observationAgeMs: number | null;
+  rpcUrlsUsable: number | null;
+  rpcUrlsTotal: number | null;
+}
+
+export interface CoordinatorEvmDomainStatus {
+  deploymentId: string;
+  sessionTtlSeconds: number;
+  networks: { name: string; chainId: number }[];
+  health?: CoordinatorNetworkHealth[];
+}
+
+/** `GET /status`: the server, and the EVM block when the EVM family is served. */
+export interface CoordinatorStatus {
+  status: string;
+  version: string;
+  gitCommit: string;
+  startedAt: string;
+  uptimeSeconds: number;
+  domains: { evm?: CoordinatorEvmDomainStatus };
+}
+
 export interface EvmTypedData {
   domain: { name: string; version: string; chainId: number };
   primaryType: 'GuardianEvmSession';

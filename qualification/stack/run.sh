@@ -14,6 +14,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 commons="${GUARDIAN_COMMONS_DIR:-${root}/../guardian-commons}"
 if [[ ! -f "${commons}/qualification/stack/lib/common.sh" ]]; then
   echo "guardian-commons not found at ${commons}; clone it next to this repository or set GUARDIAN_COMMONS_DIR" >&2
@@ -229,7 +231,7 @@ app_port="$(qual_free_port)"
 pg_password="$(openssl rand -hex 16)"
 export QUAL_PG_PASSWORD="${pg_password}"
 
-docker run -d --name "${pg}" -e POSTGRES_PASSWORD="${pg_password}" -p "127.0.0.1:${pg_port}:5432" postgres:16 >/dev/null
+docker run -d --name "${pg}" -e POSTGRES_PASSWORD="${pg_password}" -p "127.0.0.1:${pg_port}:5432" "${POSTGRES_IMAGE}" >/dev/null
 qual_on_exit "docker rm -f '${pg}'"
 qual_wait_cmd 60 docker exec "${pg}" pg_isready -U postgres || qual_die 2 "Postgres did not start"
 qual_wait_cmd 30 docker exec "${pg}" psql -U postgres -c 'select 1' || qual_die 2 "Postgres does not accept queries"

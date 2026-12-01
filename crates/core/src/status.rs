@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::State;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -77,8 +78,10 @@ pub struct StatusResponse {
     pub domains: BTreeMap<&'static str, serde_json::Value>,
 }
 
-async fn status(State(state): State<StatusState>) -> Json<StatusResponse> {
-    Json(state.response_at(Utc::now()))
+/// Never cached: network health and uptime change, and a proxy or CDN
+/// holding an old answer would hide an outage.
+async fn status(State(state): State<StatusState>) -> Response {
+    crate::auth::handlers::no_store(Json(state.response_at(Utc::now())).into_response())
 }
 
 pub fn base_router(state: StatusState) -> Router {

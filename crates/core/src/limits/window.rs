@@ -4,6 +4,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const CLEANUP_EVERY: Duration = Duration::from_secs(60);
+/// A full map is scanned for stale windows at most this often. Without it,
+/// once every window is live each new key would scan the whole map under the
+/// lock, so a flood of new keys would turn into lock contention for every
+/// request.
+const FULL_SCAN_EVERY: Duration = Duration::from_secs(1);
 /// Keys one limiter tracks at most. Keys are client-chosen in part (signer
 /// ids, account ids), so the map is bounded: when it is full, stale windows
 /// are dropped at once, and if it is still full a new key is refused (429)
@@ -24,6 +29,8 @@ struct Entries {
     // process, so a client cannot aim collisions at another client's window.
     windows: HashMap<u128, Window>,
     cleaned: Instant,
+    /// When a full map was last scanned and stayed full.
+    full_scan: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -49,6 +56,7 @@ impl WindowLimiter {
             entries: Mutex::new(Entries {
                 windows: HashMap::new(),
                 cleaned: Instant::now(),
+                full_scan: None,
             }),
         }
     }
@@ -69,6 +77,14 @@ impl WindowLimiter {
         let key = self.key(key);
         let mut entries = self.entries.lock().expect("rate limit lock");
         let full = entries.windows.len() >= self.max_keys && !entries.windows.contains_key(&key);
+        let retry = || u32::try_from(self.window.as_secs().max(1)).unwrap_or(u32::MAX);
+        if full
+            && entries
+                .full_scan
+                .is_some_and(|at| now.saturating_duration_since(at) < FULL_SCAN_EVERY)
+        {
+            return Err(retry());
+        }
         if full || now.saturating_duration_since(entries.cleaned) >= CLEANUP_EVERY {
             // Windows that ended are dropped; when the map is full, also those
             // still open but unused for a whole window.
@@ -82,9 +98,10 @@ impl WindowLimiter {
                 .retain(|_, w| now.saturating_duration_since(w.started) < stale);
             entries.cleaned = now;
             if entries.windows.len() >= self.max_keys {
-                let retry = self.window.as_secs().max(1);
-                return Err(u32::try_from(retry).unwrap_or(u32::MAX));
+                entries.full_scan = Some(now);
+                return Err(retry());
             }
+            entries.full_scan = None;
         }
         let window = entries.windows.entry(key).or_insert(Window {
             started: now,
@@ -184,6 +201,36 @@ mod tests {
         assert!(
             limiter.check_at("d", t0 + Duration::from_secs(61)).is_ok(),
             "ended windows make room"
+        );
+        assert_eq!(limiter.len(), 1);
+    }
+
+    #[test]
+    fn a_full_map_is_scanned_at_most_once_a_second() {
+        let limiter = WindowLimiter::with_max_keys(5, Duration::from_millis(10), 2);
+        let t0 = Instant::now();
+        for key in ["a", "b"] {
+            limiter.check_at(key, t0).unwrap();
+        }
+        // Scanned: still full, so refused, and the scan is remembered.
+        assert!(
+            limiter
+                .check_at("c", t0 + Duration::from_millis(5))
+                .is_err()
+        );
+        // The windows have ended, but within the second no new scan runs.
+        assert!(
+            limiter
+                .check_at("d", t0 + Duration::from_millis(50))
+                .is_err(),
+            "a new key within the second is refused without a scan"
+        );
+        assert_eq!(limiter.len(), 2, "nothing was dropped without a scan");
+        // After it, the next new key scans and gets room.
+        assert!(
+            limiter
+                .check_at("e", t0 + Duration::from_millis(1100))
+                .is_ok()
         );
         assert_eq!(limiter.len(), 1);
     }

@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 image="${COORDINATOR_IMAGE:-guardian-coordinator:test}"
 net="coordinator-image-$$"
@@ -56,11 +58,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run -d --name "${pg}" --network "${net}" -e POSTGRES_PASSWORD=image-test postgres:16 >/dev/null
+docker run -d --name "${pg}" --network "${net}" -e POSTGRES_PASSWORD=image-test "${POSTGRES_IMAGE}" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "${pg}" pg_isready -U postgres >/dev/null 2>&1 && break
   sleep 0.5
 done
+docker exec "${pg}" pg_isready -U postgres >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 
 test "$(docker run --rm --entrypoint id "${image}" -u)" = "10001"
 
@@ -84,6 +87,7 @@ for _ in $(seq 1 60); do
   curl -sf "http://127.0.0.1:${port}/ready" >/dev/null && break
   sleep 0.5
 done
+curl -sf "http://127.0.0.1:${port}/ready" >/dev/null || waited_in_vain "the coordinator did not become ready"
 status="$(curl -sf "http://127.0.0.1:${port}/status")"
 echo "${status}" | grep -q '"status":"ok"'
 if [[ -n "${commit}" ]]; then

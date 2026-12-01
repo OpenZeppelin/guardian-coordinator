@@ -36,6 +36,14 @@ retried.
 In a browser the session cookie lives in the browser's cookie store. In Node the
 client keeps its own cookie jar, one per client instance.
 
+`client.status()` reads `/status`: the server's version and uptime and, when the
+coordinator serves EVM, the configured chains and their health.
+
+In a browser the session cookie is `SameSite=Strict`: it is sent only when the
+app and the coordinator are on the same site (registrable domain, for example
+both under `openzeppelin.com`). An app on another site can call the API but
+cannot keep a session.
+
 ## Sign in
 
 `login` asks the coordinator for a challenge, checks it, passes the EIP-712
@@ -161,6 +169,9 @@ await client.cancelProposal(accountId, proposal.proposalId, signer.address);
   its nonce has been used on chain in a finalized block.
 - Addresses are sent in lowercase; the package lowercases the addresses it is
   given. Only the proposer can cancel.
+- `accountId` arguments must be what `client.accountId()` builds
+  (`evm:<chain id>:<lowercase address>`); anything else is refused with
+  `invalid_argument` before a request is sent.
 
 `challenge(chainId, signerId)` returns a raw challenge for an app that drives
 the login itself.

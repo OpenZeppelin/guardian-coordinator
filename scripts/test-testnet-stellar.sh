@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 name="coordinator-testnet-pg-$$"
 port="${TEST_PG_PORT:-55436}"
@@ -15,13 +17,14 @@ STELLAR_LOCAL_WALLET_SECRET="$(stellar keys secret coordinator-testnet-wallet)"
 STELLAR_LOCAL_MULTIKEY_WALLET_SECRET="$(stellar keys secret coordinator-testnet-wallet-multikey)"
 export STELLAR_LOCAL_WALLET_SECRET STELLAR_LOCAL_MULTIKEY_WALLET_SECRET
 
-docker run -d --rm --name "${name}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${port}:5432" postgres:16 >/dev/null
+docker run -d --rm --name "${name}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${port}:5432" "${POSTGRES_IMAGE}" >/dev/null
 trap 'docker stop "${name}" >/dev/null' EXIT
 export PGPASSWORD=test
 for _ in $(seq 1 60); do
   if psql -h 127.0.0.1 -p "${port}" -U postgres -c 'select 1' >/dev/null 2>&1; then break; fi
   sleep 0.5
 done
+psql -h 127.0.0.1 -p "${port}" -U postgres -c 'select 1' >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 export COORDINATOR_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:${port}/postgres"
 export COORDINATOR_TEST_RPC_TIMEOUT_SECS=15
 

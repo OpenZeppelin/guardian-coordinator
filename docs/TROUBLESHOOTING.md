@@ -37,15 +37,19 @@ Every error answer carries `code`, `message` and optional `meta`.
 | `challenge_mismatch` (client side) | The client expected another deployment id or network than the server announced: wrong URL or `expectedDeploymentId` |
 | `signer_not_authorized`, `authorization_failed` | The session's signer is not a signer of the account (as the chain says now), or the action is reserved (cancel is the proposer's) |
 | `account_not_found` | Register the account first |
-| `proposal_not_found` | Wrong id, cancelled, expired and swept, or executed |
+| `proposal_not_found` | Wrong id, cancelled, expired and swept, or executed. Also when none of the session's signers is a member of the proposal: to a non-member a proposal is indistinguishable from one that does not exist, so ids cannot be probed. Log in a signer of the proposal's rule |
+| `proposal_payload_conflict` (409) | A create named an existing proposal (the same digest or user operation hash) with a different payload. Read the existing proposal, or create with the payload it has |
+| `account_settings_conflict` (409) | The account is registered with other settings (EVM: another validator address); registration validates settings and never overwrites them |
 | `pending_proposals_limit` | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` (default 100) active proposals, after the create already removed executed and expired ones; wait for proposals to expire, cancel some, or raise the cap |
 | `GUARDIAN_ACCOUNT_PAUSED` | An operator paused the account; `meta` carries the reason |
 | `rpc_unavailable`, `rpc_validation_failed` | No usable RPC URL for the network, or the chain's answer did not validate. `GET /status` shows each network's health |
 | `rate_limit_exceeded` | A limit was hit; the answer says when to retry. Behind a CDN, check that the client address is forwarded (README) |
 | `request_timeout` | The request ran longer than `GUARDIAN_REQUEST_TIMEOUT_SECS`; its outcome is unknown, so read before retrying a write |
 | `storage_error` | The database failed or the pool had no free connection in time; see the `db-pool-waiting` alarm |
-| `session_changed`, `session_signer_limit` | The session was rotated by a concurrent login, or holds the most signers it may (16) |
+| `session_changed`, `session_signer_limit` | The session was rotated by a concurrent login (log out, then log in again), or holds the most signers it may (`GUARDIAN_MAX_SIGNERS_PER_SESSION`, default 16) |
 | `request_too_large` | Body above `GUARDIAN_MAX_REQUEST_BYTES` |
+| `operator_forbidden` (403, operator API) | The operator lacks the permission the call needs (`dashboard:read`, `accounts:pause`), or the request's `Origin` is not in `GUARDIAN_OPERATOR_ORIGINS` |
+| A browser app never stays logged in | Session cookies are `SameSite=Strict`: the app must be on the same site (registrable domain) as the coordinator, and its origin listed in `GUARDIAN_CORS_ALLOWED_ORIGINS` |
 | `internal_error` | A bug; the server log has the panic. Please report it |
 
 ## Metrics

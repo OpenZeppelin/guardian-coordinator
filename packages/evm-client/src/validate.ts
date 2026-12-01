@@ -49,6 +49,20 @@ export function requireChainId(value: number): string {
   return String(value);
 }
 
+const ACCOUNT_ID = /^evm:([1-9][0-9]*):0x[0-9a-f]{40}$/;
+
+/** An account id as `accountId()` builds it: `evm:<chain id>:<lowercase address>`. */
+export function requireAccountId(value: string): string {
+  const match = typeof value === 'string' ? ACCOUNT_ID.exec(value) : null;
+  argument(match !== null && Number.isSafeInteger(Number(match[1])), 'accountId must be evm:<chain id>:<lowercase address>, as accountId() builds it');
+  return value;
+}
+
+export function requirePayload(value: string): string {
+  argument(typeof value === 'string', 'payload must be a string');
+  return value;
+}
+
 export function requireProposalId(value: string): Hex {
   return requireHash(value, 'proposalId');
 }

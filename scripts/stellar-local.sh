@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 contracts="${root}/crates/stellar/tests/contracts"
 out="${root}/target/stellar-local.env"
 name="coordinator-stellar-local"
@@ -26,16 +28,21 @@ for _ in $(seq 1 120); do
   fi
   sleep 2
 done
+curl -s -X POST "${rpc_url}" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' | grep -q healthy \
+  || waited_in_vain "the local Stellar network did not become healthy (docker logs ${name})"
 
 stellar network add coordinator-local --rpc-url "${rpc_url}" --network-passphrase "${passphrase}"
 stellar keys generate coordinator-deployer --network coordinator-local --overwrite
 deployer="$(stellar keys address coordinator-deployer)"
 for _ in $(seq 1 60); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8000/friendbot?addr=${deployer}")" = "200" ]; then
+    funded=1
     break
   fi
   sleep 2
 done
+[[ -n "${funded:-}" ]] || waited_in_vain "friendbot did not fund the deployer"
 
 deploy() {
   stellar contract deploy --wasm "$1" --source coordinator-deployer --network coordinator-local "${@:2}" | tail -1

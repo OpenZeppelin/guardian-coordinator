@@ -6,6 +6,7 @@ import type { EvmSigner } from './types.js';
 
 const WALLET = '0x7564105e977516c53be337314c7e53838967bdac';
 const NONCE = '07'.repeat(32);
+const ACCOUNT = `evm:1:${WALLET}`;
 
 const SESSION_TYPES = {
   EIP712Domain: [
@@ -114,6 +115,72 @@ describe('typed data types', () => {
   });
 });
 
+describe('status and success answers', () => {
+  it('parses /status with the EVM block and its health', async () => {
+    const fetch = vi.fn(async () =>
+      respond(200, {
+        status: 'ok',
+        version: '0.1.0',
+        git_commit: 'abc',
+        started_at: '2026-12-01T00:00:00Z',
+        uptime_seconds: 5,
+        domains: {
+          evm: {
+            deployment_id: 'coordinator.local',
+            session_ttl_seconds: 28800,
+            networks: [{ name: '31337', chain_id: 31337 }],
+            health: [{ network: '31337', status: 'healthy', observed_at: null, last_success_at: null, observation_age_ms: null }],
+          },
+          stellar: { deployment_id: 'coordinator.local' },
+        },
+      }),
+    );
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const status = await client.status();
+    expect(status.domains.evm?.networks).toEqual([{ name: '31337', chainId: 31337 }]);
+    expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'healthy', rpcUrlsUsable: null });
+  });
+
+  it('refuses a logout or cancel that does not answer success', async () => {
+    const fetch = vi.fn(async () => respond(200, { success: false }));
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    await expect(client.logout(31337)).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.cancelProposal(ACCOUNT, `0x${'ab'.repeat(32)}`, WALLET)).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+
+  it('refuses a malformed account id or payload before sending anything', async () => {
+    const fetch = vi.fn();
+    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    for (const accountId of ['evm:1:0x', `evm:0:${WALLET}`, `evm:1:${WALLET.toUpperCase().replace('0X', '0x')}`, `stellar:1:${WALLET}`]) {
+      await expect(client.listProposals(accountId)).rejects.toMatchObject({ code: 'invalid_argument' });
+      await expect(client.getProposal(accountId, `0x${'ab'.repeat(32)}`)).rejects.toMatchObject({ code: 'invalid_argument' });
+    }
+    await expect(
+      client.createProposal({
+        accountId: ACCOUNT,
+        signerId: WALLET,
+        userOpHash: `0x${'ab'.repeat(32)}`,
+        nonce: '1',
+        ttlSeconds: 60,
+        payload: 42 as unknown as string,
+        signature: `0x${'11'.repeat(65)}`,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_argument' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('drops every trailing slash of the base URL', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      expect(url).toBe('http://x/api/status');
+      return respond(200, { status: 'ok', version: '1', git_commit: 'a', started_at: 's', uptime_seconds: 1, domains: {} });
+    });
+    await new CoordinatorEvmClient({ coordinatorUrl: 'http://x/api///', expectedDeploymentId: null, fetch }).status();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
 describe('session recovery', () => {
   it('throws session_changed without retrying, and logout then login recovers', async () => {
     const verified = {
@@ -193,7 +260,7 @@ describe('listProposals', () => {
       return replies.shift()!;
     });
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
-    await expect(client.listProposals('evm:1:0x')).resolves.toEqual([]);
+    await expect(client.listProposals(ACCOUNT)).resolves.toEqual([]);
     expect(urls).toHaveLength(2);
     expect(new URL(urls[0]).searchParams.has('cursor')).toBe(false);
     expect(new URL(urls[1]).searchParams.get('cursor')).toBe('c1');
@@ -202,12 +269,12 @@ describe('listProposals', () => {
   it('accepts a server without next_cursor and refuses a repeating cursor', async () => {
     const once = vi.fn(async () => respond(200, { proposals: [] }));
     const plain = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: once });
-    await expect(plain.listProposals('evm:1:0x')).resolves.toEqual([]);
+    await expect(plain.listProposals(ACCOUNT)).resolves.toEqual([]);
     expect(once).toHaveBeenCalledTimes(1);
 
     const loop = vi.fn(async () => respond(200, { proposals: [], next_cursor: 'same' }));
     const looping = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: loop });
-    await expect(looping.listProposals('evm:1:0x')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(looping.listProposals(ACCOUNT)).rejects.toMatchObject({ code: 'invalid_response' });
     expect(loop).toHaveBeenCalledTimes(2);
   });
 });
@@ -218,7 +285,7 @@ describe('errors', () => {
       respond(409, { code: 'GUARDIAN_ACCOUNT_PAUSED', message: 'The account is paused.', meta: { retryable: false, paused_at: 'x' } }),
     );
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
-    const error = (await client.listProposals('evm:1:0x').catch((e: unknown) => e)) as CoordinatorHttpError;
+    const error = (await client.listProposals(ACCOUNT).catch((e: unknown) => e)) as CoordinatorHttpError;
     expect(error).toBeInstanceOf(CoordinatorHttpError);
     expect(error.status).toBe(409);
     expect(error.code).toBe('account_paused');
@@ -232,7 +299,7 @@ describe('errors', () => {
     const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
     await expect(
       client.createProposal({
-        accountId: 'evm:1:0x',
+        accountId: ACCOUNT,
         signerId: WALLET,
         userOpHash: `0x${'ab'.repeat(32)}`,
         nonce: '1'.repeat(80),

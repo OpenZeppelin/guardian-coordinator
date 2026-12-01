@@ -6,6 +6,10 @@ name: CLA Assistant
 # labelled `cla: unsigned` and fails this check until its author posts the
 # sign comment.
 #
+# The CLA Assistant checks every commit author of the pull request, against
+# the signatures and the allowlist; the check passes only when it does. The
+# allowlist read below only picks the label.
+#
 # pull_request_target runs in the context of the base branch with write
 # permissions; this workflow never checks out or runs the pull request's code.
 
@@ -13,15 +17,10 @@ on:
   issue_comment:
     types: [created]
   pull_request_target:
-    types: [opened, closed, synchronize, labeled]
+    # closed: the action locks a merged pull request's conversation.
+    types: [opened, closed, synchronize]
 
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  statuses: write
-  checks: write
-  issues: write
+permissions: {}
 
 jobs:
   cla:
@@ -31,6 +30,15 @@ jobs:
       github.repository_owner == 'OpenZeppelin'
       && (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
     timeout-minutes: 10
+    # Signatures live in OpenZeppelin/cla-sigs (written with the PAT), so no
+    # write access to this repository's contents is needed.
+    permissions:
+      # The action re-runs this workflow's failed run once its author signs.
+      actions: write
+      pull-requests: write
+      statuses: write
+      # Labels.
+      issues: write
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -57,7 +65,7 @@ jobs:
           set -euo pipefail
           # Comma or newline separated logins; compared whole, so `bob` is not
           # allowed by `bobby`.
-          list=$(tr '\n' ',' < allowlist.txt | tr -s ', ' ',' | sed 's/^,//; s/,$//')
+          list=$(tr -d '\r' < allowlist.txt | tr '\n' ',' | tr -s ', ' ',' | sed 's/^,//; s/,$//')
           echo "list=${list}" >> "${GITHUB_OUTPUT}"
           if tr ',' '\n' <<< "${list}" | grep -qxF -- "${AUTHOR}"; then
             echo "allowed=true" >> "${GITHUB_OUTPUT}"
@@ -100,7 +108,9 @@ jobs:
           labels="repos/${GITHUB_REPOSITORY}/issues/${PR}/labels"
           drop() { gh api -X DELETE "${labels}/$(jq -rn --arg l "$1" '$l|@uri')" >/dev/null 2>&1 || true; }
           add() { gh api -X POST "${labels}" -f "labels[]=$1" >/dev/null; }
-          if [[ "${ALLOWED}" == "true" ]]; then
+          # The action's outcome decides; the allowlist only names the label,
+          # so an allowlisted author cannot carry an unsigned co-author.
+          if [[ "${OUTCOME}" == "success" && "${ALLOWED}" == "true" ]]; then
             drop "cla: unsigned"; drop "cla: signed"; add "cla: allowlist"
           elif [[ "${OUTCOME}" == "success" ]]; then
             drop "cla: unsigned"; add "cla: signed"

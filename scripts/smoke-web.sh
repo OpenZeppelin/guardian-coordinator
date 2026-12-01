@@ -13,6 +13,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 pg="coordinator-smoke-pg-$$"
 # Ports no other script here uses by default, so it can run next to them.
@@ -35,7 +37,7 @@ set +a
 (cd "${root}" && npm run build --workspace packages/evm-client --workspace packages/stellar-client >/dev/null)
 (cd "${root}" && cargo build --locked -p coordinator-server --bin guardian-coordinator)
 
-docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" postgres:16 >/dev/null
+docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" "${POSTGRES_IMAGE}" >/dev/null
 server_pid=""
 web_pid=""
 cleanup() {

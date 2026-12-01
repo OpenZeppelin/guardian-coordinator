@@ -105,17 +105,25 @@ impl Allowlist {
     }
 
     /// `load`, reusing the last parse of the same file while its modification
-    /// time, size and inode are unchanged. A replaced or edited file is read
-    /// again on the next call, so revoking an operator by swapping the file
-    /// still takes effect at once; an unchanged file costs one `stat`.
+    /// and change times, size and inode are unchanged. A replaced or edited file
+    /// is read again on the next call, so revoking an operator by swapping the
+    /// file still takes effect at once; an unchanged file costs one `stat`.
     pub async fn load_cached(path: &Path) -> Result<Self, String> {
-        type Stamp = (std::time::SystemTime, u64, u64);
+        type Stamp = (std::time::SystemTime, i64, i64, u64, u64);
         static CACHE: std::sync::Mutex<BTreeMap<PathBuf, (Stamp, Allowlist)>> =
             std::sync::Mutex::new(BTreeMap::new());
-        let stamp = tokio::fs::metadata(path).await.ok().and_then(|meta| {
+        async fn stamp_of(path: &Path) -> Option<Stamp> {
             use std::os::unix::fs::MetadataExt;
-            Some((meta.modified().ok()?, meta.len(), meta.ino()))
-        });
+            let meta = tokio::fs::metadata(path).await.ok()?;
+            Some((
+                meta.modified().ok()?,
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.len(),
+                meta.ino(),
+            ))
+        }
+        let stamp = stamp_of(path).await;
         if let Some(stamp) = stamp {
             let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((cached, list)) = cache.get(path)
@@ -125,7 +133,11 @@ impl Allowlist {
             }
         }
         let list = Self::load(path).await?;
-        if let Some(stamp) = stamp {
+        // Cached only when the file did not change while it was read, so a
+        // newer file is never stored under an older stamp.
+        if let Some(stamp) = stamp
+            && stamp_of(path).await == Some(stamp)
+        {
             CACHE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

@@ -15,6 +15,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 pg="coordinator-load-pg-$$"
 pg_port="${LOAD_PG_PORT:-55435}"
@@ -31,7 +33,7 @@ set +a
 (cd "${root}" && npm run build --workspace packages/evm-client >/dev/null)
 (cd "${root}" && cargo build --release --locked -p coordinator-server --bin guardian-coordinator)
 
-docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" postgres:16 \
+docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" "${POSTGRES_IMAGE}" \
   -c max_connections=200 >/dev/null
 server_pid=""
 cleanup() {
@@ -43,6 +45,7 @@ for _ in $(seq 1 60); do
   PGPASSWORD=test psql -h 127.0.0.1 -p "${pg_port}" -U postgres -c 'select 1' >/dev/null 2>&1 && break
   sleep 0.5
 done
+PGPASSWORD=test psql -h 127.0.0.1 -p "${pg_port}" -U postgres -c 'select 1' >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 
 evm_config="${out_dir}/evm-config.json"
 printf '{"chains":[{"chain_id":%s,"rpc_urls":["%s"],"entrypoint":"%s"}]}\n' \
@@ -65,6 +68,8 @@ for _ in $(seq 1 120); do
   kill -0 "${server_pid}" 2>/dev/null || { echo "the server exited; see ${out_dir}/server.log" >&2; exit 1; }
   sleep 0.5
 done
+curl -sf "http://127.0.0.1:${http_port}/ready" >/dev/null \
+  || waited_in_vain "the coordinator did not become ready; see ${out_dir}/server.log"
 
 report="${out_dir}/$(date -u +%Y%m%dT%H%M%SZ).json"
 COORDINATOR_URL="http://127.0.0.1:${http_port}" COORDINATOR_DEPLOYMENT_ID="coordinator-load" \

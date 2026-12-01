@@ -31,6 +31,11 @@ time out after `timeoutMs` (default 10,000) and are never retried.
 In a browser the session cookie lives in the browser's cookie store. In Node the
 client keeps its own cookie jar, one per client instance.
 
+In a browser the session cookie is `SameSite=Strict`: it is sent only when the
+app and the coordinator are on the same site (registrable domain, for example
+both under `openzeppelin.com`). An app on another site can call the API but
+cannot keep a session.
+
 ## Sign in
 
 `login` asks the coordinator for a challenge, checks it, builds the session

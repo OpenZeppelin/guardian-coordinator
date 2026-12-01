@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "${root}/scripts/lib.sh"
 "${root}/scripts/check-commons.sh"
 pg="coordinator-stellar-client-pg-$$"
 pg_port="${TEST_PG_PORT:-55436}"
@@ -13,7 +15,7 @@ set -a
 source "${root}/target/stellar-local.env"
 set +a
 
-docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" postgres:16 >/dev/null
+docker run -d --rm --name "${pg}" -e POSTGRES_PASSWORD=test -p "127.0.0.1:${pg_port}:5432" "${POSTGRES_IMAGE}" >/dev/null
 server_pid=""
 cleanup() {
   [[ -n "${server_pid}" ]] && kill "${server_pid}" 2>/dev/null || true
@@ -25,6 +27,7 @@ for _ in $(seq 1 60); do
   psql -h 127.0.0.1 -p "${pg_port}" -U postgres -c 'select 1' >/dev/null 2>&1 && break
   sleep 0.5
 done
+psql -h 127.0.0.1 -p "${pg_port}" -U postgres -c 'select 1' >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 
 config="${root}/target/stellar-client-test.json"
 cat > "${config}" <<JSON
@@ -50,6 +53,7 @@ for _ in $(seq 1 60); do
   curl -sf "http://127.0.0.1:${http_port}/status" >/dev/null && break
   sleep 0.5
 done
+curl -sf "http://127.0.0.1:${http_port}/status" >/dev/null || waited_in_vain "the coordinator did not become ready"
 
 cd "${root}/packages/stellar-client"
 export COORDINATOR_URL="http://127.0.0.1:${http_port}"
