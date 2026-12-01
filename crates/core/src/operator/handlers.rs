@@ -366,6 +366,11 @@ async fn list_accounts(
     if !(1..=MAX_PAGE).contains(&limit) {
         return Err(invalid("limit must be between 1 and 500").into());
     }
+    for (field, value) in [("family", &query.family), ("network", &query.network)] {
+        if let Some(value) = value {
+            no_nul(value, field)?;
+        }
+    }
     let paused = query.paused.map(|p| if p { "true" } else { "false" });
     let filters = cursor::filter_hash(&[query.family.as_deref(), query.network.as_deref(), paused]);
     let after = match &query.cursor {
@@ -390,10 +395,22 @@ async fn list_accounts(
     ))
 }
 
+/// Postgres text cannot hold a NUL; refused here as invalid input instead of
+/// failing the query as a storage error.
+fn no_nul(value: &str, field: &str) -> Result<(), CommonError> {
+    if value.contains('\0') {
+        return Err(invalid(&format!(
+            "{field} must not contain a NUL character"
+        )));
+    }
+    Ok(())
+}
+
 fn account_id_arg(raw: &str) -> Result<&str, CommonError> {
     if raw.is_empty() || raw.chars().count() > MAX_ACCOUNT_ID_CHARS {
         return Err(invalid("account_id must be 1 to 128 characters"));
     }
+    no_nul(raw, "account_id")?;
     Ok(raw)
 }
 
@@ -445,7 +462,7 @@ fn reason_arg(reason: Option<&str>, required: bool) -> Result<Option<&str>, Comm
         Some(r) if r.trim().is_empty() || r.chars().count() > MAX_REASON_CHARS => {
             Err(invalid("reason must be 1 to 512 characters"))
         }
-        Some(r) => Ok(Some(r)),
+        Some(r) => no_nul(r, "reason").map(|()| Some(r)),
     }
 }
 
@@ -510,11 +527,15 @@ async fn origin_layer(
     request: Request,
     next: Next,
 ) -> Response {
-    if let Some(origin) = request.headers().get(header::ORIGIN) {
-        let allowed = origin
-            .to_str()
-            .ok()
-            .is_some_and(|o| state.config.origins.iter().any(|a| a == o));
+    // More than one Origin is refused: a proxy that adds a second one must
+    // not let an allowed first value vouch for it.
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    if let Some(origin) = origins.next() {
+        let allowed = origins.next().is_none()
+            && origin
+                .to_str()
+                .ok()
+                .is_some_and(|o| state.config.origins.iter().any(|a| a == o));
         if !allowed {
             return ApiError::from(OperatorError::OriginNotAllowed).into_response();
         }
@@ -532,13 +553,15 @@ pub fn router(state: OperatorState) -> Router {
         .route("/operator/accounts/{account_id}", get(get_account))
         .route("/operator/accounts/{account_id}/pause", post(pause))
         .route("/operator/accounts/{account_id}/unpause", post(unpause))
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.limits.clone(),
-            address_limit_layer,
-        ))
+        // The address limit wraps the origin check, so refused origins count
+        // against the caller's address too.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             origin_layer,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.limits.clone(),
+            address_limit_layer,
         ))
         .layer(axum::middleware::from_fn(client_key_layer))
         .with_state(state)

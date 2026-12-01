@@ -370,6 +370,52 @@ async fn permissions_and_origins_are_enforced() {
     .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.body["code"], "account_not_found");
+
+    let two_origins = reqwest::Client::new()
+        .get(format!("{base}/operator/session"))
+        .header("cookie", format!("{COOKIE}={cookie}"))
+        .header("origin", ALLOWED_ORIGIN)
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        two_origins.status(),
+        StatusCode::FORBIDDEN,
+        "a second Origin is refused"
+    );
+
+    // Postgres text cannot hold a NUL: refused as input, not a storage error.
+    let nul_filter = call(
+        &base,
+        "GET",
+        "/operator/accounts?family=a%00b",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        nul_filter.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        nul_filter.body
+    );
+    let nul_account = call(
+        &base,
+        "GET",
+        "/operator/accounts/a%00b",
+        None,
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        nul_account.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        nul_account.body
+    );
 }
 
 async fn create_on_mixed(base: &str, cookie: &str) -> common::Reply {

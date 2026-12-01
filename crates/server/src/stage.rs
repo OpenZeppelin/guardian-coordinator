@@ -93,6 +93,11 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
             "GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN",
             limits.proposal_writes_per_min,
         ),
+        (
+            "the operator challenges per client",
+            u32::try_from(coordinator_core::operator::store::CHALLENGES_PER_CLIENT)
+                .unwrap_or(u32::MAX),
+        ),
     ] {
         if limits.enabled && value < limits.max_replicas {
             problems.push(format!(
@@ -126,7 +131,9 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
             .unwrap_or("")
             .split(',')
             .map(str::trim)
-            .filter(|origin| !origin.is_empty() && !origin.starts_with("https://"))
+            .filter(|origin| {
+                !origin.is_empty() && !origin.to_ascii_lowercase().starts_with("https://")
+            })
             .collect();
         if !plain.is_empty() {
             problems.push(format!(
@@ -199,6 +206,30 @@ mod tests {
             );
         }
         assert!(!problems.iter().any(|p| p.contains("ok.example")));
+    }
+
+    #[test]
+    fn an_https_origin_in_capitals_is_https() {
+        let l = limits();
+        let mut inputs = good(&l);
+        inputs.cors_origins = Some("HTTPS://wallet.example".into());
+        inputs.operator_origins = Some("Https://ops.example".into());
+        assert!(production_problems(&inputs).is_empty());
+    }
+
+    #[test]
+    fn more_replicas_than_operator_challenges_are_refused() {
+        let mut l = limits();
+        l.max_replicas = 65;
+        l.burst_per_sec = 1_000;
+        l.per_min = 1_000;
+        l.verify_per_min = 1_000;
+        l.register_per_min = 1_000;
+        l.register_per_address_per_min = 1_000;
+        l.proposal_writes_per_min = 1_000;
+        let problems = production_problems(&good(&l));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("operator challenges"), "{problems:?}");
     }
 
     #[test]

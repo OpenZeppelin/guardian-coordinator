@@ -109,13 +109,14 @@ startup.
 | Variable | Default | Limit |
 |---|---|---|
 | `GUARDIAN_RATE_LIMIT_ENABLED` | `true` | `false` turns every limit off; refused under `GUARDIAN_ENV=prod` |
-| `GUARDIAN_MAX_REPLICAS` | 1 | The most processes that can run at once; required under `GUARDIAN_ENV=prod`, where no limit may be below it |
+| `GUARDIAN_MAX_REPLICAS` | 1 | The most processes that can run at once; required under `GUARDIAN_ENV=prod`, where no limit may be below it, and at most 64 (the fixed operator challenge limit below) |
 | `GUARDIAN_RATE_BURST_PER_SEC` | 200 | Per client address and route, per second |
 | `GUARDIAN_RATE_PER_MIN` | 5000 | Per client address, per minute |
 | `GUARDIAN_RATE_VERIFY_PER_MIN` | 10 | Login verifications per address, network and signer |
 | `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
 | `GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` | 30 | Registrations per client address, whatever the session or account |
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
+| (fixed) | 64 per 5 minutes | Operator challenge requests per client address, whatever the key |
 
 ## Operators
 

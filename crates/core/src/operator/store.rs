@@ -177,8 +177,13 @@ async fn audit(
         ))
         .execute(conn)
         .await?;
-    coordinator_network_api::telemetry::operator_action(action.as_str());
     Ok(())
+}
+
+/// Counts an audited action; called once its transaction has committed, so
+/// a rolled-back audit row is never counted.
+fn count_action(action: Action) {
+    coordinator_network_api::telemetry::operator_action(action.as_str());
 }
 
 impl OperatorStore {
@@ -221,14 +226,16 @@ impl OperatorStore {
                         .filter(operator_challenges::consumed_at.is_null())
                         .filter(operator_challenges::expires_at.gt(issued_at))
                 };
-                let for_client: Vec<DateTime<Utc>> = open()
+                let (for_client, earliest): (i64, Option<DateTime<Utc>>) = open()
                     .filter(operator_challenges::client_key.eq(client_key))
-                    .select(operator_challenges::expires_at)
-                    .order(operator_challenges::expires_at.asc())
-                    .load(conn)
+                    .select((
+                        diesel::dsl::count_star(),
+                        diesel::dsl::min(operator_challenges::expires_at),
+                    ))
+                    .get_result(conn)
                     .await?;
-                if for_client.len() as i64 >= CHALLENGES_PER_CLIENT {
-                    let retry = (for_client[0] - issued_at).num_seconds().max(1);
+                if for_client >= CHALLENGES_PER_CLIENT {
+                    let retry = earliest.map_or(1, |at| (at - issued_at).num_seconds().max(1));
                     return Err(TxError(CommonError::RateLimitExceeded {
                         retry_after_secs: retry as u32,
                     }));
@@ -340,6 +347,11 @@ impl OperatorStore {
         })
         .await
         .map_err(|TxError(error)| error)
+        .inspect(|session| {
+            if session.is_some() {
+                count_action(Action::Login);
+            }
+        })
     }
 
     pub async fn session(
@@ -393,12 +405,17 @@ impl OperatorStore {
                     )
                     .await?;
                 }
-                Ok(())
+                Ok(revoked > 0)
             }
             .scope_boxed()
         })
         .await
         .map_err(|TxError(error)| error)
+        .map(|audited| {
+            if audited {
+                count_action(Action::Logout);
+            }
+        })
     }
 
     pub async fn revoke_key(&self, public_key: &str) -> Result<u64, CommonError> {
@@ -431,6 +448,11 @@ impl OperatorStore {
         })
         .await
         .map_err(|TxError(error)| error)
+        .inspect(|revoked| {
+            if *revoked > 0 {
+                count_action(Action::RevokedRemovedKey);
+            }
+        })
     }
 
     pub async fn record_denial(
@@ -451,6 +473,7 @@ impl OperatorStore {
         )
         .await
         .map_err(storage)
+        .inspect(|()| count_action(Action::PermissionDenied))
     }
 
     pub async fn set_pause(
@@ -529,6 +552,12 @@ impl OperatorStore {
         })
         .await
         .map_err(|TxError(error)| error)
+        .inspect(|_| {
+            count_action(match change {
+                PauseChange::Pause => Action::Pause,
+                PauseChange::Unpause => Action::Unpause,
+            })
+        })
     }
 
     pub async fn account(
@@ -536,23 +565,32 @@ impl OperatorStore {
         account_id: &str,
     ) -> Result<Option<(OperatorAccount, i64)>, CommonError> {
         let (mut conn, _timer) = self.conn("account").await?;
-        let row: Option<AccountRow> = accounts::table
-            .filter(accounts::account_id.eq(account_id))
-            .select(account_columns!())
-            .first(&mut conn)
+        // The account and its proposal count from one snapshot.
+        conn.build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run(|conn| {
+                async move {
+                    let row: Option<AccountRow> = accounts::table
+                        .filter(accounts::account_id.eq(account_id))
+                        .select(account_columns!())
+                        .first(conn)
+                        .await
+                        .optional()?;
+                    let Some(row) = row else {
+                        return Ok(None);
+                    };
+                    let stored: i64 = proposals::table
+                        .filter(proposals::account_id.eq(account_id))
+                        .count()
+                        .get_result(conn)
+                        .await?;
+                    Ok::<_, diesel::result::Error>(Some((account_view(row), stored)))
+                }
+                .scope_boxed()
+            })
             .await
-            .optional()
-            .map_err(storage)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let stored: i64 = proposals::table
-            .filter(proposals::account_id.eq(account_id))
-            .count()
-            .get_result(&mut conn)
-            .await
-            .map_err(storage)?;
-        Ok(Some((account_view(row), stored)))
+            .map_err(storage)
     }
 
     pub async fn accounts(

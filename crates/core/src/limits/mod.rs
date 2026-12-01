@@ -101,8 +101,14 @@ impl RateLimits {
                 config.share(config.proposal_writes_per_min),
                 MINUTE,
             ),
+            // The store caps open challenges per client at this number across
+            // every task; each task's share keeps the stack under it, so a 429
+            // never comes from the store (which only listed keys reach).
             operator_challenges: WindowLimiter::new(
-                u32::try_from(crate::operator::store::CHALLENGES_PER_CLIENT).unwrap_or(u32::MAX),
+                config.share(
+                    u32::try_from(crate::operator::store::CHALLENGES_PER_CLIENT)
+                        .unwrap_or(u32::MAX),
+                ),
                 Duration::from_secs(
                     u64::try_from(crate::operator::handlers::CHALLENGE_TTL_SECS).unwrap_or(300),
                 ),
@@ -240,6 +246,19 @@ mod tests {
         };
         assert_eq!(config.share(5_000), 1_250);
         assert_eq!(config.share(3), 1);
+    }
+
+    #[test]
+    fn operator_challenges_are_a_per_task_share_of_the_store_cap() {
+        let limits = RateLimits::new(RateLimitConfig {
+            max_replicas: 4,
+            ..RateLimitConfig::default()
+        });
+        let client = key("203.0.113.9");
+        for _ in 0..16 {
+            limits.check_operator_challenge(&client).unwrap();
+        }
+        assert!(limits.check_operator_challenge(&client).is_err());
     }
 
     #[test]

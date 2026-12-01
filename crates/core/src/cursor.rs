@@ -45,15 +45,24 @@ pub fn encode(position: &Position, filters: &str) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(&wire).expect("cursor serializes"))
 }
 
+/// The longest id a plain cursor may carry (an account id, see
+/// `operator::handlers::MAX_ACCOUNT_ID_CHARS`).
+const MAX_CURSOR_ID_CHARS: usize = 128;
+
 pub fn decode(cursor: &str, filters: &str) -> Option<Position> {
     let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
     let wire: Wire = serde_json::from_slice(&bytes).ok()?;
     // As for sealed cursors: a time Postgres cannot hold is refused here
     // (400 invalid_input) instead of failing the query (500).
-    (wire.f == filters && (EARLIEST_MICROS..=LATEST_MICROS).contains(&wire.c)).then_some(Position {
-        created_at_micros: wire.c,
-        id: wire.a,
-    })
+    // An id Postgres cannot hold (a NUL) or no account id could be is
+    // refused the same way.
+    let id_ok = !wire.a.contains('\0') && wire.a.chars().count() <= MAX_CURSOR_ID_CHARS;
+    (id_ok && wire.f == filters && (EARLIEST_MICROS..=LATEST_MICROS).contains(&wire.c)).then_some(
+        Position {
+            created_at_micros: wire.c,
+            id: wire.a,
+        },
+    )
 }
 
 /// Seals proposal-list cursors: AES-256-GCM over the position, with the
@@ -178,6 +187,16 @@ mod tests {
             None
         );
         assert_eq!(decode("not a cursor", &filters), None);
+        for id in ["a\0b".to_string(), "x".repeat(129)] {
+            let crafted = encode(
+                &Position {
+                    created_at_micros: 1_791_936_000_123_456,
+                    id,
+                },
+                &filters,
+            );
+            assert_eq!(decode(&crafted, &filters), None);
+        }
         assert_ne!(
             filter_hash(&[Some("ab"), Some("c")]),
             filter_hash(&[Some("a"), Some("bc")])

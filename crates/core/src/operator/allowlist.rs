@@ -49,8 +49,10 @@ impl Allowlist {
                     "operator key {key} is not 64 lowercase hex characters"
                 ));
             }
+            // A weak (small-order) key can never pass verify_strict: refused
+            // at load instead of failing every login later.
             if ed25519_dalek::VerifyingKey::from_bytes(&decoded.unwrap().try_into().unwrap())
-                .is_err()
+                .map_or(true, |key| key.is_weak())
             {
                 return Err(format!("operator key {key} is not an Ed25519 public key"));
             }
@@ -105,11 +107,11 @@ impl Allowlist {
     }
 
     /// `load`, reusing the last parse of the same file while its modification
-    /// and change times, size and inode are unchanged. A replaced or edited file
+    /// and change times, size, inode and device are unchanged. A replaced or edited file
     /// is read again on the next call, so revoking an operator by swapping the
     /// file still takes effect at once; an unchanged file costs one `stat`.
     pub async fn load_cached(path: &Path) -> Result<Self, String> {
-        type Stamp = (std::time::SystemTime, i64, i64, u64, u64);
+        type Stamp = (std::time::SystemTime, i64, i64, u64, u64, u64);
         static CACHE: std::sync::Mutex<BTreeMap<PathBuf, (Stamp, Allowlist)>> =
             std::sync::Mutex::new(BTreeMap::new());
         async fn stamp_of(path: &Path) -> Option<Stamp> {
@@ -121,6 +123,7 @@ impl Allowlist {
                 meta.ctime_nsec(),
                 meta.len(),
                 meta.ino(),
+                meta.dev(),
             ))
         }
         let stamp = stamp_of(path).await;
@@ -162,6 +165,18 @@ mod tests {
                 .verifying_key()
                 .as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_weak_key_is_refused_at_load() {
+        // The identity point: a valid encoding of small order.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let text = format!(
+            r#"{{"operators": [{{"public_key": "{}", "permissions": []}}]}}"#,
+            hex::encode(identity)
+        );
+        assert!(Allowlist::parse(&text).is_err());
     }
 
     #[test]
