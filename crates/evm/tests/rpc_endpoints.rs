@@ -38,6 +38,8 @@ const OUT_OF_GAS: u8 = 12;
 const NETHERMIND_OUT_OF_GAS: u8 = 13;
 /// eth_call answers 503; other methods serve.
 const CALL_DOWN: u8 = 14;
+/// eth_chainId answers null; other methods serve.
+const NO_CHAIN_ID: u8 = 15;
 
 #[derive(Default)]
 struct Stub {
@@ -107,7 +109,11 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
     let result = match body["method"].as_str() {
         Some("eth_chainId") => {
             stub.identity_calls.fetch_add(1, Ordering::SeqCst);
-            json!(if mode == WRONG { "0x1" } else { "0x7a69" })
+            match mode {
+                WRONG => json!("0x1"),
+                NO_CHAIN_ID => Value::Null,
+                _ => json!("0x7a69"),
+            }
         }
         _ => {
             stub.reads.fetch_add(1, Ordering::SeqCst);
@@ -222,6 +228,18 @@ async fn a_url_that_starts_serving_another_network_is_dropped_at_the_next_rechec
         assert_eq!(rpc.block_number().await.unwrap(), 42);
     }
     assert_eq!(first.reads.load(Ordering::SeqCst), reads);
+}
+
+#[tokio::test]
+async fn an_identity_answer_without_a_chain_id_is_retried_not_quarantined() {
+    // A malformed answer is not another chain: the URL is asked again on
+    // the next request instead of waiting out the recheck interval.
+    let (only, only_url) = stub().await;
+    only.mode.store(NO_CHAIN_ID, Ordering::SeqCst);
+    let rpc = rpc(&[&only_url]);
+    assert!(rpc.block_number().await.is_err());
+    only.mode.store(SERVE, Ordering::SeqCst);
+    assert_eq!(rpc.block_number().await.unwrap(), 42);
 }
 
 #[tokio::test]

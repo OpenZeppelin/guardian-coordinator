@@ -100,6 +100,9 @@ impl EvmRpc {
         limit: Option<Duration>,
     ) -> Result<Value, Failure> {
         let timeout = limit.map_or(self.timeout, |limit| limit.min(self.timeout));
+        if timeout.is_zero() {
+            return Err(Failure::Timeout { fair: false });
+        }
         let response = self
             .client
             .post(url.expose_secret())
@@ -168,21 +171,24 @@ impl EvmRpc {
         limit: Option<Duration>,
     ) -> Result<(), Failure> {
         let started = Instant::now();
-        let result = self
-            .post(url, "eth_chainId", json!([]), limit, Some)
+        // A quantity: compare the number, not the spelling (case, leading
+        // zeros). An answer that is not a chain id is a bad result, which
+        // fails over; only a chain id that differs is a wrong network.
+        let served = self
+            .post(url, "eth_chainId", json!([]), limit, |result| {
+                result
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")))
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            })
             .await?;
-        let served = result.as_str();
-        // A quantity: compare the number, not the spelling (case, leading zeros).
-        let ok = served
-            .and_then(|s| s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")))
-            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-            == Some(self.chain_id);
+        let ok = served == self.chain_id;
         match identity.record(ok, started) {
             Transition::BecameMismatch => {
                 telemetry::rpc_identity_mismatch("evm", &self.chain_id.to_string());
                 tracing::error!(
                     chain_id = self.chain_id,
-                    served_chain_id = served.unwrap_or("<none>"),
+                    served_chain_id = served,
                     "RPC endpoint serves another chain; it is not used until it serves the configured one"
                 );
             }
@@ -384,7 +390,12 @@ enum CallError {
 /// Nethermind and OpenEthereum use -32015 ("VM execution error.") with the
 /// cause in `data` ("Reverted 0x...", "OutOfGas").
 fn call_error(error: &Value) -> CallError {
-    const GAS: [&str; 3] = ["out of gas", "outofgas", "gas required exceeds"];
+    const GAS: [&str; 4] = [
+        "out of gas",
+        "outofgas",
+        "gas required exceeds",
+        "exceeds block gas limit",
+    ];
     const EXECUTION: [&str; 5] = [
         "revert",
         "invalid opcode",
@@ -395,9 +406,14 @@ fn call_error(error: &Value) -> CallError {
     if error["code"].as_i64() == Some(3) {
         return CallError::Execution;
     }
+    // Some proxies put an object in `data`; its text is read as well.
     let text = ["message", "data"]
         .iter()
-        .filter_map(|field| error[*field].as_str())
+        .filter_map(|field| match &error[*field] {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            other => Some(other.to_string()),
+        })
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
@@ -440,4 +456,21 @@ async fn read_json(mut response: reqwest::Response) -> Result<Value, Body> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| Body::Malformed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_errors_read_text_and_object_data() {
+        let gas = json!({"code": -32000, "message": "gas required exceeds allowance (30000000)"});
+        assert!(matches!(call_error(&gas), CallError::Gas));
+        let block = json!({"code": -32000, "message": "transaction exceeds block gas limit"});
+        assert!(matches!(call_error(&block), CallError::Gas));
+        let object = json!({"code": -32603, "message": "internal", "data": {"message": "execution reverted"}});
+        assert!(matches!(call_error(&object), CallError::Execution));
+        let node = json!({"code": -32000, "message": "header not found"});
+        assert!(matches!(call_error(&node), CallError::Node));
+    }
 }

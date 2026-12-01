@@ -70,6 +70,7 @@ impl EvmConfig {
                 }
             };
             let entrypoint = parse_address(&chain.entrypoint)
+                .filter(|address| *address != [0u8; 20])
                 .ok_or_else(|| format!("chain {}: invalid entrypoint", chain.chain_id))?;
             let config = ChainConfig {
                 chain_id: chain.chain_id,
@@ -95,6 +96,15 @@ mod tests {
         EvmConfig::from_json(&format!(
             r#"{{"chains":[{{"chain_id":{chain_id},"rpc_urls":["{url}"],"entrypoint":"{ENTRYPOINT}"{extra}}}]}}"#
         ))
+    }
+
+    #[test]
+    fn a_zero_entrypoint_is_refused() {
+        let zero = format!("0x{}", "0".repeat(40));
+        let json = format!(
+            r#"{{"chains":[{{"chain_id":1,"rpc_urls":["https://rpc.example"],"entrypoint":"{zero}"}}]}}"#
+        );
+        assert!(EvmConfig::from_json(&json).is_err());
     }
 
     #[test]

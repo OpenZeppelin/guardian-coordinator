@@ -46,8 +46,9 @@ contract CoordinatorMockValidator {
 contract CoordinatorMockEntryPoint {
     mapping(address => mapping(uint192 => uint256)) private accountNonces;
 
+    // As the EntryPoint: the key in the high 192 bits, the sequence below.
     function getNonce(address sender, uint192 key) external view returns (uint256) {
-        return accountNonces[sender][key];
+        return (uint256(key) << 64) | uint64(accountNonces[sender][key]);
     }
 
     function setNonce(address sender, uint192 key, uint256 nonce) external {

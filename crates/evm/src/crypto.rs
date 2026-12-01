@@ -17,12 +17,6 @@ pub fn word_u64(value: u64) -> [u8; 32] {
     word
 }
 
-pub fn word_u128(value: u128) -> [u8; 32] {
-    let mut word = [0u8; 32];
-    word[16..].copy_from_slice(&value.to_be_bytes());
-    word
-}
-
 pub fn word_address(address: &[u8; 20]) -> [u8; 32] {
     let mut word = [0u8; 32];
     word[12..].copy_from_slice(address);

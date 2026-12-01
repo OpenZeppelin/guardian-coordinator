@@ -193,17 +193,20 @@ impl SorobanRpc {
         limit: Option<Duration>,
     ) -> Result<(), Failure> {
         let started = Instant::now();
-        let result = self
-            .post(endpoint, "getNetwork", json!({}), limit, Some)
+        // An answer without a passphrase is a bad result, which fails over;
+        // only a passphrase that differs is a wrong network.
+        let served = self
+            .post(endpoint, "getNetwork", json!({}), limit, |result| {
+                result["passphrase"].as_str().map(str::to_owned)
+            })
             .await?;
-        let served = result["passphrase"].as_str();
-        let matches = served.is_some_and(|served| passphrase_matches(&self.passphrase, served));
+        let matches = passphrase_matches(&self.passphrase, &served);
         match endpoint.identity.record(matches, started) {
             Transition::BecameMismatch => {
                 telemetry::rpc_identity_mismatch("stellar", &self.network);
                 tracing::error!(
                 network = %self.network,
-                served_passphrase = served.unwrap_or("<none>"),
+                served_passphrase = %served,
                 "RPC endpoint serves another network passphrase; it is not used until it serves the configured one"
                 );
             }

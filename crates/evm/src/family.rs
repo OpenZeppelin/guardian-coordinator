@@ -23,7 +23,10 @@ pub const ACCOUNT_ID_PREFIX: &str = "evm:";
 pub const MAX_TTL_SECONDS: u64 = 608_400;
 pub const MAX_PAYLOAD_BYTES: usize = 262_144;
 pub const MAX_SIGNERS: usize = 1024;
-const ADDRESS_BYTES: usize = 20;
+/// The longest signer entry read from a validator. ERC-7913 signers are a
+/// verifier address and a key; anything up to this is read and refused as
+/// unsupported, anything longer as malformed.
+const MAX_SIGNER_BYTES: usize = 1024;
 pub const SIGNER_KIND: &str = "ecdsa";
 
 pub fn parse_address(raw: &str) -> Option<[u8; 20]> {
@@ -149,22 +152,33 @@ impl EvmFamily {
                 .await?,
         )
         .ok_or_else(EvmError::rpc_validation_failed)?;
-        if count == 0 || count as usize > MAX_SIGNERS {
+        let count_usize = usize::try_from(count).map_err(|_| EvmError::rpc_validation_failed())?;
+        if count == 0 || count_usize > MAX_SIGNERS {
             return Err(EvmError::rpc_validation_failed());
         }
         let raw = chain
             .rpc
             .call_at(validator, &abi::get_signers(account, 0, count), block)
             .await?;
-        let signers = abi::decode_bytes_array(&raw, count as usize, ADDRESS_BYTES)
-            .ok_or_else(EvmError::rpc_validation_failed)?
-            .into_iter()
-            .map(|bytes| {
-                <[u8; 20]>::try_from(bytes.as_slice())
-                    .map(|a| format_address(&a))
-                    .map_err(|_| EvmError::rpc_validation_failed())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let entries = abi::decode_bytes_array(&raw, count_usize, MAX_SIGNER_BYTES)
+            .ok_or_else(EvmError::rpc_validation_failed)?;
+        let mut signers = Vec::with_capacity(entries.len());
+        let mut seen = std::collections::HashSet::with_capacity(entries.len());
+        for bytes in entries {
+            // An ERC-7913 signer longer than an address (a key with its
+            // verifier) is a valid signer this coordinator cannot verify:
+            // the account is not supported, which is not the RPC's fault.
+            let address = <[u8; 20]>::try_from(bytes.as_slice()).map_err(|_| {
+                EvmError::invalid_input(
+                    "the validator has a signer that is not an address; only ECDSA signers are supported",
+                )
+            })?;
+            // The same signer twice would make the threshold unreachable.
+            if !seen.insert(address) {
+                return Err(EvmError::rpc_validation_failed());
+            }
+            signers.push(format_address(&address));
+        }
         let threshold = abi::decode_u64(
             &chain
                 .rpc
@@ -199,7 +213,7 @@ impl EvmFamily {
         key: U256,
         block: BlockTag,
     ) -> Result<U256, EvmError> {
-        abi::decode_word(
+        let current = abi::decode_word(
             &chain
                 .rpc
                 .call_at(
@@ -209,7 +223,13 @@ impl EvmFamily {
                 )
                 .await?,
         )
-        .ok_or_else(EvmError::rpc_validation_failed)
+        .ok_or_else(EvmError::rpc_validation_failed)?;
+        // ERC-4337 returns `key << 64 | sequence`: another key means the
+        // configured EntryPoint is not one.
+        if current[..24] != key[8..] {
+            return Err(EvmError::rpc_validation_failed());
+        }
+        Ok(current)
     }
 }
 
@@ -245,8 +265,15 @@ fn session_message(challenge: &Challenge, wallet: [u8; 20]) -> Result<SessionMes
         wallet,
         deployment: challenge.deployment_id.clone(),
         nonce: challenge.nonce,
-        issued_at: challenge.issued_at as u64,
-        expires_at: challenge.expires_at as u64,
+        issued_at: u64::try_from(challenge.issued_at).map_err(|_| stored_time())?,
+        expires_at: u64::try_from(challenge.expires_at).map_err(|_| stored_time())?,
+    })
+}
+
+/// A stored challenge time below zero: the row is corrupt, not the request.
+fn stored_time() -> EvmError {
+    EvmError::Common(CommonError::StorageError {
+        detail: "stored challenge time is negative".into(),
     })
 }
 
@@ -593,7 +620,9 @@ impl Proposals for EvmFamily {
         let address =
             parse_address(&account.address).ok_or_else(EvmError::rpc_validation_failed)?;
         let validator =
-            parse_address(&settings.validator).ok_or_else(EvmError::rpc_validation_failed)?;
+            parse_address(&settings.validator).ok_or_else(|| CommonError::StorageError {
+                detail: "stored validator address is invalid".into(),
+            })?;
         let hash = parse_hash(&request.user_op_hash)
             .ok_or_else(|| EvmError::invalid_input("user_op_hash"))?;
         let nonce = parse_decimal(&request.nonce)
@@ -608,6 +637,9 @@ impl Proposals for EvmFamily {
                 reason: "payload_too_large",
             });
         }
+        // The signature's form before any chain read; it is recovered after
+        // the membership check, so a non-member hears signer_not_authorized.
+        decode_ecdsa(&request.signature, SIGNER_KIND)?;
         let snapshot = self.read_snapshot(chain, &validator, &address).await?;
         if !snapshot.signers.contains(&actor.signer_id) {
             return Err(EvmError::Common(CommonError::SignerNotAuthorized));
@@ -674,8 +706,14 @@ impl Proposals for EvmFamily {
             Done(Liveness),
             Check { slot: ([u8; 20], U256), nonce: U256 },
         }
+        let corrupt = |what: &str| {
+            EvmError::Common(CommonError::StorageError {
+                detail: format!("stored {what} is invalid"),
+            })
+        };
         let mut pending = Vec::with_capacity(proposals.len());
         let mut slots = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for proposal in proposals {
             let item = if proposal.network_identity != chain.config.chain_id.to_string() {
                 Pending::Done(Liveness::Absent)
@@ -683,37 +721,33 @@ impl Proposals for EvmFamily {
                 Pending::Done(Liveness::Expired)
             } else {
                 let address = parse_address(&proposal.account.address)
-                    .ok_or_else(EvmError::rpc_validation_failed)?;
-                let nonce = parse_decimal(&proposal.facts.nonce)
-                    .ok_or_else(EvmError::rpc_validation_failed)?;
+                    .ok_or_else(|| corrupt("account address"))?;
+                let nonce = parse_decimal(&proposal.facts.nonce).ok_or_else(|| corrupt("nonce"))?;
                 let slot = (address, nonce_key(&nonce));
-                if !slots.contains(&slot) {
+                if seen.insert(slot) {
                     slots.push(slot);
                 }
                 Pending::Check { slot, nonce }
             };
             pending.push(item);
         }
-        let currents: Vec<(([u8; 20], U256), U256)> = futures_util::stream::iter(slots)
-            .map(|slot| async move {
-                let current = self
-                    .current_nonce(chain, &slot.0, slot.1, BlockTag::Finalized)
-                    .await?;
-                Ok::<_, EvmError>((slot, current))
-            })
-            .buffered(OBSERVE_CONCURRENCY)
-            .try_collect()
-            .await?;
+        let currents: std::collections::HashMap<([u8; 20], U256), U256> =
+            futures_util::stream::iter(slots)
+                .map(|slot| async move {
+                    let current = self
+                        .current_nonce(chain, &slot.0, slot.1, BlockTag::Finalized)
+                        .await?;
+                    Ok::<_, EvmError>((slot, current))
+                })
+                .buffered(OBSERVE_CONCURRENCY)
+                .try_collect()
+                .await?;
         let states = pending
             .into_iter()
             .map(|item| match item {
                 Pending::Done(state) => state,
                 Pending::Check { slot, nonce } => {
-                    let current = currents
-                        .iter()
-                        .find(|(read, _)| *read == slot)
-                        .map(|(_, current)| *current)
-                        .expect("every slot was read");
+                    let current = currents[&slot];
                     if current > nonce {
                         Liveness::Consumed
                     } else {

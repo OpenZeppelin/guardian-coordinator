@@ -25,6 +25,8 @@ const OVERSIZED: u8 = 5;
 const GARBAGE: u8 = 6;
 /// Only getLedgerEntries answers are over the size limit.
 const OVERSIZED_ENTRIES: u8 = 7;
+/// getNetwork answers without a passphrase.
+const NO_PASSPHRASE: u8 = 8;
 
 #[derive(Default)]
 struct Stub {
@@ -56,12 +58,11 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
     let result = match body["method"].as_str() {
         Some("getNetwork") => {
             stub.identity_calls.fetch_add(1, Ordering::SeqCst);
-            let passphrase = if mode == WRONG {
-                "Another Network"
-            } else {
-                PASSPHRASE
-            };
-            json!({"passphrase": passphrase})
+            match mode {
+                WRONG => json!({"passphrase": "Another Network"}),
+                NO_PASSPHRASE => json!({}),
+                _ => json!({"passphrase": PASSPHRASE}),
+            }
         }
         Some("getLedgerEntries") => {
             let keys = body["params"]["keys"]
@@ -189,6 +190,16 @@ async fn a_url_that_starts_serving_another_network_is_dropped_at_the_next_rechec
         assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
     }
     assert_eq!(first.reads.load(Ordering::SeqCst), reads);
+}
+
+#[tokio::test]
+async fn an_identity_answer_without_a_passphrase_is_retried_not_quarantined() {
+    let (only, only_url) = stub().await;
+    only.mode.store(NO_PASSPHRASE, Ordering::SeqCst);
+    let rpc = rpc(&[&only_url]);
+    assert!(rpc.latest_ledger().await.is_err());
+    only.mode.store(SERVE, Ordering::SeqCst);
+    assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
 }
 
 #[tokio::test]
