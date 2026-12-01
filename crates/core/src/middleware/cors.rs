@@ -8,10 +8,46 @@ pub struct CorsConfig {
     allowed_origins: Vec<HeaderValue>,
 }
 
+/// One browser origin as a browser sends it in `Origin`: `http` or `https`,
+/// a host and an optional port, nothing else. Returns its serialization
+/// (lowercase host, no trailing slash, default port dropped), which is what
+/// a request's `Origin` header is compared with, so `https://app.example/`
+/// still matches. `null`, wildcards, paths, queries, fragments and userinfo
+/// are refused: none of them can ever match.
+pub fn parse_origin(origin: &str) -> Result<String, String> {
+    if origin == "null" || origin.contains('*') {
+        return Err(format!("origin {origin} is not allowed"));
+    }
+    let url = url::Url::parse(origin).map_err(|_| format!("origin {origin} is not a URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(format!(
+            "origin {origin} must be scheme, host and optional port only"
+        ));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
 impl CorsConfig {
+    /// Unset: any origin, without credentials. Set, it must name at least
+    /// one origin: an empty value is refused rather than read as unset.
     pub fn from_env() -> Result<Self, String> {
         let allowed_origins = match std::env::var(ALLOWED_ORIGINS_ENV) {
-            Ok(value) => parse_allowed_origins(&value)?,
+            Ok(value) => {
+                let origins = parse_allowed_origins(&value)?;
+                if origins.is_empty() {
+                    return Err(format!(
+                        "{ALLOWED_ORIGINS_ENV} is set but names no origin; unset it to allow any origin without credentials"
+                    ));
+                }
+                origins
+            }
             Err(_) => Vec::new(),
         };
 
@@ -55,7 +91,8 @@ fn parse_allowed_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
                 "{ALLOWED_ORIGINS_ENV} must use explicit origins for credentialed CORS"
             ));
         }
-        let header_value = HeaderValue::from_str(origin)
+        let origin = parse_origin(origin).map_err(|e| format!("{ALLOWED_ORIGINS_ENV}: {e}"))?;
+        let header_value = HeaderValue::from_str(&origin)
             .map_err(|_| format!("{ALLOWED_ORIGINS_ENV} contains an invalid origin: {origin}"))?;
         origins.push(header_value);
     }
@@ -80,6 +117,32 @@ mod tests {
             origins[0],
             HeaderValue::from_static("https://accounts.openzeppelin.com")
         );
+    }
+
+    #[test]
+    fn origins_are_normalized_and_unmatchable_ones_refused() {
+        let origins =
+            parse_allowed_origins("https://App.Example.com/, http://localhost:5173").unwrap();
+        assert_eq!(
+            origins,
+            vec![
+                HeaderValue::from_static("https://app.example.com"),
+                HeaderValue::from_static("http://localhost:5173"),
+            ]
+        );
+        for bad in [
+            "null",
+            "https://*",
+            "https://*.example.com",
+            "https://app.example.com/path",
+            "https://app.example.com?q=1",
+            "https://app.example.com#f",
+            "https://user@app.example.com",
+            "ftp://app.example.com",
+            "app.example.com",
+        ] {
+            assert!(parse_allowed_origins(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

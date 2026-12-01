@@ -55,6 +55,7 @@ impl MetricsConfig {
         }
         let addr: SocketAddr = std::env::var("GUARDIAN_METRICS_ADDR")
             .unwrap_or_else(|_| "127.0.0.1:9464".into())
+            .trim()
             .parse()
             .map_err(|_| "GUARDIAN_METRICS_ADDR must be host:port".to_string())?;
         let path = std::env::var("GUARDIAN_METRICS_PATH").unwrap_or_else(|_| "/metrics".into());

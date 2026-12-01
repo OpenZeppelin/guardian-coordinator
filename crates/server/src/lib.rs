@@ -225,7 +225,9 @@ pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
 impl AppConfig {
     pub async fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} must be set"));
-        let insecure = std::env::var("GUARDIAN_INSECURE_COOKIES").as_deref() == Ok("true");
+        // A boolean like the others: a value that is neither true nor false
+        // stops startup instead of being read as "secure".
+        let insecure = env_flag("GUARDIAN_INSECURE_COOKIES", false)?;
         refuse_uncompiled_families(|name| std::env::var(name).ok())?;
         let config = Self {
             database_url: CredentialUrl::new(var("GUARDIAN_DATABASE_URL")?),
@@ -239,7 +241,7 @@ impl AppConfig {
             evm: load_family::<EvmFamily>(|name| std::env::var(name).ok())?,
             health: match std::env::var("GUARDIAN_RPC_IDENTITY_RECHECK_SECS") {
                 Ok(raw) => {
-                    let secs: u64 = raw.parse().map_err(|_| {
+                    let secs: u64 = raw.trim().parse().map_err(|_| {
                         "GUARDIAN_RPC_IDENTITY_RECHECK_SECS must be a whole number of seconds"
                             .to_string()
                     })?;
@@ -259,11 +261,11 @@ impl AppConfig {
             storage_encryption: encryption::key_provider_from_env(|name| std::env::var(name).ok())
                 .await?,
             sweep: Some(match std::env::var("GUARDIAN_SWEEP_INTERVAL_SECS") {
-                Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(raw.parse().map_err(
-                    |_| {
+                Ok(raw) => SweepConfig::new(std::time::Duration::from_secs(
+                    raw.trim().parse().map_err(|_| {
                         "GUARDIAN_SWEEP_INTERVAL_SECS must be a whole number of seconds".to_string()
-                    },
-                )?))
+                    })?,
+                ))
                 .map_err(|e| format!("GUARDIAN_SWEEP_INTERVAL_SECS: {e}"))?,
                 Err(_) => SweepConfig::default(),
             }),

@@ -114,8 +114,8 @@ rows not yet removed, so read until `next_cursor` is null, as the clients do. Ea
 network lists `account_wasm_hashes`: registration reads the account's rules
 straight from that contract's storage (every rule id below its `NextId`, up to
 1000), so it supports only that code. The Stellar login message names no web
-origin, a recorded risk (`docs/contract-changes.md`). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, at
-most 3600) sets how often each RPC URL's network identity is checked again; a
+origin, a recorded risk (`docs/contract-changes.md`). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, 15
+to 3600) sets how often each RPC URL's network identity is checked again; a
 URL that serves another network is not used until it serves the configured one.
 An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) is treated as a failed
 read, and RPC redirects are not followed.

@@ -68,7 +68,7 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
         Err(_) => {}
     }
     if !inputs.secure_cookies {
-        problems.push("GUARDIAN_INSECURE_COOKIES must not be set".to_string());
+        problems.push("GUARDIAN_INSECURE_COOKIES must not be true".to_string());
     }
     let limits = inputs.rate_limits;
     if !limits.enabled {

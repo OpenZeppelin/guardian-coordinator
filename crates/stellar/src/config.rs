@@ -85,11 +85,17 @@ impl StellarConfig {
                 return Err(format!("network {name}: no RPC URLs"));
             }
             for url in &network.rpc_urls {
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                if !is_rpc_url(url) {
+                    // The URL may carry an API key, so it is not quoted.
                     return Err(format!(
-                        "network {name}: an RPC URL has an unsupported scheme"
+                        "network {name}: an RPC URL is not an http or https URL with a host"
                     ));
                 }
+            }
+            if network.max_proposal_lifetime_ledgers == Some(0) {
+                return Err(format!(
+                    "network {name}: max_proposal_lifetime_ledgers must be positive"
+                ));
             }
             let allowlists = VerifierAllowlists {
                 ed25519: hashes(
@@ -194,6 +200,12 @@ impl StellarConfig {
     }
 }
 
+/// An RPC URL the client can call: http or https with a host.
+fn is_rpc_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +251,27 @@ mod tests {
         ] {
             assert!(config(bad).is_err(), "{bad} was accepted");
         }
+    }
+
+    #[test]
+    fn unusable_rpc_urls_and_a_zero_lifetime_are_refused() {
+        let with_url = |url: &str| {
+            StellarConfig::from_json(&format!(
+                r#"{{"networks":[{{"name":"stellar-local","network_passphrase":"p","rpc_urls":["{url}"],"account_wasm_hashes":["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],"ed25519_verifier_wasm_hashes":[],"webauthn_verifier_wasm_hashes":[]}}]}}"#
+            ))
+        };
+        assert!(with_url("https://rpc.example/soroban?key=1").is_ok());
+        for bad in [
+            "https://",
+            "https://user@",
+            "ftp://rpc.example",
+            "rpc.example",
+        ] {
+            let error = with_url(bad).unwrap_err();
+            assert!(!error.contains(bad), "{error} quotes the URL");
+        }
+        assert!(config(r#","max_proposal_lifetime_ledgers":0"#).is_err());
+        assert!(config(r#","max_proposal_lifetime_ledgers":1"#).is_ok());
     }
 
     #[test]

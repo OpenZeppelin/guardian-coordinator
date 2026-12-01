@@ -1,7 +1,13 @@
 # Configuration reference
 
-Every environment variable the server reads. An invalid value stops startup
-with a message naming the variable, except where the table says otherwise.
+Every environment variable the server reads. Values are trimmed of
+surrounding whitespace. An invalid value stops startup with a message naming
+the variable, except where the table says otherwise; a feature's variables are
+read only when the feature is on (the metrics variables with
+`GUARDIAN_METRICS_ENABLED`, the operator variables with
+`GUARDIAN_OPERATOR_ALLOWLIST_PATH`), so a typo in them is not caught while it
+is off. Boolean variables take `true`, `false`, `1`, `0`, `yes`, `no`, `on` or
+`off`, in any case.
 `crates/server/tests/configuration_doc.rs` fails when the code reads a
 `GUARDIAN_*` variable this page does not list, or this page lists one the code
 no longer reads. The AWS stack (`infra/`) sets most of these itself; see
@@ -18,22 +24,22 @@ with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
 
 | Setting | `dev` (or unset) | `prod` | AWS stack (staging, prod) |
 |---|---|---|---|
-| `GUARDIAN_LOG_FORMAT` | default `text` | default `json` | not set: `json` |
-| `GUARDIAN_DATABASE_URL` | any accepted `sslmode`; none connects without TLS and warns | `sslmode=verify-full` with `sslrootcert` required | from the database module's secret, `verify-full` |
+| `GUARDIAN_LOG_FORMAT` | default `text` | default `json` | `json`, set in every stage (dev too) |
+| `GUARDIAN_DATABASE_URL` | any accepted `sslmode`; `disable` or none connects without TLS and warns | `sslmode=verify-full` with `sslrootcert` required | from the database module's secret, `verify-full` |
 | Storage encryption (`GUARDIAN_STORAGE_ENCRYPTION_KEY`, `_KEY_FILE`, `_KEY_SECRET_ID`) | optional; off without a key source | one key source required | `_KEY_SECRET_ID` |
 | Networks (`GUARDIAN_STELLAR_CONFIG`, `GUARDIAN_EVM_CONFIG`) | optional; with neither, the server serves no family | at least one network required | files under `/etc/guardian/config` |
 | `GUARDIAN_MAX_REPLICAS` | default 1 | required, set explicitly | `capacity.max` |
 | `GUARDIAN_RATE_LIMIT_ENABLED` | default `true`; `false` allowed | `false` refused | cannot be turned off outside dev |
 | Each `GUARDIAN_RATE_*` limit | defaults as below | same defaults, and none may be below `GUARDIAN_MAX_REPLICAS` | defaults, or `extra_environment`; none below `capacity.max` |
-| `GUARDIAN_INSECURE_COOKIES` | `true` allowed (local HTTP) | refused | cannot be set |
-| `GUARDIAN_CORS_ALLOWED_ORIGINS` | any origin except `*` | https origins only | `cors_allowed_origins` |
+| `GUARDIAN_INSECURE_COOKIES` | `true` allowed (local HTTP) | `true` refused | cannot be set |
+| `GUARDIAN_CORS_ALLOWED_ORIGINS` | http or https origins; unset allows any origin without credentials | https origins only; unset is allowed and means the same | `cors_allowed_origins`; not set when the list is empty |
 | `GUARDIAN_OPERATOR_ORIGINS` | http or https origins (no wildcard, no `null`) | https origins only | `operators` |
 
 ## Required
 
 | Variable | Meaning |
 |---|---|
-| `GUARDIAN_DATABASE_URL` | Postgres URL. `sslmode` is `disable`, `require`, `verify-ca` or `verify-full` (the last two with `sslrootcert=<file>`); no `sslmode` connects without TLS and warns. `allow`, `prefer`, `sslrootcert=system`, client certificates, multi-host, `host`/`port` query parameters and keyword/value strings are refused, and so are the libpq variables that would change only the migration connection (README) |
+| `GUARDIAN_DATABASE_URL` | Postgres URL. `sslmode` is `disable`, `require`, `verify-ca` or `verify-full` (the last two with `sslrootcert=<file>`); `disable` or no `sslmode` connects without TLS and warns. `allow`, `prefer`, `sslrootcert=system`, client certificates, multi-host, `host`/`port` query parameters and keyword/value strings are refused, and so are the libpq variables that would change only the migration connection (README) |
 | `GUARDIAN_DEPLOYMENT_ID` | Binds sessions and signed challenges to this deployment: 1 to 64 lowercase letters, digits, dots and dashes, starting with a letter or digit. Never reuse one across stages |
 
 ## Stage and process
@@ -48,8 +54,8 @@ with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
 | `GUARDIAN_SHUTDOWN_GRACE_SECS` | 20 (1 to 300) | Then in-flight requests get this long; after it the process exits with status 1. The platform's stop timeout must exceed both together |
 | `GUARDIAN_REQUEST_TIMEOUT_SECS` | 30 (5 to 300) | A request still running is answered `504 request_timeout`; the database statement timeout and the pool wait are 2 seconds less |
 | `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 (1024 to 16777216) | Largest request body; any other value stops startup |
-| `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. `*` is refused; https only under `GUARDIAN_ENV=prod` |
-| `GUARDIAN_INSECURE_COOKIES` | unset | Exactly `true` drops `Secure` from cookies, for local HTTP only; any other value is ignored (cookies stay secure); refused under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. Each origin is scheme, host and optional port (`https://app.example.com`; a trailing `/` is dropped); `*`, `null`, paths, queries and userinfo are refused, and so is a value that names no origin. https only under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_INSECURE_COOKIES` | `false` | Boolean; `true` drops `Secure` from cookies, for local HTTP only, and is refused under `GUARDIAN_ENV=prod` |
 
 ## Sessions
 
@@ -74,15 +80,15 @@ compiled and what is served.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file. Each network lists `account_wasm_hashes`: the account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`). Optional per network: `max_proposal_lifetime_ledgers` (121680), `payload_max_bytes` (262144, LIM-1), `auth_entry_max_bytes` (65536, LIM-2), `webauthn_sig_data_max_bytes` (4096), `delegated_entry_max_bytes` (2048), `rpc_timeout_ms` (10000, 100 to 60000, LIM-16) |
-| `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file |
-| `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (at most 3600) | How often each RPC URL's network identity is checked again |
+| `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file ([format](#stellar-networks-file)) |
+| `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file ([format](#evm-chains-file)) |
+| `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (15 to 3600; 15 is the health probe interval) | How often each RPC URL's network identity is checked again |
 
 ## Database and storage
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (three) and one for migrations at startup |
+| `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (one for sessions and challenges, plus one per served family) and one for migrations at startup |
 | `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted |
 | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; a create at the cap first removes executed and expired ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
@@ -97,6 +103,8 @@ plaintext rows (README, Storage encryption).
 ## Rate limits
 
 Per process, divided by `GUARDIAN_MAX_REPLICAS` (never below one each).
+Every limit and `GUARDIAN_MAX_REPLICAS` is a positive integer; 0 stops
+startup.
 
 | Variable | Default | Limit |
 |---|---|---|
@@ -113,8 +121,8 @@ Per process, divided by `GUARDIAN_MAX_REPLICAS` (never below one each).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_OPERATOR_ALLOWLIST_PATH` | none (operator API off) | Allowlist JSON file, read on every operator call (README) |
-| `GUARDIAN_OPERATOR_ORIGINS` | none | Comma-separated browser origins allowed on operator routes; https only under `GUARDIAN_ENV=prod` |
+| `GUARDIAN_OPERATOR_ALLOWLIST_PATH` | none (operator API off) | Allowlist JSON file ([format](#operator-allowlist-file)), read on every operator call |
+| `GUARDIAN_OPERATOR_ORIGINS` | none | Comma-separated browser origins allowed on operator routes, in the same form as `GUARDIAN_CORS_ALLOWED_ORIGINS`; https only under `GUARDIAN_ENV=prod` |
 | `GUARDIAN_OPERATOR_SESSION_TTL_SECS` | 28800 (300 to 28800) | Operator session lifetime |
 
 ## Metrics
@@ -122,9 +130,72 @@ Per process, divided by `GUARDIAN_MAX_REPLICAS` (never below one each).
 | Variable | Default | Meaning |
 |---|---|---|
 | `GUARDIAN_METRICS_ENABLED` | `false` | Serve Prometheus metrics on their own listener |
-| `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener |
-| `GUARDIAN_METRICS_PATH` | `/metrics` | Metrics path |
+| `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener. In the image, enabling metrics without a bearer token stops startup unless this is set to a loopback address (the AWS stack sets `127.0.0.1:9464`) |
+| `GUARDIAN_METRICS_PATH` | `/metrics` | Metrics path: starts with `/` and names a path (`/` alone is refused) |
 | `GUARDIAN_METRICS_BEARER_TOKEN` | none | At least 16 characters; required when the address is not loopback |
+
+## Files
+
+The network and allowlist files are JSON. Unknown fields are refused, so a
+misspelled option stops startup instead of being ignored.
+
+### Stellar networks file
+
+```json
+{"networks": [{
+  "name": "stellar-testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_urls": ["https://soroban-testnet.stellar.org"],
+  "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
+  "ed25519_verifier_wasm_hashes": ["<64 lowercase hex>"],
+  "webauthn_verifier_wasm_hashes": ["<64 lowercase hex>"]
+}]}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | required | The network name clients send; unique in the file |
+| `network_passphrase` | required | Checked against each RPC URL's `getNetwork` |
+| `rpc_urls` | required | http or https URLs with a host, tried in order with failover; they may carry an API key and are never logged |
+| `account_wasm_hashes` | required, at least one | Account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`) |
+| `ed25519_verifier_wasm_hashes`, `webauthn_verifier_wasm_hashes` | required, may be empty | Verifier contract code accepted for each signer kind |
+| `max_proposal_lifetime_ledgers` | 121680 (at least 1) | Furthest a proposal's expiration may lie ahead |
+| `payload_max_bytes` | 262144 (at least 1) | LIM-1 |
+| `auth_entry_max_bytes` | 65536 (at least 1) | LIM-2 |
+| `webauthn_sig_data_max_bytes` | 4096 (at least 1) | LIM-3 |
+| `delegated_entry_max_bytes` | 2048 (at least 1) | LIM-4 |
+| `rpc_timeout_ms` | 10000 (100 to 60000) | Each RPC request's timeout (LIM-16) |
+
+### EVM chains file
+
+```json
+{"chains": [{
+  "chain_id": 11155111,
+  "rpc_urls": ["https://sepolia.example/v2/<key>"],
+  "entrypoint": "0x0000000071727de22e5e9d8baf0edac6f37da032"
+}]}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `chain_id` | required, positive | Checked against each RPC URL's `eth_chainId`; unique in the file |
+| `rpc_urls` | required | http or https URLs with a host, tried in order; they may carry an API key and are never logged |
+| `entrypoint` | required | The ERC-4337 EntryPoint, `0x` and 40 lowercase hex characters |
+| `rpc_timeout_ms` | 10000 (100 to 60000) | Each RPC request's timeout |
+
+### Operator allowlist file
+
+```json
+{"operators": [
+  {"public_key": "<64 lowercase hex>", "label": "alice", "permissions": ["dashboard:read", "accounts:pause"]}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `public_key` | The operator's Ed25519 public key, 64 lowercase hex characters; listed once |
+| `label` | Optional; returned with the operator's session |
+| `permissions` | `dashboard:read` (list accounts) and `accounts:pause` (pause and resume); may be empty |
 
 ## Build
 

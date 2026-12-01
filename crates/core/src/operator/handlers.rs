@@ -48,23 +48,7 @@ impl OperatorConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|origin| {
-                if origin == "null" || origin.contains('*') {
-                    return Err(format!("operator origin {origin} is not allowed"));
-                }
-                let url = url::Url::parse(origin)
-                    .map_err(|_| format!("operator origin {origin} is not a URL"))?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || url.path() != "/"
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                    || !url.username().is_empty()
-                {
-                    return Err(format!(
-                        "operator origin {origin} must be scheme, host and optional port only"
-                    ));
-                }
-                Ok(url.origin().ascii_serialization())
+                crate::middleware::cors::parse_origin(origin).map_err(|e| format!("operator {e}"))
             })
             .collect()
     }
