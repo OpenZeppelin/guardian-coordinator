@@ -7,7 +7,7 @@ bundle on the local chain, and runs negative checks. Use it to see a change work
 browser (cookies, the proxy, the clients' bundles), not as an app.
 
 ```bash
-scripts/smoke-web.sh            # then open http://127.0.0.1:5174/
+scripts/smoke-web.sh            # then open http://localhost:5174/
 scripts/smoke-web.sh --check    # both flows in headless Chromium (CI runs this)
 ```
 
@@ -35,14 +35,77 @@ sign. The log shows `signed: n of 3 signers` after each step.
   the coordinator then answers `proposal_not_found`; a cancelled proposal has
   no bundle and takes no approval.
 
-`--check` runs the Stellar flow, the negative checks and the EVM flow.
+`--check` runs the Stellar flow, the negative checks, the EVM flow, the
+real-passkey flow, the Freighter flow and the three-signer flow.
+
+## Stellar with a real passkey
+
+The fixture passkey is a known test key that `serve.mjs` signs with, so the
+main Stellar buttons show no browser prompt. The "Stellar, real passkey"
+section uses a passkey of your own:
+
+- **Create a passkey** asks the browser (or the OS, a phone or a security key)
+  for a new passkey, and `serve.mjs` (`POST /local/stellar/passkey-account`)
+  deploys a new account with the fixture account's code whose only signer is
+  that passkey, then funds it. The passkey and its account are kept in the
+  page's localStorage, so a reload reuses them; a restarted local chain
+  needs a new one.
+- **Log in**, **Create proposal** and the whole-flow button show the passkey
+  prompt for each login and signature, through the Stellar client's
+  `webauthnSessionSigner` and `webauthnSigData`. One signature completes a
+  proposal, which then executes on chain.
+
+Open the page as `http://localhost:5174/`: WebAuthn does not accept an IP
+address such as `127.0.0.1` as the relying party. `--check` runs this flow
+with a Chromium virtual authenticator.
+
+## Stellar with Freighter
+
+The "Stellar, Freighter" section signs with the Freighter browser extension:
+
+1. In Freighter, add and select a custom network for the local chain: RPC
+   `http://localhost:8000/rpc`, Horizon `http://localhost:8000`, passphrase
+   `Standalone Network ; February 2017`, friendbot
+   `http://localhost:8000/friendbot`, and allow HTTP.
+2. **Connect Freighter** asks the extension for access and checks its
+   network, then `serve.mjs` (`POST /local/stellar/wallet-account`) funds the
+   wallet's classic account through friendbot if it is new and deploys an
+   account whose only signer is the wallet's address (a delegated signer).
+3. **Log in** asks Freighter to sign the login message (`signMessage`,
+   SEP-53). **Create proposal** asks it to sign the classic account's auth
+   entry (`signAuthEntry`): `serve.mjs` builds the entry's preimage and
+   assembles the entry around the signature, as an app's Stellar SDK does.
+   One signature completes the proposal, which then executes on chain.
+
+The page loads Freighter's page API from `@stellar/freighter-api` (a root dev
+dependency, served as `/vendor/freighter-api.js`). Headless Chromium cannot
+load the extension, so `--check` runs this flow against a stand-in with
+Freighter's answers that signs with the fixture wallet.
+
+## Stellar with three real signers
+
+The "Stellar, three real signers" section puts one signer of each kind on one
+account: an Ed25519 key the page generates with WebCrypto (behind the local
+Ed25519 verifier), the passkey of the real-passkey section and the Freighter
+wallet of the Freighter section. **Set up the account** creates the passkey or
+connects Freighter first if needed, then `serve.mjs` (`POST
+/local/stellar/three-signer-account`) deploys the account. The account has no
+threshold policy, so all three must sign.
+
+**Run with three signers** logs in all three (one session holding them),
+registers the account, creates the proposal with the browser key, approves it
+with the passkey, checks that the chain refuses the transaction with two
+signatures of three, approves it with Freighter and executes it. The browser
+key and the account are kept in localStorage with the passkey and wallet they
+were set up for; a different passkey or wallet needs a new setup. WebCrypto
+Ed25519 needs a current browser (Chrome 137, Firefox 129, Safari 17 or later).
 
 ## No dependencies of its own
 
 - `index.html` and `app.js` are plain ES modules. They load the clients'
-  built bundles (`packages/*/dist`) and `@noble/hashes` through an import
-  map; there is no framework, bundler or `package.json` here, so nothing to
-  bump.
+  built bundles (`packages/*/dist`), `@noble/hashes` through an import
+  map and Freighter's page API as a script; there is no framework, bundler
+  or `package.json` here, so nothing to bump.
 - `serve.mjs` uses Node's `http` module. It serves the page, proxies
   `/coordinator/*` to the coordinator (same origin, so no CORS and the
   session cookie works on http), and signs for the fixture keys with packages

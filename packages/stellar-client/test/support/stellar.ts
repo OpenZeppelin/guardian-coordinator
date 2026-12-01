@@ -53,6 +53,43 @@ export const entryFrom = (base64: string) => xdr.SorobanAuthorizationEntry.fromX
 const DELEGATED_TEMPLATE =
   'AAAAAgAAAAAAAAAA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzcAAAAAAAAAKgBQ3yAAAAAQAAAAAQAAAAEAAAARAAAAAQAAAAIAAAAPAAAACnB1YmxpY19rZXkAAAAAAA0AAAAg0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzcAAAAPAAAACXNpZ25hdHVyZQAAAAAAAA0AAABAKCXzbqYqzAJ+UWwcYAUy2/N6p8sDpGgfn35xXYNY7ZQfSvrMS8sqtP9KCXxSb/+8P11QnJaYYCtCr59pcFqVDQAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAMX19jaGVja19hdXRoAAAAAQAAAA0AAAAg/Gjp8bJyV7sgRmUW7Gav0PrjLuIifSWFVLwDgR+MyF4AAAAA';
 
+interface DelegatedParams {
+  address: string;
+  account: string;
+  digest: Uint8Array;
+  nonce: bigint;
+  expiration: number;
+}
+
+// The classic account's entry authorizing `__check_auth(digest)` on the smart
+// account; `publicKey` and `signature` are zero until signed.
+function delegatedTemplate(params: DelegatedParams, publicKey?: Uint8Array, signature?: Uint8Array) {
+  const entry = entryFrom(DELEGATED_TEMPLATE) as any;
+  const credentials = entry.credentials.addressV2;
+  credentials.address = new Address(params.address).toScAddress();
+  credentials.nonce = params.nonce;
+  credentials.signatureExpirationLedger = params.expiration;
+  const call = entry.rootInvocation.function.contractFn;
+  call.contractAddress = new Address(params.account).toScAddress();
+  call.args[0].bytes.value = params.digest;
+  const map = credentials.signature.vec[0].map;
+  map[0].val.bytes.value = publicKey ?? new Uint8Array(32);
+  map[1].val.bytes.value = signature ?? new Uint8Array(64);
+  return entry as xdr.SorobanAuthorizationEntry;
+}
+
+/** The HashIdPreimage a wallet signs (as Freighter's `signAuthEntry` takes it), base64. */
+export function delegatedPreimage(params: DelegatedParams, passphrase: string): string {
+  const preimage = buildAuthorizationEntryPreimage(delegatedTemplate(params), params.expiration, passphrase);
+  return Buffer.from(preimage.toXDR()).toString('base64');
+}
+
+/** The delegated entry carrying a wallet's 64-byte signature of the preimage's SHA-256. */
+export function delegatedEntryWithSignature(params: DelegatedParams & { signature: Uint8Array }): string {
+  const publicKey = new Uint8Array(Keypair.fromPublicKey(params.address).rawPublicKey());
+  return entryBase64(delegatedTemplate(params, publicKey, params.signature));
+}
+
 export function delegatedEntry(params: {
   wallet: Keypair;
   account: string;
@@ -61,19 +98,10 @@ export function delegatedEntry(params: {
   expiration: number;
   passphrase: string;
 }): string {
-  const entry = entryFrom(DELEGATED_TEMPLATE) as any;
-  const credentials = entry.credentials.addressV2;
-  credentials.address = new Address(params.wallet.publicKey()).toScAddress();
-  credentials.nonce = params.nonce;
-  credentials.signatureExpirationLedger = params.expiration;
-  const call = entry.rootInvocation.function.contractFn;
-  call.contractAddress = new Address(params.account).toScAddress();
-  call.args[0].bytes.value = params.digest;
-  const signature = params.wallet.sign(Buffer.from(signaturePayload(entry, params.passphrase)));
-  const map = credentials.signature.vec[0].map;
-  map[0].val.bytes.value = new Uint8Array(params.wallet.rawPublicKey());
-  map[1].val.bytes.value = new Uint8Array(signature);
-  return entryBase64(entry);
+  const fields = { ...params, address: params.wallet.publicKey() };
+  const preimage = Buffer.from(delegatedPreimage(fields, params.passphrase), 'base64');
+  const signature = new Uint8Array(params.wallet.sign(Buffer.from(sha256(preimage))));
+  return delegatedEntryWithSignature({ ...fields, signature });
 }
 
 export function ed25519Seed(seed: number) {

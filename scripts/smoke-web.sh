@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Starts local Stellar and Anvil (with their fixture accounts), Postgres and the
 # coordinator with both families, then serves the smoke page
-# (examples/smoke-web) at http://127.0.0.1:${SMOKE_WEB_PORT:-5174}/.
+# (examples/smoke-web) at http://127.0.0.1:${SMOKE_WEB_PORT:-5174}/ (use localhost
+# instead of 127.0.0.1 for the real-passkey section).
 #
 #   scripts/smoke-web.sh            # serve until Ctrl-C
 #   scripts/smoke-web.sh --check    # run both flows in headless Chromium and exit

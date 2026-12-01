@@ -46,6 +46,46 @@
   </section>
 
   <section>
+    <h2>Stellar, real passkey</h2>
+    <p>Creates a passkey in this browser (open the page as <code>localhost</code>, not <code>127.0.0.1</code>),
+      deploys an account whose only signer is that passkey, and signs with it: each login and signature shows the
+      browser's passkey prompt.</p>
+    <button data-action="passkey-create">Create a passkey</button>
+    <button data-action="passkey-login">Log in (passkey)</button>
+    <button data-action="passkey-register">Register its account</button>
+    <button data-action="passkey-propose">Create proposal (passkey)</button>
+    <button data-action="passkey-execute">Execute on chain</button>
+    <button data-action="passkey-flow"><b>Run with a real passkey</b></button>
+  </section>
+
+  <section>
+    <h2>Stellar, Freighter</h2>
+    <p>Connects the Freighter extension (on a custom network for the local chain), deploys an account whose only
+      signer is the wallet's address, and signs with it: Freighter asks to approve each login and signature.</p>
+    <button data-action="wallet-connect">Connect Freighter</button>
+    <button data-action="wallet-login">Log in (Freighter)</button>
+    <button data-action="wallet-register">Register its account</button>
+    <button data-action="wallet-propose">Create proposal (Freighter)</button>
+    <button data-action="wallet-execute">Execute on chain</button>
+    <button data-action="wallet-flow"><b>Run with Freighter</b></button>
+  </section>
+
+  <section>
+    <h2>Stellar, three real signers</h2>
+    <p>One account whose signers are an Ed25519 key this page generates, the passkey above and the Freighter wallet
+      above (set up on first use). All three must sign: the whole flow checks that the chain refuses two of three and
+      executes with three.</p>
+    <button data-action="three-setup">Set up the account</button>
+    <button data-action="three-login">Log in all three</button>
+    <button data-action="three-register">Register it</button>
+    <button data-action="three-propose">Create proposal (browser key)</button>
+    <button data-action="three-approve-passkey">Approve (passkey)</button>
+    <button data-action="three-approve-wallet">Approve (Freighter)</button>
+    <button data-action="three-execute">Execute on chain</button>
+    <button data-action="three-flow"><b>Run with three signers</b></button>
+  </section>
+
+  <section>
     <h2>EVM (<span id="evm-account"></span>)</h2>
     <button data-action="evm-login">Log in signers 0, 1, 2</button>
     <button data-action="evm-wallet-login">Log in a browser wallet</button>
@@ -62,6 +102,7 @@
   <p id="result"></p>
   <pre id="log"></pre>
 
+  <script src="/vendor/freighter-api.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

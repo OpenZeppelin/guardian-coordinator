@@ -10,6 +10,7 @@
 // SMOKE_WEB_PORT (default 5174), COORDINATOR_DEPLOYMENT_ID, and the
 // target/stellar-local.env and target/evm-local.env variables.
 
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire, registerHooks } from 'node:module';
@@ -37,10 +38,17 @@ registerHooks({
 const { sep53MessageHash, stellarSignerId, webauthnSessionChallenge } = await import(
   '../../packages/stellar-client/src/index.ts'
 );
-const { delegatedEntry, ed25519Seed, p256Scalar, prepareTransfer } = await import(
+const {
+  delegatedEntry,
+  delegatedEntryWithSignature,
+  delegatedPreimage,
+  ed25519Seed,
+  p256Scalar,
+  prepareTransfer,
+} = await import(
   '../../packages/stellar-client/test/support/stellar.ts'
 );
-const { Address, Contract, Keypair, Operation, rpc, scValToNative, TransactionBuilder, xdr } = await import(
+const { Address, Contract, Keypair, nativeToScVal, Operation, rpc, scValToNative, TransactionBuilder, xdr } = await import(
   '@stellar/stellar-sdk'
 );
 const { privateKeyToAccount } = await import('viem/accounts');
@@ -64,6 +72,8 @@ const files = {
   '/app.js': join(here, 'app.js'),
   '/clients/evm.js': join(root, 'packages/evm-client/dist/index.js'),
   '/clients/stellar.js': join(root, 'packages/stellar-client/dist/index.js'),
+  // The Freighter extension's page API (a UMD script that sets window.freighterApi).
+  '/vendor/freighter-api.js': createRequire(join(root, 'package.json')).resolve('@stellar/freighter-api'),
 };
 // The @noble/hashes the Stellar client resolves, wherever npm placed it.
 const noble = dirname(
@@ -199,6 +209,113 @@ async function executeBundle({ authEntryXdr, contextRuleId, signatures, account 
   };
 }
 
+// A real passkey or wallet extension: the browser supplies the signer, and this
+// deploys a new smart account (the fixture account's code) whose only signer
+// it is, then funds it for the draft transfer. The fixture accounts are left
+// as they are.
+async function submit(operation) {
+  const server = stellarRpc();
+  const source = feePayer();
+  const tx = new TransactionBuilder(await server.getAccount(source.publicKey()), {
+    fee: '100',
+    networkPassphrase: env('STELLAR_LOCAL_PASSPHRASE'),
+  })
+    .addOperation(operation)
+    .setTimeout(60)
+    .build();
+  const simulation = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(simulation)) throw new Error(`simulation failed: ${simulation.error}`);
+  const prepared = rpc.assembleTransaction(tx, simulation).build();
+  prepared.sign(source);
+  const sent = await server.sendTransaction(prepared);
+  if (sent.status !== 'PENDING') throw new Error(`send failed: ${sent.status}`);
+  const result = await server.pollTransaction(sent.hash, { attempts: 30 });
+  if (result.status !== 'SUCCESS') throw new Error(`transaction ${sent.hash} ended ${result.status}`);
+  return result.returnValue;
+}
+
+async function deployAccount(signers) {
+  const wasm = await stellarRpc().getContractWasmByContractId(env('STELLAR_LOCAL_MIXED_ACCOUNT'));
+  const created = await submit(
+    Operation.createCustomContract({
+      address: new Address(feePayer().publicKey()),
+      wasmHash: createHash('sha256').update(wasm).digest(),
+      salt: crypto.getRandomValues(Buffer.alloc(32)),
+      constructorArgs: [xdr.ScVal.scvVec(signers), xdr.ScVal.scvMap([])],
+    }),
+  );
+  const account = scValToNative(created);
+  await submit(
+    new Contract(env('STELLAR_LOCAL_NATIVE_ASSET')).call(
+      'transfer',
+      new Address(feePayer().publicKey()).toScVal(),
+      new Address(account).toScVal(),
+      nativeToScVal(100_000_000n, { type: 'i128' }),
+    ),
+  );
+  return { account, balance: await nativeBalance(account) };
+}
+
+function passkeySigner(keyDataHex) {
+  const keyData = Buffer.from(keyDataHex ?? '', 'hex');
+  // An uncompressed P-256 point, then the credential id (the kit's layout).
+  if (keyData.length <= 65 || keyData[0] !== 0x04) throw new Error('keyData must be a 65-byte public key and a credential id');
+  return xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol('External'),
+    new Address(env('STELLAR_LOCAL_WEBAUTHN_VERIFIER')).toScVal(),
+    xdr.ScVal.scvBytes(keyData),
+  ]);
+}
+
+function ed25519Signer(publicKeyHex) {
+  const key = Buffer.from(publicKeyHex ?? '', 'hex');
+  if (key.length !== 32) throw new Error('an Ed25519 public key is 32 bytes');
+  return xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol('External'),
+    new Address(env('STELLAR_LOCAL_ED25519_VERIFIER')).toScVal(),
+    xdr.ScVal.scvBytes(key),
+  ]);
+}
+
+// The wallet's classic account must exist on the local chain (the coordinator
+// reads it at login and at each delegated signature); a new one is funded by
+// friendbot.
+async function walletSigner(address) {
+  Keypair.fromPublicKey(address);
+  const exists = await stellarRpc()
+    .getAccount(address)
+    .then(() => true, () => false);
+  if (!exists) {
+    const funded = await fetch(`${env('STELLAR_LOCAL_FRIENDBOT_URL')}?addr=${encodeURIComponent(address)}`);
+    if (!funded.ok) throw new Error(`friendbot could not fund ${address}: ${funded.status}`);
+  }
+  return { signer: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Delegated'), new Address(address).toScVal()]), funded: !exists };
+}
+
+async function deployWalletAccount(address) {
+  const { signer, funded } = await walletSigner(address);
+  return { ...(await deployAccount([signer])), funded };
+}
+
+// One account, three signers of the three kinds: an Ed25519 key, a passkey and
+// a wallet. No threshold policy, so all three must sign.
+async function deployThreeSignerAccount({ ed25519PublicKey, keyData, walletAddress }) {
+  const { signer: wallet, funded } = await walletSigner(walletAddress);
+  return { ...(await deployAccount([ed25519Signer(ed25519PublicKey), passkeySigner(keyData), wallet])), funded };
+}
+
+// A wallet's signature is its own auth entry: it signs the preimage's SHA-256
+// (Freighter's signAuthEntry takes the preimage), and the entry is assembled
+// around the signature.
+const randomNonce = () => BigInt.asIntN(63, BigInt(`0x${Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex')}`));
+const delegatedFields = ({ address, account, authDigest, nonce, expiration }) => ({
+  address,
+  account,
+  digest: new Uint8Array(Buffer.from(authDigest, 'hex')),
+  nonce: BigInt(nonce),
+  expiration,
+});
+
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 const fromB64 = (text) => new Uint8Array(Buffer.from(text, 'base64'));
 
@@ -214,6 +331,8 @@ const helpers = {
         passphrase: env('STELLAR_LOCAL_PASSPHRASE'),
         account: env('STELLAR_LOCAL_MIXED_ACCOUNT'),
         signers: ids,
+        webauthnVerifier: env('STELLAR_LOCAL_WEBAUTHN_VERIFIER'),
+        ed25519Verifier: env('STELLAR_LOCAL_ED25519_VERIFIER'),
       },
       evm: {
         chainId: Number(env('EVM_LOCAL_CHAIN_ID')),
@@ -246,7 +365,7 @@ const helpers = {
     if (signer === 'a') return { kind: 'ed25519', signature: b64(a.sign(digest)) };
     if (signer === 'passkey') return { kind: 'webauthn', sigData: b64(passkey.assert(digest)) };
     if (signer === 'wallet') {
-      const nonce = BigInt.asIntN(63, BigInt(`0x${Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex')}`));
+      const nonce = randomNonce();
       return {
         kind: 'delegated',
         delegatedAuthEntryXdr: delegatedEntry({
@@ -262,6 +381,25 @@ const helpers = {
     throw new Error(`unknown Stellar signer ${signer}`);
   },
   'POST /local/stellar/execute': (bundle) => executeBundle(bundle),
+  'POST /local/stellar/passkey-account': ({ keyData }) => deployAccount([passkeySigner(keyData)]),
+  'POST /local/stellar/three-signer-account': (input) => deployThreeSignerAccount(input),
+  'POST /local/stellar/wallet-account': ({ address }) => deployWalletAccount(address),
+  'POST /local/stellar/delegated-preimage': (input) => {
+    const nonce = randomNonce().toString();
+    return { nonce, preimageXdr: delegatedPreimage(delegatedFields({ ...input, nonce }), env('STELLAR_LOCAL_PASSPHRASE')) };
+  },
+  // For check.mjs's Freighter stand-in only: what the extension does with
+  // signAuthEntry, done with the fixture wallet.
+  'POST /local/stellar/wallet-sign-preimage': ({ preimageXdr }) => {
+    const { wallet } = stellarSigners();
+    const digest = createHash('sha256').update(Buffer.from(preimageXdr, 'base64')).digest();
+    return { signature: b64(wallet.sign(digest)) };
+  },
+  'POST /local/stellar/delegated-entry': ({ signature, ...input }) => {
+    const bytes = fromB64(signature);
+    if (bytes.length !== 64) throw new Error(`the wallet returned ${bytes.length} bytes, not a 64-byte signature`);
+    return { delegatedAuthEntryXdr: delegatedEntryWithSignature({ ...delegatedFields(input), signature: bytes }) };
+  },
   'POST /local/evm/sign-typed': async ({ signer, typedData }) => {
     const account = evmAccount(EVM_SEEDS[signer]);
     const types = Object.fromEntries(Object.entries(typedData.types).filter(([name]) => name !== 'EIP712Domain'));
