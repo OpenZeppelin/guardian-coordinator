@@ -59,11 +59,40 @@ locals {
   }
 
   # Connections the stack can hold at once: a rolling deployment runs up to
-  # twice capacity.max tasks, each with its pool, three sweepers and a
-  # migration connection at startup. Postgres keeps 3 for superusers; 10
-  # more are left for operators and RDS's own monitoring.
-  peak_connections   = 2 * var.capacity.max * (var.database_pool_size + 4)
-  usable_connections = module.postgres.max_connections - 3 - 10
+  # twice capacity.max tasks, each with its pool, one sweeper for sessions
+  # and one per served family, and a migration connection at startup.
+  # Postgres keeps 3 for superusers; 10 more are left for operators and RDS's
+  # own monitoring.
+  per_task_extra_connections = 1 + length(var.families) + 1
+  peak_connections           = 2 * var.capacity.max * (var.database_pool_size + local.per_task_extra_connections)
+  usable_connections         = module.postgres.max_connections - 3 - 10
+
+  # Every variable the stack sets, whether or not this configuration sets it
+  # now: extra_environment may not set one even when it is off (an EVM
+  # config on a Stellar-only stack, an allowlist without operators).
+  stack_owned_environment = concat(keys(local.managed_environment), keys(local.metrics_environment), [
+    "GUARDIAN_STELLAR_CONFIG",
+    "GUARDIAN_EVM_CONFIG",
+    "GUARDIAN_OPERATOR_ALLOWLIST_PATH",
+    "GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT",
+    "GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID",
+    "GUARDIAN_METRICS_PATH",
+  ])
+
+  # The load balancer and Fargate limits the server's own timeouts must fit
+  # inside, passed to modules/service so the two stay in step.
+  stop_timeout_seconds = 60
+  idle_timeout_seconds = 60
+  # The server's defaults (crates/server, CONFIGURATION.md), or the
+  # extra_environment override; null when an override is not a number.
+  server_timeouts = {
+    for name, default in {
+      GUARDIAN_SHUTDOWN_READY_DELAY_SECS = 5
+      GUARDIAN_SHUTDOWN_GRACE_SECS       = 20
+      GUARDIAN_REQUEST_TIMEOUT_SECS      = 30
+      GUARDIAN_SWEEP_INTERVAL_SECS       = 3600
+    } : name => try(tonumber(var.extra_environment[name]), contains(keys(var.extra_environment), name) ? null : default)
+  }
 
   # Never set through extra_environment: secrets, settings that weaken any
   # deployed stack, settings with their own checked variable, and outside dev
@@ -106,6 +135,9 @@ module "postgres" {
   instance_class      = var.database_instance_class
   max_connections     = var.database_max_connections
   password_version    = var.database_password_version
+
+  allocated_storage_gb     = var.database_allocated_storage_gb
+  max_allocated_storage_gb = var.database_max_allocated_storage_gb
 }
 
 module "ecr" {
@@ -130,6 +162,11 @@ module "service" {
   ingress_cidrs      = var.ingress_cidrs
   health_check_path  = "/ready"
   egress_ports       = var.egress_ports
+
+  ingress_prefix_list_ids = var.ingress_prefix_list_ids
+  web_acl_arn             = var.web_acl_arn
+  stop_timeout_seconds    = local.stop_timeout_seconds
+  idle_timeout_seconds    = local.idle_timeout_seconds
 
   environment = merge(var.extra_environment, local.managed_environment, local.metrics_environment)
   secrets = {
@@ -167,6 +204,7 @@ module "alerting" {
   service_name             = module.service.service_name
   log_group_name           = module.service.log_group_name
   db_instance_identifier   = module.postgres.instance_identifier
+  db_allocated_storage_gb  = var.database_allocated_storage_gb
   metrics_heartbeat        = { namespace = local.metrics_namespace, metric_name = "coordinator_build_info" }
 }
 
@@ -180,8 +218,29 @@ resource "terraform_data" "checks" {
       error_message = "extra_environment may not set ${join(", ", local.forbidden_environment)}."
     }
     precondition {
-      condition     = length(setintersection(toset(keys(var.extra_environment)), toset(concat(keys(local.managed_environment), keys(local.metrics_environment), ["GUARDIAN_METRICS_PATH", "GUARDIAN_METRICS_BEARER_TOKEN"])))) == 0
-      error_message = "extra_environment may not override what the stack sets: ${join(", ", sort(concat(keys(local.managed_environment), keys(local.metrics_environment), ["GUARDIAN_METRICS_PATH"])))}."
+      condition     = length(setintersection(toset(keys(var.extra_environment)), toset(local.stack_owned_environment))) == 0
+      error_message = "extra_environment may not set what the stack sets, even where this configuration leaves it unset: ${join(", ", sort(distinct(local.stack_owned_environment)))}."
+    }
+    precondition {
+      condition     = alltrue([for name, value in local.server_timeouts : try(floor(value) == value, false)])
+      error_message = "extra_environment: ${join(", ", [for name, value in local.server_timeouts : name if !try(floor(value) == value, false)])} must be whole numbers of seconds."
+    }
+    precondition {
+      # The server's own range; a plan with another value would deploy a task
+      # that stops at startup.
+      condition     = try(local.server_timeouts.GUARDIAN_SWEEP_INTERVAL_SECS >= 60 && local.server_timeouts.GUARDIAN_SWEEP_INTERVAL_SECS <= 86400, false)
+      error_message = "GUARDIAN_SWEEP_INTERVAL_SECS must be 60 to 86400."
+    }
+    precondition {
+      # After SIGTERM the server answers 503 on /ready for the ready delay,
+      # then gives in-flight requests the grace; ECS kills the task at the
+      # stop timeout.
+      condition     = try(local.server_timeouts.GUARDIAN_SHUTDOWN_READY_DELAY_SECS + local.server_timeouts.GUARDIAN_SHUTDOWN_GRACE_SECS < local.stop_timeout_seconds, false)
+      error_message = "GUARDIAN_SHUTDOWN_READY_DELAY_SECS + GUARDIAN_SHUTDOWN_GRACE_SECS must be below the task's stop timeout (${local.stop_timeout_seconds} s), or ECS kills the task before it drains."
+    }
+    precondition {
+      condition     = try(local.server_timeouts.GUARDIAN_REQUEST_TIMEOUT_SECS < local.idle_timeout_seconds, false)
+      error_message = "GUARDIAN_REQUEST_TIMEOUT_SECS must be below the load balancer's idle timeout (${local.idle_timeout_seconds} s), or the load balancer cuts requests before the server answers 504."
     }
     precondition {
       condition     = alltrue([for k in keys(var.extra_environment) : startswith(k, "GUARDIAN_") || k == "RUST_LOG"])
@@ -223,7 +282,7 @@ resource "terraform_data" "checks" {
     }
     precondition {
       condition     = local.peak_connections <= local.usable_connections
-      error_message = "A rolling deployment can hold ${local.peak_connections} database connections (2 x capacity.max ${var.capacity.max} x (database_pool_size ${var.database_pool_size} + 4)), more than the ${local.usable_connections} ${var.database_instance_class} leaves. Lower database_pool_size or capacity.max, or raise database_instance_class or database_max_connections."
+      error_message = "A rolling deployment can hold ${local.peak_connections} database connections (2 x capacity.max ${var.capacity.max} x (database_pool_size ${var.database_pool_size} + ${local.per_task_extra_connections})), more than the ${local.usable_connections} ${var.database_instance_class} leaves. Lower database_pool_size or capacity.max, or raise database_instance_class or database_max_connections."
     }
     precondition {
       condition     = var.stage == "dev" || var.storage_encryption

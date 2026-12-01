@@ -14,8 +14,8 @@ variable "name" {
   description = "Stack name, for example guardian-coordinator-prod. Also the state key prefix and the prefix of every resource name."
   type        = string
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{2,27}$", var.name))
-    error_message = "name must be 3 to 28 lowercase letters, digits and dashes, starting with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{2,26}[a-z0-9]$", var.name))
+    error_message = "name must be 4 to 28 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit (modules/service and modules/postgres)."
   }
 }
 
@@ -134,7 +134,7 @@ variable "capacity" {
 }
 
 variable "database_instance_class" {
-  description = "RDS instance class. The plan checks that twice capacity.max tasks (a rolling deployment), each with database_pool_size connections plus four, fit in its max_connections."
+  description = "RDS instance class. The plan checks that twice capacity.max tasks (a rolling deployment), each with database_pool_size connections plus one per sweeper and one for migrations, fit in its max_connections."
   type        = string
   default     = "db.t4g.small"
 }
@@ -155,6 +155,18 @@ variable "database_password_version" {
   default     = 1
 }
 
+variable "database_allocated_storage_gb" {
+  description = "Initial RDS storage; the free-storage alarm is sized from it."
+  type        = number
+  default     = 20
+}
+
+variable "database_max_allocated_storage_gb" {
+  description = "RDS storage autoscaling ceiling."
+  type        = number
+  default     = 200
+}
+
 variable "database_max_connections" {
   description = "Postgres max_connections; null derives it from database_instance_class (modules/postgres)."
   type        = number
@@ -168,9 +180,21 @@ variable "egress_ports" {
 }
 
 variable "ingress_cidrs" {
-  description = "Who may reach the load balancer. Behind a CDN, list only the CDN's ranges."
+  description = "Who may reach the load balancer. Behind a CDN, list only the CDN's ranges (or use ingress_prefix_list_ids), and read docs/DEPLOY.md, Behind a CDN, about rate limits."
   type        = list(string)
   default     = ["0.0.0.0/0"]
+}
+
+variable "ingress_prefix_list_ids" {
+  description = "Managed prefix lists allowed to reach the load balancer, on top of ingress_cidrs (for example CloudFront's com.amazonaws.global.cloudfront.origin-facing)."
+  type        = list(string)
+  default     = []
+}
+
+variable "web_acl_arn" {
+  description = "WAFv2 web ACL to attach to the load balancer; null for none."
+  type        = string
+  default     = null
 }
 
 variable "extra_environment" {

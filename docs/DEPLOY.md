@@ -176,15 +176,20 @@ The operator-filled secrets have fixed names (`<name>/stellar`, ...), so the
 plan can read their versions before anything is created. Deleting one keeps
 its name for the 30-day recovery window, so removing and re-adding
 `operators`, or re-creating a stack, within that window fails with "scheduled
-for deletion". Restore it and bring it back under Terraform:
+for deletion". Restore it and bring it back under Terraform. Run
+`bin/tf infra <env> plan` once first, so `infra/` is initialised against the
+environment's backend after `bin/tf`'s account and state-key checks; the
+import then needs the environment's variables (and the running image, if the
+stack runs one):
 
 ```bash
 aws secretsmanager restore-secret --secret-id <name>/operators
-terraform -chdir=infra import 'aws_secretsmanager_secret.operator_managed["operators"]' <secret arn>
+terraform -chdir=infra import -var-file=envs/<env>/terraform.tfvars \
+  -var image=<running image> 'aws_secretsmanager_secret.operator_managed["operators"]' <secret arn>
 ```
 
 The storage key has `prevent_destroy`, also on a `throwaway` stack. To
-destroy one, first `terraform -chdir=infra state rm
+destroy one, initialise the same way, then `terraform -chdir=infra state rm
 'aws_secretsmanager_secret.storage_key[0]'` and delete the secret by hand.
 
 ## Rotating the storage key
@@ -194,7 +199,9 @@ open rows written under a key id it does not have. Rotate in two deploys:
 
 1. Add the new key to `keys`, keep `active` unchanged, and replace every task
    (`aws ecs update-service --force-new-deployment`, which Terraform does not
-   track, so the next apply does not undo it).
+   track, so the next apply does not undo it). A Terraform deploy alone does
+   not replace them: the task definition names the key secret, not a version
+   of it, so nothing in it changes.
 2. Once every task has the new document, set `active` to the new key id and
    replace the tasks again.
 
@@ -230,7 +237,8 @@ alarms report that state.
 ## Capacity
 
 Each task holds up to `database_pool_size` (default 16) pooled connections,
-plus one per sweeper (three) and one for migrations at startup, and a rolling
+plus one per sweeper (one for sessions and one per served family) and one for
+migrations at startup, and a rolling
 deployment briefly runs twice `capacity.max` tasks. The database module sets
 `max_connections` from the instance class (about 180 on `db.t4g.small`, at or
 below AWS's default), and the plan refuses a stack whose peak needs more than
@@ -251,6 +259,23 @@ serving (to stop a running stack, see RUNBOOK.md, Restoring the database).
 `egress_ports` must list the
 port of every chain RPC URL (default 443 only).
 
+The database starts at `database_allocated_storage_gb` (default 20) and
+grows by itself up to `database_max_allocated_storage_gb` (default 200); the
+free-storage alarm is sized from the first.
+
+## Behind a CDN or a WAF
+
+`web_acl_arn` attaches a WAFv2 web ACL to the load balancer. Behind a CDN,
+let only the CDN reach the load balancer: `ingress_cidrs` with its ranges, or
+`ingress_prefix_list_ids` with its managed prefix list (for CloudFront,
+`com.amazonaws.global.cloudfront.origin-facing`); otherwise the CDN can be
+bypassed. Rate limits key on the client address, which the server takes from
+the rightmost `X-Forwarded-For` entry, the one the load balancer adds. Behind
+a CDN that entry is the CDN's edge address, so every user shares a handful of
+addresses and limits; until the CDN's client address is forwarded and
+trusted, raise the per-address limits or keep the CDN out of the API path
+(README, rate limits).
+
 ## What the stack sets
 
 - `GUARDIAN_ENV=prod` for staging and prod (`dev` for dev): the server refuses
@@ -269,13 +294,28 @@ port of every chain RPC URL (default 443 only).
   `sslmode=verify-full`.
 - `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`, with a task-role policy that
   reads only that secret.
+- `GUARDIAN_DB_POOL_MAX_SIZE` from `database_pool_size`, and
+  `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` from
+  `max_active_proposals_per_account` when set.
+- `GUARDIAN_LOG_FORMAT=json` in every stage, dev included, and
+  `GUARDIAN_METRICS_ENABLED=true` on `GUARDIAN_METRICS_ADDR=127.0.0.1:9464`
+  for the collector sidecar.
 
 `extra_environment` takes other `GUARDIAN_*` settings and `RUST_LOG`. It
-cannot override the settings above, set a secret, set
-`GUARDIAN_INSECURE_COOKIES` or the origins (use `cors_allowed_origins` and
-`operators`), and outside dev it cannot turn the rate limits off or leave one
-below `capacity.max`.
+cannot set anything the stack sets, even where the configuration leaves it
+unset (an EVM config on a Stellar-only stack, an allowlist without
+`operators`), set a secret, set `GUARDIAN_INSECURE_COOKIES` or the origins
+(use `cors_allowed_origins` and `operators`), and outside dev it cannot turn
+the rate limits off or leave one below `capacity.max`. The plan also refuses
+timeouts that would not fit the platform: the shutdown ready delay plus grace
+must be below the task's 60-second stop timeout, the request timeout below the
+load balancer's 60-second idle timeout, and the sweep interval within 60 to
+86400 seconds.
 
 ## Not covered yet
 
 - DNS: point the API hostname at the `load_balancer_dns_name` output.
+- The TLS certificate: `certificate_arn` is an ACM certificate for that
+  hostname, issued and validated outside the stack.
+- A CDN, and the WAF rules themselves: the stack attaches a web ACL
+  (`web_acl_arn`) but does not define one.

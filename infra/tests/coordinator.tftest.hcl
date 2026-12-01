@@ -392,3 +392,87 @@ run "prod_warns_without_rollback_on_alarms" {
   }
   expect_failures = [check.prod_rolls_back_on_alarms]
 }
+
+run "a_stack_owned_setting_is_refused_even_where_it_is_off" {
+  command = plan
+  variables {
+    families          = ["stellar"]
+    operators         = null
+    extra_environment = { GUARDIAN_EVM_CONFIG = "/tmp/evm.json", GUARDIAN_OPERATOR_ALLOWLIST_PATH = "/tmp/ops.json" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "a_name_the_modules_refuse_is_refused_first" {
+  command = plan
+  variables {
+    name = "guardian-coordinator-"
+  }
+  expect_failures = [var.name]
+}
+
+run "the_sweep_interval_override_is_checked" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_SWEEP_INTERVAL_SECS = "10" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "a_non_numeric_timeout_is_refused_without_a_crash" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_SWEEP_INTERVAL_SECS = "hourly" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "a_raised_sweep_interval_widens_the_alarm" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_SWEEP_INTERVAL_SECS = "7200" }
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.sweep_failed.period == 6 * 3600
+    error_message = "three two-hour sweeps fit the alarm window"
+  }
+}
+
+run "shutdown_must_fit_the_stop_timeout" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_SHUTDOWN_READY_DELAY_SECS = "30", GUARDIAN_SHUTDOWN_GRACE_SECS = "30" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "the_request_timeout_must_fit_the_load_balancer" {
+  command = plan
+  variables {
+    extra_environment = { GUARDIAN_REQUEST_TIMEOUT_SECS = "60" }
+  }
+  expect_failures = [terraform_data.checks]
+}
+
+run "connections_are_counted_per_served_family" {
+  command = plan
+  variables {
+    families = ["stellar"]
+  }
+  assert {
+    condition     = local.peak_connections == 2 * 2 * (16 + 3)
+    error_message = "one pool, a session sweeper, one family sweeper and a migration connection per task"
+  }
+}
+
+run "a_waf_and_storage_size_pass_through" {
+  command = plan
+  variables {
+    web_acl_arn                   = "arn:aws:wafv2:us-east-1:111122223333:regional/webacl/coordinator/abc"
+    database_allocated_storage_gb = 50
+  }
+  assert {
+    condition     = var.database_allocated_storage_gb == 50
+    error_message = "the plan takes a web ACL and a storage size (the modules check both)"
+  }
+}

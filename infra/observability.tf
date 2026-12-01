@@ -61,7 +61,8 @@ locals {
   # The sweep runs every GUARDIAN_SWEEP_INTERVAL_SECS (default 3600); the
   # alarm needs three failed runs, so its window spans three intervals, in
   # whole hours, at most a day (CloudWatch's limit for hourly periods).
-  sweep_interval_secs = tonumber(lookup(var.extra_environment, "GUARDIAN_SWEEP_INTERVAL_SECS", "3600"))
+  # main.tf refuses an override that is not 60 to 86400.
+  sweep_interval_secs = coalesce(local.server_timeouts.GUARDIAN_SWEEP_INTERVAL_SECS, 3600)
   sweep_alarm_hours   = min(24, max(3, ceil(3 * local.sweep_interval_secs / 3600)))
   alarm_actions       = [module.alerting.topic_arn]
 }
@@ -284,7 +285,7 @@ output "dashboard_name" {
 }
 
 # Prod should roll a deployment back when the 5xx alarm fires during it. Off
-# by default because the alarm must exist first (docs/DEPLOY.md, step 6); a
+# by default because the alarm must exist first (docs/DEPLOY.md, step 4); a
 # warning on every prod plan until it is turned on.
 check "prod_rolls_back_on_alarms" {
   assert {
