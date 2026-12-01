@@ -221,10 +221,17 @@ impl StellarFamily {
             network_id: self.network(&challenge.network)?.config.network_id,
             signer_id: challenge.signer_id.clone(),
             nonce: challenge.nonce,
-            issued_at: challenge.issued_at as u64,
-            expires_at: challenge.expires_at as u64,
+            issued_at: u64::try_from(challenge.issued_at).map_err(|_| negative_time())?,
+            expires_at: u64::try_from(challenge.expires_at).map_err(|_| negative_time())?,
         })
     }
+}
+
+/// A stored challenge time below zero: the row is corrupt, not the request.
+fn negative_time() -> StellarError {
+    StellarError::Common(coordinator_network_api::CommonError::StorageError {
+        detail: "stored challenge time is negative".into(),
+    })
 }
 
 impl Network for StellarFamily {

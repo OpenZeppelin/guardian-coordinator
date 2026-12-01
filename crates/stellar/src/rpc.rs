@@ -133,6 +133,9 @@ impl SorobanRpc {
     ) -> Result<Value, Failure> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let timeout = limit.map_or(self.timeout, |limit| limit.min(self.timeout));
+        if timeout.is_zero() {
+            return Err(Failure::Timeout { fair: false });
+        }
         let response = self
             .client
             .post(endpoint.url.expose_secret())
@@ -158,8 +161,14 @@ impl SorobanRpc {
                 retry_after: pool::retry_after(response.headers()),
             });
         }
+        // A ledger entry or a simulated return can be as large as the
+        // contract (which the caller may choose) makes it: an oversized
+        // answer is inconclusive, so another URL is asked but this one is not
+        // blamed.
+        let answers_for_a_contract = matches!(method, "getLedgerEntries" | "simulateTransaction");
         let mut payload = match read_json(response).await {
             Ok(payload) => payload,
+            Err(Body::TooLarge) if answers_for_a_contract => return Err(Failure::Inconclusive),
             Err(Body::Timeout) => {
                 return Err(Failure::Timeout {
                     fair: timeout >= self.timeout / 2,
@@ -330,13 +339,13 @@ impl SorobanRpc {
                 "ledger entry batch size out of range",
             ));
         }
-        let mut encoded: Vec<String> = Vec::with_capacity(keys.len());
-        for key in keys.iter().map(ledger::to_base64) {
-            if !encoded.contains(&key) {
-                encoded.push(key);
-            }
-        }
-        let requested = &encoded;
+        let mut seen = std::collections::HashSet::with_capacity(keys.len());
+        let encoded: Vec<String> = keys
+            .iter()
+            .map(ledger::to_base64)
+            .filter(|key| seen.insert(key.clone()))
+            .collect();
+        let requested = &seen;
         self.call("getLedgerEntries", json!({"keys": encoded}), |result| {
             parse_entries(&result, requested)
         })
@@ -359,20 +368,26 @@ impl SorobanRpc {
     }
 }
 
-fn parse_entries(result: &Value, requested: &[String]) -> Option<LedgerEntries> {
+/// None (a malformed answer) for a key not requested or returned twice.
+fn parse_entries(
+    result: &Value,
+    requested: &std::collections::HashSet<String>,
+) -> Option<LedgerEntries> {
     let latest_ledger = ledger_number(&result["latestLedger"]).ok()?;
     let mut entries = HashMap::new();
     if let Some(items) = result.get("entries").filter(|v| !v.is_null()) {
         for item in items.as_array()? {
             let key = item["key"].as_str()?;
-            if !requested.iter().any(|k| k == key) {
+            if !requested.contains(key) {
                 return None;
             }
             let data = item["xdr"]
                 .as_str()
                 .and_then(decode_canonical_base64)
                 .and_then(|bytes| decode_xdr::<LedgerEntryData>(&bytes).ok())?;
-            entries.insert(key.to_owned(), data);
+            if entries.insert(key.to_owned(), data).is_some() {
+                return None;
+            }
         }
     }
     Some(LedgerEntries {
@@ -479,4 +494,37 @@ fn view_envelope(
             .to_xdr(Limits::none())
             .expect("view envelopes always encode"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use stellar_xdr::{
+        ContractCodeEntry, ContractCodeEntryExt, Hash, LedgerEntryData, Limits, WriteXdr,
+    };
+
+    use super::*;
+
+    fn code_entry() -> String {
+        let data = LedgerEntryData::ContractCode(ContractCodeEntry {
+            ext: ContractCodeEntryExt::V0,
+            hash: Hash([7; 32]),
+            code: vec![0u8; 4].try_into().unwrap(),
+        });
+        encode_base64(&data.to_xdr(Limits::none()).unwrap())
+    }
+
+    #[test]
+    fn entries_refuse_an_unrequested_or_repeated_key() {
+        let key = ledger::to_base64(&ledger::contract_code([7; 32]));
+        let requested: HashSet<String> = [key.clone()].into();
+        let entry = json!({"key": key, "xdr": code_entry()});
+        let once = json!({"latestLedger": 9, "entries": [entry.clone()]});
+        assert_eq!(parse_entries(&once, &requested).unwrap().entries.len(), 1);
+        let twice = json!({"latestLedger": 9, "entries": [entry.clone(), entry]});
+        assert!(parse_entries(&twice, &requested).is_none());
+        let other = json!({"latestLedger": 9, "entries": [{"key": "AAAA", "xdr": code_entry()}]});
+        assert!(parse_entries(&other, &requested).is_none());
+    }
 }

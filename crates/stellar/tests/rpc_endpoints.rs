@@ -23,6 +23,8 @@ const REDIRECT: u8 = 4;
 const OVERSIZED: u8 = 5;
 /// getLatestLedger returns a sequence that is not a number.
 const GARBAGE: u8 = 6;
+/// Only getLedgerEntries answers are over the size limit.
+const OVERSIZED_ENTRIES: u8 = 7;
 
 #[derive(Default)]
 struct Stub {
@@ -91,7 +93,8 @@ async fn handle(State(stub): State<Arc<Stub>>, Json(body): Json<Value>) -> Respo
             }
         }
     };
-    let padding = if mode == OVERSIZED {
+    let entries = body["method"].as_str() == Some("getLedgerEntries");
+    let padding = if mode == OVERSIZED || (mode == OVERSIZED_ENTRIES && entries) {
         "a".repeat(coordinator_stellar::rpc::MAX_RESPONSE_BYTES)
     } else {
         String::new()
@@ -309,6 +312,33 @@ async fn a_response_over_the_size_limit_is_refused_and_the_next_url_serves() {
     assert_eq!(rpc.latest_ledger().await.unwrap(), 42);
     assert_eq!(first.reads.load(Ordering::SeqCst), 0);
     assert_eq!(second.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_oversized_ledger_entry_answer_never_demotes_the_url() {
+    // Entries can be as large as a caller's contract makes them, so an
+    // oversized answer must not count against the URL: URL 1 stays first
+    // and URL 2 serves.
+    let (first, first_url) = stub().await;
+    let (second, second_url) = stub().await;
+    first.mode.store(OVERSIZED_ENTRIES, Ordering::SeqCst);
+    let rpc = rpc(&[&first_url, &second_url]);
+    let key = ledger::contract_code([1; 32]);
+    for _ in 0..4 {
+        rpc.ledger_entries(std::slice::from_ref(&key))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        first.batch_sizes.lock().unwrap().len(),
+        4,
+        "URL 1 is still asked first after four oversized answers"
+    );
+    assert_eq!(
+        second.batch_sizes.lock().unwrap().len(),
+        4,
+        "URL 2 served each read"
+    );
 }
 
 #[tokio::test]

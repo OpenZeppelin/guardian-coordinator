@@ -486,19 +486,19 @@ impl Proposals for StellarFamily {
                 }
             }
         }
-        // Fewer rules than Count: NextId beyond MAX_RULE_IDS. (stellar-rpc's
+        // Truncated only when ids were left unread: NextId beyond
+        // MAX_RULE_IDS and fewer rules found than Count. When every id was
+        // read, a rule added or removed between the two reads makes `found`
+        // differ from Count without hiding anything. (stellar-rpc's
         // getLedgerEntries also returns archived entries, so archival does not
         // hide a rule or the signer lookup; this reader relies on that.)
-        let rule_set = if found == count {
-            "complete"
-        } else {
-            "truncated"
-        };
+        let truncated = rules_left_unread(next_id, found, count);
+        let rule_set = if truncated { "truncated" } else { "complete" };
         if signer_rule_ids.is_empty() {
             // Not found among the rules read; when rule ids reach past
             // MAX_RULE_IDS the signer's rules may lie beyond them, so say that
             // instead of claiming the signer has no rule.
-            if found < count {
+            if truncated {
                 return Err(StellarError::AccountCodeUnsupported {
                     reason: AccountCodeReason::TooManyRules,
                 });
@@ -657,6 +657,12 @@ impl Proposals for StellarFamily {
         proposals: &[&Stored<Self>],
     ) -> Result<Observation, StellarError> {
         let network = self.network(network)?;
+        if proposals.is_empty() {
+            return Ok(Observation {
+                observed_ledger: None,
+                states: Vec::new(),
+            });
+        }
         let configured_id = hex::encode(network.config.network_id);
         let mut keys = Vec::with_capacity(proposals.len());
         for proposal in proposals {
@@ -844,4 +850,35 @@ async fn delegated_chain_check(
         proposal_expiration,
         network.config.max_proposal_lifetime_ledgers,
     )
+}
+
+/// Whether a register scan left rules unread: ids past MAX_RULE_IDS exist and
+/// fewer rules than Count were found. With every id read, a count that
+/// differs only means a rule was added or removed between the reads.
+fn rules_left_unread(next_id: u32, found: u32, count: u32) -> bool {
+    next_id > account_storage::MAX_RULE_IDS && found < count
+}
+
+#[cfg(test)]
+mod rule_scan_tests {
+    use super::*;
+
+    #[test]
+    fn only_unread_ids_make_a_scan_truncated() {
+        let max = account_storage::MAX_RULE_IDS;
+        assert!(
+            !rules_left_unread(5, 3, 4),
+            "a rule removed between the reads"
+        );
+        assert!(
+            !rules_left_unread(5, 5, 4),
+            "a rule added between the reads"
+        );
+        assert!(
+            !rules_left_unread(max, 3, 4),
+            "every id below NextId was read"
+        );
+        assert!(rules_left_unread(max + 1, 3, 4));
+        assert!(!rules_left_unread(max + 1, 4, 4));
+    }
 }
