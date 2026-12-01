@@ -58,3 +58,15 @@ export function fromCanonicalBase64(text: string): Uint8Array | null {
   if (index !== out.length) return null;
   return toBase64(out) === text ? out : null;
 }
+
+export function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** base64url with or without padding, as WebAuthn libraries send it. */
+export function fromBase64Url(text: string): Uint8Array | null {
+  if (/[+/]/.test(text)) return null;
+  const body = text.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (body.length % 4 === 1) return null;
+  return fromCanonicalBase64(body + '='.repeat((4 - (body.length % 4)) % 4));
+}

@@ -17,6 +17,8 @@ const CLIENT_2 = [
   'stellarAccountId',
   'stellarSignerId',
   'webauthnSessionChallenge',
+  'webauthnSessionSigner',
+  'webauthnSigData',
 ];
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -24,7 +26,7 @@ const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.
 };
 
 describe('the package surface', () => {
-  it('exports exactly the CLIENT-2 values', () => {
+  it('exports exactly the CLIENT-2 values and the passkey helpers', () => {
     expect(Object.keys(api).sort()).toEqual([...CLIENT_2].sort());
   });
 

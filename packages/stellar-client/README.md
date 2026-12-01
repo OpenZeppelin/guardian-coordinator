@@ -55,38 +55,42 @@ What `signSessionMessage` returns depends on the kind:
 | `kind` | Proof bytes |
 |---|---|
 | `ed25519` | the 64-byte Ed25519 signature of the message |
-| `webauthn` | `encodeWebAuthnSigData` of an assertion whose challenge is `webauthnSessionChallenge(message)` |
+| `webauthn` | `encodeWebAuthnSigData` of an assertion whose challenge is `webauthnSessionChallenge(message)` (`webauthnSessionSigner` does this) |
 | `delegated` | the 64-byte Ed25519 signature of `sep53MessageHash(message)` by the wallet (SEP-53) |
 
-A passkey signer built on the browser WebAuthn API:
+A passkey signer: `webauthnSessionSigner` asks your `getAssertion` to show the
+passkey prompt for the login challenge, then checks the assertion and encodes
+it. With the browser WebAuthn API:
 
 ```ts
-import {
-  compactP256Signature,
-  encodeWebAuthnSigData,
-  webauthnSessionChallenge,
-  type StellarSessionSigner,
-} from '@openzeppelin/guardian-coordinator-stellar-client';
+import { webauthnSessionSigner } from '@openzeppelin/guardian-coordinator-stellar-client';
 
-const passkey: StellarSessionSigner = {
+const passkey = webauthnSessionSigner({
   network: 'stellar-testnet',
   signerId: 'external:C...:<key data, hex>',
-  kind: 'webauthn',
-  async signSessionMessage(message) {
+  async getAssertion(challenge) {
     const credential = (await navigator.credentials.get({
-      publicKey: { challenge: webauthnSessionChallenge(message), allowCredentials, userVerification: 'required' },
+      publicKey: { challenge: challenge.bytes, allowCredentials, userVerification: 'required' },
     })) as PublicKeyCredential;
-    const response = credential.response as AuthenticatorAssertionResponse;
-    return encodeWebAuthnSigData({
-      authenticatorData: new Uint8Array(response.authenticatorData),
-      clientDataJson: new Uint8Array(response.clientDataJSON),
-      signature: compactP256Signature(new Uint8Array(response.signature)),
-    });
+    return credential.response as AuthenticatorAssertionResponse;
   },
-};
-
+});
 const session = await client.login(passkey, { expectedNetworkPassphrase: 'Test SDF Network ; September 2015' });
 ```
+
+With `@simplewebauthn/browser` (as `smart-account-kit` uses), pass the
+base64url challenge and return the JSON response as it comes:
+
+```ts
+getAssertion: async (challenge) =>
+  (await startAuthentication({ optionsJSON: { challenge: challenge.base64url, allowCredentials, userVerification: 'required' } }))
+    .response,
+```
+
+For a proposal signature, `webauthnSigData(response, authDigestBytes)` turns an
+assertion over the 32-byte auth digest into the `sigData` of
+`{ kind: 'webauthn', sigData }`. Both helpers refuse an assertion over another
+challenge before anything is sent.
 
 Logging in a second signer of the same network adds it to the same session.
 `logout(network, signerId)` removes one signer; `logout(network)` ends the

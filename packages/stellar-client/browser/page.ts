@@ -3,7 +3,7 @@ import {
   encodeWebAuthnSigData,
   GuardianStellarClient,
   GuardianStellarHttpError,
-  webauthnSessionChallenge,
+  webauthnSessionSigner,
 } from '../src/index.js';
 import type { StellarSessionSigner } from '../src/types.js';
 
@@ -48,12 +48,21 @@ async function assertion(challenge: Uint8Array, credentialId: Uint8Array): Promi
 }
 
 function passkeySigner(network: string, signerId: string, credentialId: Uint8Array): StellarSessionSigner {
-  return {
+  return webauthnSessionSigner({
     network,
     signerId,
-    kind: 'webauthn',
-    signSessionMessage: async (message) => (await assertion(webauthnSessionChallenge(message), credentialId)).sigData,
-  };
+    getAssertion: async (challenge) => {
+      const credential = (await navigator.credentials.get({
+        publicKey: {
+          challenge: challenge.bytes,
+          rpId: location.hostname,
+          allowCredentials: [{ type: 'public-key', id: new Uint8Array(credentialId) }],
+          userVerification: 'required',
+        },
+      })) as PublicKeyCredential;
+      return credential.response as AuthenticatorAssertionResponse;
+    },
+  });
 }
 
 const client = () => new GuardianStellarClient({ guardianUrl: location.origin, expectedDeploymentId: 'coordinator.local' });
