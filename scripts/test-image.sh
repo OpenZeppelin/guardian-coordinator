@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 image="${COORDINATOR_IMAGE:-guardian-coordinator:test}"
 net="coordinator-image-$$"
 pg="coordinator-image-pg-$$"

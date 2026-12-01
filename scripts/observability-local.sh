@@ -11,6 +11,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 commons="${GUARDIAN_COMMONS_DIR:-${root}/../guardian-commons}"
 compose="${commons}/observability/local/docker-compose.yml"
 [[ -f "${compose}" ]] || { echo "guardian-commons not found at ${commons}" >&2; exit 2; }

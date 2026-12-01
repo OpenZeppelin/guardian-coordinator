@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 name="coordinator-test-pg-$$"
 port="${TEST_PG_PORT:-55433}"
 

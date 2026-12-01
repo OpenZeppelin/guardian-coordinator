@@ -37,7 +37,7 @@ coordinator changes.
 |---|---|
 | Pause only, keeping `GUARDIAN_ACCOUNT_PAUSED` (Q2) | RFC Q2 |
 | Repository placement, name and visibility, for this repository and guardian-commons (Q5) | RFC Q5 |
-| When guardian-commons is public: Cargo and Terraform move from the sibling checkout to git sources at `COMMONS_REF` (then `Cargo.lock` records the commit and Dependabot sees the crates). Until then CI and images use the pinned commit, but a local build uses whatever `../guardian-commons` holds, unchecked | README, guardian-commons README |
+| When guardian-commons is public: Cargo and Terraform move from the sibling checkout to git sources at `COMMONS_REF` (then `Cargo.lock` records the commit and Dependabot sees the crates). Until then CI and images use the pinned commit, and a local build uses whatever `../guardian-commons` holds (the scripts warn through `scripts/check-commons.sh`) | CONTRIBUTING, guardian-commons README |
 | Whether Guardian EVM is used in production, by which clients (Q10) | RFC Q10 |
 | Named owners of the coordinator and of security fixes to code shared with Guardian (Q12) | RFC Q12 |
 | External audit before production, and its scope (Q9) | RFC Q9 |

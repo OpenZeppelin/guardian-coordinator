@@ -15,6 +15,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 pg="coordinator-load-pg-$$"
 pg_port="${LOAD_PG_PORT:-55435}"
 http_port="${LOAD_HTTP_PORT:-3199}"

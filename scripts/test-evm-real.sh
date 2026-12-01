@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 pg="coordinator-evm-real-pg-$$"
 pg_port="${TEST_PG_PORT:-55437}"
 http_port="${TEST_HTTP_PORT:-3196}"

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 "${root}/scripts/stellar-local.sh" >/dev/null
 set -a
 # shellcheck disable=SC1091

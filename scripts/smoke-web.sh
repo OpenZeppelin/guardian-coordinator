@@ -13,6 +13,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 pg="coordinator-smoke-pg-$$"
 # Ports no other script here uses by default, so it can run next to them.
 pg_port="${SMOKE_PG_PORT:-55438}"

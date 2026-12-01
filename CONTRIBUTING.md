@@ -38,6 +38,52 @@ cargo run -p coordinator-server
 `docs/CONFIGURATION.md` lists every setting; `scripts/smoke-web.sh` starts a
 complete local stack with a browser page for trying flows by hand.
 
+## guardian-commons and `COMMONS_REF`
+
+`COMMONS_REF` holds one full commit SHA of guardian-commons. Every build that
+ships uses that commit:
+
+- the Cargo workspace takes the commons crates from `../guardian-commons` by
+  path, and `infra/` takes its Terraform modules from there;
+- CI, qualification and the image workflow check out exactly that commit
+  (`.github/actions/checkout-commons`, which refuses anything but a full SHA),
+  and the image's build summary records it;
+- a deploy (guardian-workflows) runs this commit's `infra/` with the modules at
+  the same commons commit (`docs/DEPLOY.md`).
+
+A local `cargo` build uses whatever `../guardian-commons` holds. The test,
+smoke and image scripts run `scripts/check-commons.sh` first, which warns when
+the checkout is at another commit or has uncommitted changes
+(`COMMONS_STRICT=1` makes it fail instead). Run it by hand before trusting a
+plain `cargo test`.
+
+### Changing shared code
+
+1. Change guardian-commons, run its own checks and push the commit to its
+   `main`. CI here fetches the commit by SHA from GitHub, so an unpushed or
+   branch-only commit breaks every workflow.
+2. While you work, build this repository against your commons checkout; the
+   scripts' warning is expected until the bump.
+3. Bump in its own commit: write the full SHA to `COMMONS_REF`, subject
+   `chore: bump guardian-commons to <short sha>`, and list the commons commits
+   it brings in the body (`git -C ../guardian-commons log --oneline <old>..<new>`).
+4. Run the checks the commons change touches (crates: the Rust suites;
+   Terraform modules: `terraform validate` in `infra/`; the qualification
+   harness: a qualification run). The full CI runs on the bump, since it
+   changes the image and what a deploy applies.
+
+Dependabot cannot see the commons crates while they are path dependencies, so
+their dependency updates arrive only through a bump.
+
+### When guardian-commons is public
+
+Cargo moves to git dependencies with `rev = "<sha>"` (then `Cargo.lock`
+records the commit and Dependabot sees the crates) and `infra/` to module
+sources with `?ref=<sha>`. `COMMONS_REF` then stays only for what still needs
+a checkout (the qualification harness and the local observability stack),
+with a CI check that it, `Cargo.toml` and `infra/` name the same commit; if
+nothing needs a checkout any more, it goes.
+
 ## Where things are
 
 | Path | What |
@@ -115,7 +161,8 @@ Add the rows that match your change:
 - **Few dependencies.** Add one only when it earns its place; the smoke page
   and the clients' runtime have none beyond what they already use.
 - **A shared-code change** goes to guardian-commons first; then bump
-  `COMMONS_REF` here in its own commit.
+  `COMMONS_REF` here in its own commit (see "guardian-commons and
+  `COMMONS_REF`" above).
 
 ## Pull requests
 

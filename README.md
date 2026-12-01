@@ -11,6 +11,12 @@ or access is listed in
 
 ## Run
 
+The build needs [guardian-commons](https://github.com/OpenZeppelin/guardian-commons)
+checked out next to this repository at the commit in `COMMONS_REF`
+(`scripts/check-commons.sh` says whether it is); see
+[CONTRIBUTING.md](CONTRIBUTING.md#guardian-commons-and-commons_ref) for what
+the pin controls and how to bump it.
+
 ```bash
 cargo run -p coordinator-server
 curl localhost:3100/status

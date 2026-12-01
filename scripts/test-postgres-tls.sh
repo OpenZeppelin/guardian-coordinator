@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"${root}/scripts/check-commons.sh"
 dir="${root}/target/pg-tls"
 name="coordinator-pg-tls-$$"
 port="${TLS_PG_PORT:-55437}"
