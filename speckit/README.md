@@ -1,7 +1,7 @@
 # Spec Kit Workflow
 
 Spec Kit artifacts live under `speckit/`; the helper scripts and templates live
-under `.specify/`. Both were adapted from Guardian (see `PROVENANCE.md`).
+under `.specify/`.
 
 ## Layout
 

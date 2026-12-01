@@ -52,7 +52,7 @@ Decisions or access only the organization can provide.
 |---|---|
 | GitHub Enterprise Cloud for this private repository | Build provenance attestations need it; without them the Image workflow's attest step fails, and so does every deploy (DEPLOY.md, Releases) |
 | `GUARDIAN_COMMONS_TOKEN` repository and Dependabot secret | Every CI job checks out guardian-commons |
-| `CODEOWNERS` owners | Copied from Guardian unchanged |
+| `CODEOWNERS` owners | The file still lists the initial owners; confirm who owns this repository |
 | A testnet AWS account and the first apply | The Terraform checks that mocked tests cannot settle; deploys run from guardian-workflows (`coordinator/README.md`) |
 | guardian-workflows secrets and settings: `GUARDIAN_REPOS_TOKEN` (read coordinator, commons, attestations, GHCR package), the OIDC subject template, GitHub environments `coordinator-<env>` and `coordinator-<env>-plan` | Every deploy and the drift check |
 | `GUARDIAN_WORKFLOWS_DISPATCH_TOKEN` as a secret of this repository's environment `guardian-workflows-dispatch` (limited to `main`): a GitHub App installed only on guardian-workflows | Testnet follows `main`; without it testnet is deployed by hand |

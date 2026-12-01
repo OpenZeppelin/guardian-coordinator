@@ -9,9 +9,8 @@
 This constitution governs how feature work is specified, planned and delivered
 in the Guardian Coordinator: a service that collects and verifies signatures for
 smart-account proposals on several chain families, reads chain state, and never
-writes to a chain. It is adapted from Guardian's constitution (Guardian
-`speckit/constitution.md`, version 1.1.0) for a coordinator with no custody
-role. The design it follows is Guardian RFC 0003.
+writes to a chain, and has no custody role. The design it follows is RFC
+0003.
 
 ## Principles
 

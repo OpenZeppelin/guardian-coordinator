@@ -6,7 +6,7 @@
 | **Audience** | Guardian team, Accounts UI team (first client), operators |
 | **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8); WebAuthn (passkey) signers are built (section 10.9); delegated (G-address) signers are built (section 10.10); CI runs every suite. Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
 | **Review sought** | Acceptance of Decision 1b on the Gate 0 evidence; the ownership and visibility decision for 1c (Q5, Q12); the proposed spec amendments, including the new `not_found` code (Q1, Q3, Q13); the second-reviewer assignment (sections 2, 10 and 12) |
-| **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 results in section 10.5 (the repository's earlier `GATE0.md` report is folded in here), copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
+| **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 results in section 10.5 (the repository's earlier `GATE0.md` report is folded in here), client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
 
 | **Inputs** | Accounts UI requirements spec `GUARDIAN_STELLAR_REQUIREMENTS_SPEC.md` (2026-10-20, in the **private** `openzeppelin-accounts-ui` repository; a public summary is Appendix C); Guardian's EVM feature [`speckit/features/001-evm-proposal-support/`](https://github.com/OpenZeppelin/guardian/tree/07623a22/speckit/features/001-evm-proposal-support) |
 | **Code baseline** | Guardian `main` at [`07623a22`](https://github.com/OpenZeppelin/guardian/tree/07623a22). Every `file:line` below is against that commit |
@@ -1076,9 +1076,6 @@ the Stellar TypeScript client; LIM-17 rate limits; the LIFE-6 sweep; pagination;
 the pending-proposal limit; NET-6 rechecks and NET-14; `degraded` health;
 Postgres TLS; metrics; deployment; testnet runs.
 
-**Copied modules and owners.** `PROVENANCE.md` records every copied file with
-its Guardian source path, commit and change. No owners are assigned (Q12).
-
 **Recommendations.** Accept Decision 1b. Decide 1c on ownership and visibility
 (Q5, Q12). Keep the prototype as the base for Phase 0 and fix the conformance
 gaps first. Assign the second reviewer before more code is written; at Gate 0's
@@ -1416,8 +1413,7 @@ Evidence:
 - Postgres TLS follows libpq `sslmode` as Guardian does (`disable`, `require`,
   `verify-ca`, `verify-full` with `sslrootcert`); every other form that could
   silently downgrade is refused at startup. Migrations, the pool and the sweep's
-  dedicated connection share one connector (ported from Guardian, see
-  `PROVENANCE.md`).
+  dedicated connection share one connector.
 - Every request is bounded (`GUARDIAN_REQUEST_TIMEOUT_SECS`, default 30) and
   answers `504 request_timeout`, retryable with an unknown outcome; statements
   time out two seconds earlier. A timed-out handler keeps running to its end, so

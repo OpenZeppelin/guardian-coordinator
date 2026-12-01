@@ -50,12 +50,17 @@ Nothing builds or tests without it:
 
 ## 3. Content copied from the private openzeppelin-accounts-ui repository
 
-`PROVENANCE.md` lists files taken from that repository, which would become
-public with this one:
+These files come from that repository, unchanged, and would become public
+with this one:
 
-- `crates/stellar/tests/vectors/guardian-stellar-test-vectors.json`
-- `crates/stellar/tests/contracts/*.wasm` (account, verifiers, policies,
-  factory, nested-transfer)
+| File here | Source in `openzeppelin-accounts-ui` | Commit |
+|---|---|---|
+| `crates/stellar/tests/vectors/guardian-stellar-test-vectors.json` | `docs/specs/guardian-stellar-test-vectors.json` | `afdb83b0` |
+| `crates/stellar/tests/contracts/*.wasm` (account, verifiers, policies, factory) | `apps/accounts-ui/contracts/stellar-artifacts/` | `f5411598` |
+| `crates/stellar/tests/contracts/nested-transfer.wasm` | `apps/accounts-ui/e2e/stellar/contracts/nested-transfer.wasm` | `9f0d4561` |
+
+The contracts' SHA-256 sums match the spec's Table 7-1 and section 0.2; the
+vectors are replaced whole when the Accounts UI team regenerates them.
 
 The requirements spec itself is not copied, but it is quoted and cited by
 requirement id throughout `docs/rfcs/0003-guardian-coordinator.md`,

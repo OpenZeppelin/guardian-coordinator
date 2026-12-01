@@ -249,4 +249,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | `packages/evm-client` | TypeScript client for the EVM family |
 | `packages/stellar-client` | TypeScript client for the Stellar family |
 | `speckit/` | constitution and feature specs |
-| `PROVENANCE.md` | code copied from Guardian |
