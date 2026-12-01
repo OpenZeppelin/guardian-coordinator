@@ -6,7 +6,7 @@
 | **Audience** | Guardian team, Accounts UI team (first client), operators |
 | **Revision** | 5 (2026-11-09): review of the published prototype. Logout always clears the cookie, so a browser with a stale cookie can recover (section 4.3); every Stellar vector case for a built feature now runs (section 10.8); WebAuthn (passkey) signers are built (section 10.9); delegated (G-address) signers are built (section 10.10); CI runs every suite. Revision 4 (2026-10-22) completed Gate 0. Revision history is in Appendix D |
 | **Review sought** | Acceptance of Decision 1b on the Gate 0 evidence; the ownership and visibility decision for 1c (Q5, Q12); the proposed spec amendments, including the new `not_found` code (Q1, Q3, Q13); the second-reviewer assignment (sections 2, 10 and 12) |
-| **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 report in its `GATE0.md`, copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
+| **Prototype** | private repository [`OpenZeppelin/guardian-coordinator`](https://github.com/OpenZeppelin/guardian-coordinator); Gate 0 results in section 10.5 (the repository's earlier `GATE0.md` report is folded in here), copied-code record in `PROVENANCE.md`, client contract changes in `docs/contract-changes.md`, generated OpenAPI in `docs/openapi/` |
 
 | **Inputs** | Accounts UI requirements spec `GUARDIAN_STELLAR_REQUIREMENTS_SPEC.md` (2026-10-20, in the **private** `openzeppelin-accounts-ui` repository; a public summary is Appendix C); Guardian's EVM feature [`speckit/features/001-evm-proposal-support/`](https://github.com/OpenZeppelin/guardian/tree/07623a22/speckit/features/001-evm-proposal-support) |
 | **Code baseline** | Guardian `main` at [`07623a22`](https://github.com/OpenZeppelin/guardian/tree/07623a22). Every `file:line` below is against that commit |
@@ -1021,9 +1021,12 @@ separate from engineering effort and follows the inventory in section 9.2.
 
 ### 10.5 Gate 0 results
 
-All seven criteria of section 10.2 were met on 2026-10-22 **[RAN]**. The full
-report, with each criterion's evidence command and limits, is in the
-prototype's `GATE0.md`.
+All seven criteria of section 10.2 were met on 2026-10-22 **[RAN]**, in one day
+of the five-day box, by one engineer driving AI-assisted implementation. This
+section is the Gate 0 report; the prototype's separate `GATE0.md`, which held
+the day plan, the module inventory and the interface-change log, was removed
+on 2026-12-01 once its content was here and in sections 2.3, 3.3, 10.4 and
+10.6 (it remains in the repository's history).
 
 | # | Criterion | Result |
 |---|---|---|
@@ -1034,6 +1037,14 @@ prototype's `GATE0.md`.
 | 5 | Concurrent session join | met at the server: one join wins and rotates the token, the other gets `409 session_changed` with no `Set-Cookie`; its challenge stays usable (10 rounds). Browser and Node cookie ordering are not covered |
 | 6 | Routers and OpenAPI | met: both families' documents generated from types and checked for staleness; client contract changes recorded |
 | 7 | Network health | met: pausing either network's node leaves the other healthy and serving; `/ready` stays up; failed reads return `rpc_unavailable` and delete nothing; unreachable storage makes `/ready` 503. `degraded` added in feature 004 (section 10.12) |
+
+Evidence, as named tests in the prototype: `cargo tree --workspace | grep -ci
+miden` gives 0 (1); `scripts/test-e2e.sh` (2, 4);
+`concurrent_approvals_keep_every_signature_and_survive_restart` and, since
+feature 007, `a_killed_coordinator_loses_nothing_it_acknowledged` (3);
+`concurrent_joins_never_replace_the_winning_cookie` (5); `gen-openapi --check`
+and the `openapi` test (6);
+`an_outage_of_one_network_leaves_the_other_serving_and_deletes_nothing` (7).
 
 Validation: 54 unit, vector and OpenAPI tests; 7 schema checks; 4 local-network
 tests; 12 end-to-end tests; clippy with warnings denied and rustfmt clean.
@@ -1075,22 +1086,25 @@ pace, unreviewed code accumulates faster than it can be reviewed.
 
 ### 10.6 Focused Phase 0: concurrency and authorization
 
-Done on 2026-10-22 **[RAN]**, against the conformance gaps of section 10.5. The
-details and evidence are in the prototype's `GATE0.md`.
+Done on 2026-10-22 **[RAN]**, against the conformance gaps of section 10.5.
+Each item names its test in the prototype.
 
 - Create, approve, cancel and registration lock the session row inside their
   transaction and require the acting signer to still be in it; a revoked,
-  rotated or signer-less session gets `authentication_failed` (section 4.3).
+  rotated or signer-less session gets `authentication_failed` (section 4.3;
+  `mutations_recheck_the_session_inside_their_transaction`).
 - Verify locks the presented session before consuming the challenge; every
   transaction takes session, account and proposal locks in that order (section
   5.2). 60 mixed concurrent joins and mutations, repeated four times, produced
-  no deadlock or storage error.
+  no deadlock or storage error (`mixed_concurrent_joins_and_mutations_never_deadlock`).
 - Registration validates existing settings instead of overwriting them and
-  returns `409 account_settings_conflict` on a difference (Q14).
+  returns `409 account_settings_conflict` on a difference (Q14;
+  `registration_validates_settings_and_keeps_pause`).
 - Create locks the account row, returns an existing proposal before counting,
   and enforces an optional per-account limit; 12 concurrent creates against a
-  limit of 3 created exactly 3.
-- An approval cannot attach to a deleted and recreated proposal.
+  limit of 3 created exactly 3 (`concurrent_creates_never_exceed_the_limit`).
+- An approval cannot attach to a deleted and recreated proposal
+  (`an_approval_cannot_attach_to_a_recreated_instance`).
 - A TLA+ model of session join, rotation and revocation (`models/session-auth`)
   passes with the implemented design. Three broken variants each fail their
   invariant: skipping the in-transaction recheck, creating a session on a
@@ -1101,10 +1115,12 @@ details and evidence are in the prototype's `GATE0.md`.
 
 An independent review then found three defects in this work, each reproduced
 and fixed with a regression test: a lagging Stellar RPC could make a proposal
-look reset and get it deleted (now hidden but kept, Q15); login checked expiry
+look reset and get it deleted (now hidden but kept, Q15;
+`lifecycle_matches_the_spec_except_recorded_deviations`); login checked expiry
 against a time taken before the proof check (the clock is now read inside the
-transaction after its locks); and the global challenge cap was checked under a
-per-client lock (now one global lock).
+transaction after its locks; `a_challenge_that_expires_during_verification_is_refused`);
+and the global challenge cap was checked under a per-client lock (now one
+global lock; `the_global_challenge_cap_holds_across_clients`).
 
 Still open from section 10.5: per-status error codes in OpenAPI.
 
@@ -1628,6 +1644,7 @@ existing requirements:
 | CI added | `.github/workflows/ci.yml` runs every suite; not-built list updated |
 | Delegated signers built (feature 002) | section 10.10 with the CHAIN-11 SHOULD deviation; testnet workflow renamed; not-built list updated |
 | Stellar TypeScript client built (feature 003) | section 10.11; shared client core; cross-tab ordering tested in Chromium |
+| Prototype's `GATE0.md` removed (2026-12-01) | section 10.5 is the Gate 0 report, with each criterion's evidence test; section 10.6 names the tests behind each Phase 0 fix |
 
 ### Revision 4 changes
 

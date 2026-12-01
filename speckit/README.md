@@ -26,7 +26,7 @@ speckit/
 - `speckit/constitution.md` defines the project invariants for feature work.
 - `speckit/features/` holds tracked feature artifacts.
 - `.specify/state/active-feature` is local runtime state and is not tracked.
-- Gate 0 is not a speckit feature: it is tracked in `GATE0.md`. Speckit starts
+- Gate 0 is not a speckit feature: its results are in RFC 0003 section 10.5. Speckit starts
   with the production Stellar feature, whose requirements spec was written as
   speckit input.
 
