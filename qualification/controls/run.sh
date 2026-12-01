@@ -12,15 +12,17 @@ source "${commons}/qualification/stack/lib/common.sh"
 cli=(node "${commons}/packages/qualification/bin/guardian-qualification.ts")
 
 # name<TAB>scenario<TAB>network<TAB>reason<TAB>rule, one control per line.
-controls="$(node --input-type=module -e "
-  import { readFileSync } from 'node:fs';
-  import { createRequire } from 'node:module';
-  const require = createRequire('${commons}/packages/qualification/package.json');
-  const { parse } = await import(require.resolve('smol-toml'));
-  for (const c of parse(readFileSync('${here}/controls.toml', 'utf8')).control) {
-    console.log([c.name, c.scenario, c.network, c.reason, c.rule].join('\t'));
+# Paths go in as arguments, never into the script text.
+controls="$(node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { createRequire } from "node:module";
+  const [commons, here] = process.argv.slice(1);
+  const require = createRequire(`${commons}/packages/qualification/package.json`);
+  const { parse } = await import(require.resolve("smol-toml"));
+  for (const c of parse(readFileSync(`${here}/controls.toml`, "utf8")).control) {
+    console.log([c.name, c.scenario, c.network, c.reason, c.rule].join("\t"));
   }
-")"
+' "${commons}" "${here}")"
 
 selected=("$@")
 for name in "${selected[@]+"${selected[@]}"}"; do
@@ -30,6 +32,15 @@ out_root="${root}/qualification/stack/runs/controls-$(qual_run_id)"
 mkdir -p "${out_root}"
 summary=()
 status=0
+# An interrupted run leaves no tree copy or control image behind.
+copy=""
+image=""
+cleanup() {
+  [[ -n "${copy}" ]] && rm -rf "${copy}"
+  [[ -n "${image}" ]] && docker rmi -f "${image}" >/dev/null 2>&1
+  return 0
+}
+trap cleanup EXIT
 
 while IFS=$'\t' read -r name scenario network reason rule; do
   if [[ ${#selected[@]} -gt 0 ]] && [[ ! " ${selected[*]} " == *" ${name} "* ]]; then continue; fi

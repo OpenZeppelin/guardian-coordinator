@@ -25,7 +25,14 @@ fn every_operation_documents_its_error_statuses_and_typed_bodies() {
             for (method, operation) in item.as_object().unwrap() {
                 operations += 1;
                 let responses = operation["responses"].as_object().unwrap();
+                // Every operation takes input that can be malformed, except
+                // the operator session read, which takes none.
+                let takes_input = operation["operationId"] != "operator_session";
                 for status in ["200", "400", "405", "500"] {
+                    if status == "400" && !takes_input {
+                        assert!(!responses.contains_key("400"), "{name} {method} {path}");
+                        continue;
+                    }
                     assert!(
                         responses.contains_key(status),
                         "{name} {method} {path} lacks {status}"

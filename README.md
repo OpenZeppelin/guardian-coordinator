@@ -96,7 +96,7 @@ the manual `Testnet Stellar` workflow.
 `GUARDIAN_ENV=prod` (case-insensitive; `dev` or unset otherwise; any other
 value is a startup error, where Guardian would treat it as dev) logs JSON by default and refuses to
 start, listing every reason at once, unless: the database URL uses
-`sslmode=verify-full`; `GUARDIAN_INSECURE_COOKIES` is unset; rate limits are on;
+`sslmode=verify-full`; `GUARDIAN_INSECURE_COOKIES` is unset or `false`; rate limits are on;
 `GUARDIAN_MAX_REPLICAS` is set and no rate limit is below it; at least one
 network is configured; storage encryption is configured; and every CORS
 origin, and every operator origin when the operator API is on, is `https://`. The AWS stack (`infra/`) sets it for staging and
@@ -147,8 +147,8 @@ sets how often expired proposals, challenges and sessions are deleted.
 Operators (pause and account listing, RFC 0003 section 7) are enabled by
 `GUARDIAN_OPERATOR_ALLOWLIST_PATH`, a JSON file
 `{"operators": [{"public_key": "<Ed25519 hex>", "label": "alice", "permissions": ["dashboard:read", "accounts:pause"]}]}`.
-The file is read on every operator call, so removing a key ends its sessions on
-its next call; a file that cannot be read refuses every operator call. Replace
+Every operator call checks the file's metadata and reads it again when it
+changed, so removing a key ends its sessions on its next call; a file that cannot be read refuses every operator call. Replace
 it by atomic rename. `GUARDIAN_OPERATOR_SESSION_TTL_SECS` (300 to 28800, default
 28800) sets the session lifetime. Operator routes send no CORS headers and refuse
 any request whose `Origin` is not listed in `GUARDIAN_OPERATOR_ORIGINS` (comma

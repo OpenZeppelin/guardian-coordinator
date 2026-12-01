@@ -35,7 +35,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "boolean"
             }
           },
           {
@@ -69,7 +69,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -79,7 +79,7 @@
             }
           },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -89,7 +89,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -99,7 +99,7 @@
             }
           },
           "404": {
-            "description": "Account or proposal not found.",
+            "description": "Account not found.",
             "content": {
               "application/json": {
                 "schema": {
@@ -180,7 +180,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -190,7 +190,7 @@
             }
           },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -200,7 +200,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -210,7 +210,7 @@
             }
           },
           "404": {
-            "description": "Account or proposal not found.",
+            "description": "Account not found.",
             "content": {
               "application/json": {
                 "schema": {
@@ -301,7 +301,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -311,7 +311,7 @@
             }
           },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,7 +321,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -331,7 +331,7 @@
             }
           },
           "404": {
-            "description": "Account or proposal not found.",
+            "description": "Account not found.",
             "content": {
               "application/json": {
                 "schema": {
@@ -432,7 +432,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -442,7 +442,7 @@
             }
           },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -452,7 +452,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -462,7 +462,7 @@
             }
           },
           "404": {
-            "description": "Account or proposal not found.",
+            "description": "Account not found.",
             "content": {
               "application/json": {
                 "schema": {
@@ -553,7 +553,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -563,7 +563,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -644,7 +644,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -654,7 +654,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -745,7 +745,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
+            "description": "Malformed request (code invalid_input).",
             "content": {
               "application/json": {
                 "schema": {
@@ -755,7 +755,7 @@
             }
           },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -765,7 +765,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -845,18 +845,8 @@
               }
             }
           },
-          "400": {
-            "description": "Malformed request, or a family-specific refusal (see the error code registry).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "401": {
-            "description": "No valid session, or the acting signer is not in the session.",
+            "description": "No valid operator session, or the key is no longer listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -866,17 +856,7 @@
             }
           },
           "403": {
-            "description": "The signer is not authorized for this account or proposal.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Account or proposal not found.",
+            "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
               "application/json": {
                 "schema": {

@@ -163,12 +163,15 @@ for network in "${networks[@]}"; do
       fi
       if "${root}/scripts/stellar-testnet-fixture.sh" >"${run_dir}/stellar-testnet.log" 2>&1; then
         env_file="${run_dir}/stellar-testnet.env"
-        {
-          cat "${root}/target/stellar-testnet.env"
-          echo "STELLAR_LOCAL_SOURCE_SECRET=${STELLAR_TESTNET_SOURCE_SECRET}"
-          echo "STELLAR_LOCAL_WALLET_SECRET=$(stellar keys secret coordinator-testnet-wallet)"
-        } >"${env_file}"
-        chmod 600 "${env_file}"
+        # Created owner-only: it holds secret keys.
+        (
+          umask 077
+          {
+            cat "${root}/target/stellar-testnet.env"
+            echo "STELLAR_LOCAL_SOURCE_SECRET=${STELLAR_TESTNET_SOURCE_SECRET}"
+            echo "STELLAR_LOCAL_WALLET_SECRET=$(stellar keys secret coordinator-testnet-wallet)"
+          } >"${env_file}"
+        )
         qual_on_exit "rm -f '${env_file}'"
         # shellcheck source=/dev/null
         stellar_networks+=("$(set -a; source "${env_file}"; stellar_entry stellar-testnet "${STELLAR_LOCAL_PASSPHRASE}" "${STELLAR_LOCAL_RPC_URL}")")
@@ -181,10 +184,11 @@ for network in "${networks[@]}"; do
       fork_url="${EVM_SEPOLIA_RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}"
       fork_port="$(qual_free_port)"
       fork_rpc="http://127.0.0.1:${fork_port}"
-      if latest="$(cast block-number --rpc-url "${fork_url}" 2>"${run_dir}/sepolia-fork.log")"; then
+      if latest="$(cast block-number --rpc-url "${fork_url}" 2>"${run_dir}/sepolia-fork.log")" \
+          && [[ "${latest}" =~ ^[0-9]+$ ]] && ((latest >= 64)); then
         anvil --fork-url "${fork_url}" --fork-block-number "$((latest - 64))" --port "${fork_port}" \
           --slots-in-an-epoch 1 --silent >>"${run_dir}/sepolia-fork.log" 2>&1 &
-        qual_on_exit "kill $!"
+        qual_on_exit "kill $! 2>/dev/null || true"
         if qual_wait_cmd 60 cast chain-id --rpc-url "${fork_rpc}"; then
           env_file="${run_dir}/evm-sepolia-fork.env"
           printf 'QUAL_EVM_RPC_URL=%s\n' "${fork_rpc}" >"${env_file}"
@@ -210,10 +214,13 @@ chain_id_of() {
 
 # --- Postgres and the server --------------------------------------------------
 
+network_args=()
+for network in "${networks[@]}"; do network_args+=(--network "${network}"); done
+
 report() {
   "${cli[@]}" report --manifest "${manifest}" --product guardian-coordinator --run-id "${run_id}" \
     --results "${out}" --out "${out}/run-result.json" --profile "${profile}" \
-    $(printf -- '--network %s ' "${networks[@]}") --image-digest "${digest}" --image-revision "${revision}" \
+    "${network_args[@]}" --image-digest "${digest}" --image-revision "${revision}" \
     --pairing "${pairing}" --trigger "${trigger}" --started-at "${started_at}" "${filtered[@]+"${filtered[@]}"}"
 }
 

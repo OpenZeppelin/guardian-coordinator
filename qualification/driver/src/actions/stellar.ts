@@ -129,7 +129,7 @@ export async function proposalFlow(ctx: CoordinatorContext, _s: unknown, state: 
     wallet,
     account: accountAddress,
     digest: prepared.digest,
-    nonce: BigInt.asIntN(63, BigInt(`0x${randomBytes(8).toString('hex')}`)),
+    nonce: BigInt.asIntN(64, BigInt(`0x${randomBytes(8).toString('hex')}`)),
     expiration: prepared.expiration,
     passphrase: prepared.passphrase,
   });

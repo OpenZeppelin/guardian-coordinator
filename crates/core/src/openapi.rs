@@ -34,17 +34,17 @@ impl Registry {
     }
 }
 
-/// Page sizes are integers from 1 to 500 on every list; other query
-/// parameters are strings.
+/// Page sizes are integers from 1 to 500 on every list, `paused` is a
+/// boolean, and other query parameters are strings.
 fn query_schema(name: &str) -> RefOr<Schema> {
-    if name == "limit" {
-        ObjectBuilder::new()
+    match name {
+        "limit" => ObjectBuilder::new()
             .schema_type(Type::Integer)
             .minimum(Some(1))
             .maximum(Some(500))
-            .into()
-    } else {
-        string()
+            .into(),
+        "paused" => ObjectBuilder::new().schema_type(Type::Boolean).into(),
+        _ => string(),
     }
 }
 
@@ -61,6 +61,17 @@ fn object(fields: Vec<(&str, RefOr<Schema>, bool)>) -> RefOr<Schema> {
         }
     }
     builder.into()
+}
+
+/// The operator API's own meanings where they differ from the families'.
+fn operator_status_description(status: u16) -> &'static str {
+    match status {
+        400 => "Malformed request (code invalid_input).",
+        401 => "No valid operator session, or the key is no longer listed.",
+        403 => "operator_forbidden: a missing permission, or an Origin that is not allowed.",
+        404 => "Account not found.",
+        other => status_description(other),
+    }
 }
 
 fn status_description(status: u16) -> &'static str {
@@ -306,9 +317,11 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
         registry,
         &error,
         ops,
+        status_description,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     tag: &str,
     title: &str,
@@ -317,6 +330,7 @@ fn assemble(
     registry: Registry,
     error: &RefOr<Schema>,
     ops: Vec<Op<'_>>,
+    describe: fn(u16) -> &'static str,
 ) -> OpenApi {
     let family = tag;
     let mut paths = PathsBuilder::new();
@@ -330,14 +344,14 @@ fn assemble(
             .response(
                 "200",
                 ResponseBuilder::new()
-                    .description(status_description(200))
+                    .description(describe(200))
                     .content("application/json", json(op.ok)),
             );
         for status in op.errors {
             operation = operation.response(
                 status.to_string(),
                 ResponseBuilder::new()
-                    .description(status_description(*status))
+                    .description(describe(*status))
                     .content("application/json", json(error.clone())),
             );
         }
@@ -433,6 +447,8 @@ pub fn operator_openapi(version: &str) -> OpenApi {
     let open: &[u16] = &[400, 403, 405, 413, 429, 500, 504];
     let login: &[u16] = &[400, 401, 403, 405, 413, 429, 500, 504];
     let read: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 504];
+    // No parameters and no account: neither 400 nor 404.
+    let session: &[u16] = &[401, 403, 405, 429, 500, 504];
     let write: &[u16] = &[400, 401, 403, 404, 405, 413, 429, 500, 504];
     let list_query: &[(&str, bool)] = &[
         ("family", false),
@@ -490,7 +506,7 @@ pub fn operator_openapi(version: &str) -> OpenApi {
             "The current operator and permissions",
             None,
             operator,
-            read,
+            session,
             None,
         ),
         op(
@@ -543,6 +559,7 @@ pub fn operator_openapi(version: &str) -> OpenApi {
         registry,
         &error,
         ops,
+        operator_status_description,
     )
 }
 

@@ -42,9 +42,21 @@ const deploymentId = env('COORDINATOR_DEPLOYMENT_ID');
 const chainId = Number(env('EVM_LOCAL_CHAIN_ID'));
 const accountAddress = env('EVM_LOCAL_ACCOUNT');
 const validator = env('EVM_LOCAL_VALIDATOR');
-const users = Number(args.users);
-const durationMs = Number(args.duration) * 1000;
-const warmupMs = Number(args.warmup) * 1000;
+function positive(name: string, value: unknown, allowZero = false): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && !allowZero)) {
+    console.error(`--${name} must be a ${allowZero ? 'non-negative' : 'positive'} number, not ${String(value)}`);
+    process.exit(2);
+  }
+  return n;
+}
+const users = positive('users', args.users);
+if (!Number.isInteger(users)) {
+  console.error('--users must be a whole number');
+  process.exit(2);
+}
+const durationMs = positive('duration', args.duration) * 1000;
+const warmupMs = positive('warmup', args.warmup, true) * 1000;
 
 function wallet(seed: string) {
   const account = privateKeyToAccount(`0x${seed.repeat(32)}`);
@@ -148,8 +160,8 @@ async function main(): Promise<void> {
   console.table(Object.fromEntries(Object.entries(report.operations).map(([op, r]) => [op, { ...r, errors: Object.keys(r.errors).length ? JSON.stringify(r.errors) : '' }])));
   if (args.out) writeFileSync(args.out, `${JSON.stringify(report, null, 2)}\n`);
   if (crashed.length > 0) console.error(`${crashed.length} users stopped: ${crashed[0]}`);
-  const rateLimited = measured.some((s) => s.outcome.includes('rate_limited'));
-  if (rateLimited) console.error('rate_limited answers: run the target with GUARDIAN_RATE_LIMIT_ENABLED=false');
+  const rateLimited = measured.some((s) => s.outcome.includes('rate_limit_exceeded'));
+  if (rateLimited) console.error('rate_limit_exceeded answers: run the target with GUARDIAN_RATE_LIMIT_ENABLED=false');
   const failed = measured.filter((s) => s.outcome !== 'ok').length;
   const failureRate = failed / Math.max(1, measured.length);
   if (failureRate > 0.01) console.error(`${(failureRate * 100).toFixed(1)}% of requests failed`);
