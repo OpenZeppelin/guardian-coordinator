@@ -36,9 +36,8 @@ status=0
 copy=""
 image=""
 cleanup() {
-  [[ -n "${copy}" ]] && rm -rf "${copy}"
-  [[ -n "${image}" ]] && docker rmi -f "${image}" >/dev/null 2>&1
-  return 0
+  if [[ -n "${copy}" ]]; then rm -rf "${copy}" || true; fi
+  if [[ -n "${image}" ]]; then docker rmi -f "${image}" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 
@@ -51,6 +50,7 @@ while IFS=$'\t' read -r name scenario network reason rule; do
     summary+=("STALE     ${name}: the patch no longer applies")
     status=2
     rm -rf "${copy}"
+    copy=""
     continue
   fi
   image="guardian-coordinator:control-${name}"
@@ -63,9 +63,11 @@ while IFS=$'\t' read -r name scenario network reason rule; do
     summary+=("NOT RUN   ${name}: the image did not build (${out_root}/${name}.build.log)")
     status=2
     rm -rf "${copy}"
+    copy=""
     continue
   fi
   rm -rf "${copy}"
+  copy=""
   out="${out_root}/${name}"
   "${root}/qualification/stack/run.sh" --profile deterministic --network "${network}" --image "${image}" \
     --scenario "${scenario}" --out "${out}" >"${out_root}/${name}.run.log" 2>&1 || true
@@ -73,6 +75,7 @@ while IFS=$'\t' read -r name scenario network reason rule; do
     summary+=("NOT RUN   ${name}: the run wrote no report (${out_root}/${name}.run.log)")
     status=2
     docker rmi -f "${image}" >/dev/null 2>&1 || true
+    image=""
     continue
   fi
   set +e
@@ -92,6 +95,7 @@ while IFS=$'\t' read -r name scenario network reason rule; do
       ;;
   esac
   docker rmi -f "${image}" >/dev/null 2>&1 || true
+  image=""
 done <<<"${controls}"
 
 [[ ${#summary[@]} -gt 0 ]] || qual_die 4 "no control ran"

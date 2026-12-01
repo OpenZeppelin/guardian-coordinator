@@ -51,6 +51,7 @@ pub struct ProductionInputs<'a> {
     pub cors_origins: Option<String>,
     /// Only when the operator API is on.
     pub operator_origins: Option<String>,
+    pub operator_enabled: bool,
 }
 
 /// Every reason a production server must not start; empty when it may.
@@ -95,8 +96,13 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
         ),
         (
             "the operator challenges per client",
-            u32::try_from(coordinator_core::operator::store::CHALLENGES_PER_CLIENT)
-                .unwrap_or(u32::MAX),
+            // Without the operator API there is no such limit to share.
+            if inputs.operator_enabled {
+                u32::try_from(coordinator_core::operator::store::CHALLENGES_PER_CLIENT)
+                    .unwrap_or(u32::MAX)
+            } else {
+                u32::MAX
+            },
         ),
     ] {
         if limits.enabled && value < limits.max_replicas {
@@ -168,6 +174,7 @@ mod tests {
             storage_encrypted: true,
             cors_origins: Some("https://wallet.example".into()),
             operator_origins: None,
+            operator_enabled: true,
         }
     }
 
@@ -230,6 +237,9 @@ mod tests {
         let problems = production_problems(&good(&l));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("operator challenges"), "{problems:?}");
+        let mut without_operators = good(&l);
+        without_operators.operator_enabled = false;
+        assert!(production_problems(&without_operators).is_empty());
     }
 
     #[test]

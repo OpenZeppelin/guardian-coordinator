@@ -582,8 +582,9 @@ impl Proposals for EvmFamily {
         request: RegisterRequest,
     ) -> Result<Registration<AccountSettings, RegistrationDetails>, EvmError> {
         let chain = self.chain(&account.network)?;
-        let address =
-            parse_address(&account.address).ok_or_else(EvmError::rpc_validation_failed)?;
+        // The target was parsed from the request's account id; this cannot fail.
+        let address = parse_address(&account.address)
+            .ok_or_else(|| EvmError::invalid_input("account address"))?;
         let validator = parse_address(&request.multisig_validator_address)
             .ok_or_else(|| EvmError::invalid_input("validator address"))?;
         let snapshot = self.read_snapshot(chain, &validator, &address).await?;
@@ -617,8 +618,9 @@ impl Proposals for EvmFamily {
         request: CreateRequest,
     ) -> Result<Admission<Facts, SignerSnapshot>, EvmError> {
         let chain = self.chain(&account.network)?;
-        let address =
-            parse_address(&account.address).ok_or_else(EvmError::rpc_validation_failed)?;
+        // The target was parsed from the request's account id; this cannot fail.
+        let address = parse_address(&account.address)
+            .ok_or_else(|| EvmError::invalid_input("account address"))?;
         let validator =
             parse_address(&settings.validator).ok_or_else(|| CommonError::StorageError {
                 detail: "stored validator address is invalid".into(),

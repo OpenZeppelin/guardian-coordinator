@@ -714,7 +714,12 @@ impl ProposalStore {
             .run(|conn| {
                 async move {
                     let records = list_page(conn, account_id, after, limit).await?;
-                    let ids: Vec<i64> = records.iter().map(|record| record.instance_id).collect();
+                    // Not the lookahead row past `limit`: it only says more remain.
+                    let ids: Vec<i64> = records
+                        .iter()
+                        .take(limit as usize)
+                        .map(|record| record.instance_id)
+                        .collect();
                     let signatures = load_signatures_of(conn, &ids).await?;
                     Ok::<_, DieselError>((records, signatures))
                 }

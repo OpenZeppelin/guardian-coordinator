@@ -287,6 +287,7 @@ impl AppConfig {
                     .operator
                     .as_ref()
                     .and_then(|_| lookup("GUARDIAN_OPERATOR_ORIGINS")),
+                operator_enabled: config.operator.is_some(),
             });
             if !problems.is_empty() {
                 return Err(format!(
