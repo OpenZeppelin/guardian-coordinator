@@ -202,6 +202,15 @@ await client.approveProposal(accountId, proposal.proposalId, walletSignerId, {
 });
 
 const proposals = await client.listProposals(accountId);
+
+// Or one page (one request) at a time, until nextCursor is null:
+let cursor: string | null = null;
+do {
+  const page = await client.listProposalsPage(accountId, { cursor, limit: 50 });
+  render(page.proposals);
+  cursor = page.nextCursor;
+} while (cursor !== null);
+
 const one = await client.getProposal(accountId, proposal.proposalId);
 const bundle = await client.getExecutableProposal(accountId, proposal.proposalId);
 await client.cancelProposal(accountId, proposal.proposalId, signerId);
