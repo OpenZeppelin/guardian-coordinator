@@ -1308,7 +1308,8 @@
           "signer_id": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BundleSignature": {
         "type": "object",
@@ -1801,7 +1802,8 @@
           "signer_id": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "VerifyResponse": {
         "type": "object",

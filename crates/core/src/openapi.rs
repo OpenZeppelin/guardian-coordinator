@@ -6,7 +6,7 @@ use utoipa::openapi::path::{
 };
 use utoipa::openapi::request_body::RequestBodyBuilder;
 use utoipa::openapi::response::ResponseBuilder;
-use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Schema, Type};
+use utoipa::openapi::schema::{AdditionalProperties, ArrayBuilder, ObjectBuilder, Schema, Type};
 use utoipa::openapi::{
     ComponentsBuilder, InfoBuilder, OpenApi, OpenApiBuilder, PathsBuilder, Ref, RefOr, Required,
 };
@@ -54,6 +54,20 @@ fn string() -> RefOr<Schema> {
 
 fn object(fields: Vec<(&str, RefOr<Schema>, bool)>) -> RefOr<Schema> {
     let mut builder = ObjectBuilder::new().schema_type(Type::Object);
+    for (name, schema, required) in fields {
+        builder = builder.property(name, schema);
+        if required {
+            builder = builder.required(name);
+        }
+    }
+    builder.into()
+}
+
+/// An object that refuses unknown members, as `#[serde(deny_unknown_fields)]` does.
+fn closed_object(fields: Vec<(&str, RefOr<Schema>, bool)>) -> RefOr<Schema> {
+    let mut builder = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .additional_properties(Some(AdditionalProperties::FreeForm(false)));
     for (name, schema, required) in fields {
         builder = builder.property(name, schema);
         if required {
@@ -118,7 +132,7 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let proof = registry.reference::<N::LoginProof>();
     let verify_request = registry.named(
         "VerifyRequest",
-        object(vec![
+        closed_object(vec![
             ("network", string(), true),
             ("signer_id", string(), true),
             ("nonce", string(), true),
@@ -177,7 +191,7 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
     let signature = registry.reference::<N::SignatureInput>();
     let approve_request = registry.named(
         "ApproveRequest",
-        object(vec![
+        closed_object(vec![
             ("account_id", string(), true),
             ("signer_id", string(), true),
             ("signature", signature, true),
@@ -447,6 +461,10 @@ pub fn operator_openapi(version: &str) -> OpenApi {
     let open: &[u16] = &[400, 403, 405, 413, 429, 500, 504];
     let login: &[u16] = &[400, 401, 403, 405, 413, 429, 500, 504];
     let read: &[u16] = &[400, 401, 403, 404, 405, 429, 500, 504];
+    // A list names no account: never 404.
+    let list_errors: &[u16] = &[400, 401, 403, 405, 429, 500, 504];
+    // Logout reads no body and no parameters: neither 400 nor 413.
+    let logout_errors: &[u16] = &[403, 405, 429, 500, 504];
     // No parameters and no account: neither 400 nor 404.
     let session: &[u16] = &[401, 403, 405, 429, 500, 504];
     let write: &[u16] = &[400, 401, 403, 404, 405, 413, 429, 500, 504];
@@ -496,7 +514,7 @@ pub fn operator_openapi(version: &str) -> OpenApi {
             "End the operator session",
             None,
             success,
-            open,
+            logout_errors,
             None,
         ),
         op(
@@ -516,7 +534,7 @@ pub fn operator_openapi(version: &str) -> OpenApi {
             "List registered accounts (dashboard:read)",
             None,
             list,
-            read,
+            list_errors,
             None,
         ),
         op(

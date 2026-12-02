@@ -26,8 +26,11 @@ fn every_operation_documents_its_error_statuses_and_typed_bodies() {
                 operations += 1;
                 let responses = operation["responses"].as_object().unwrap();
                 // Every operation takes input that can be malformed, except
-                // the operator session read, which takes none.
-                let takes_input = operation["operationId"] != "operator_session";
+                // the operator session read and logout, which take none.
+                let takes_input = !matches!(
+                    operation["operationId"].as_str(),
+                    Some("operator_session" | "operator_logout")
+                );
                 for status in ["200", "400", "405", "500"] {
                     if status == "400" && !takes_input {
                         assert!(!responses.contains_key("400"), "{name} {method} {path}");
@@ -36,6 +39,18 @@ fn every_operation_documents_its_error_statuses_and_typed_bodies() {
                     assert!(
                         responses.contains_key(status),
                         "{name} {method} {path} lacks {status}"
+                    );
+                }
+                // A list names no account, and logout reads no body.
+                let absent: &[&str] = match operation["operationId"].as_str() {
+                    Some("operator_accounts") => &["404"],
+                    Some("operator_logout") => &["400", "413"],
+                    _ => &[],
+                };
+                for status in absent {
+                    assert!(
+                        !responses.contains_key(*status),
+                        "{name} {method} {path} documents {status}"
                     );
                 }
                 let ok = &responses["200"]["content"]["application/json"]["schema"];

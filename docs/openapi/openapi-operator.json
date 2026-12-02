@@ -98,16 +98,6 @@
               }
             }
           },
-          "404": {
-            "description": "Account not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "405": {
             "description": "This path does not support the HTTP method (code invalid_input).",
             "content": {
@@ -643,16 +633,6 @@
               }
             }
           },
-          "400": {
-            "description": "Malformed request (code invalid_input).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "403": {
             "description": "operator_forbidden: a missing permission, or an Origin that is not allowed.",
             "content": {
@@ -665,16 +645,6 @@
           },
           "405": {
             "description": "This path does not support the HTTP method (code invalid_input).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request body or payload too large.",
             "content": {
               "application/json": {
                 "schema": {

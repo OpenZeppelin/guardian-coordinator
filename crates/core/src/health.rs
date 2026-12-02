@@ -189,7 +189,9 @@ impl HealthRegistry {
                     last_success_at: entry
                         .and_then(|e| e.last_success_at)
                         .map(|t| t.to_rfc3339()),
-                    observation_age_ms: entry.map(|e| (now - e.observed_at).num_milliseconds()),
+                    // Clamped: a clock stepped back would otherwise give a negative age.
+                    observation_age_ms: entry
+                        .map(|e| (now - e.observed_at).num_milliseconds().max(0)),
                     rpc_urls_usable: fresh.map(|e| e.report.usable),
                     rpc_urls_total: total,
                 }
@@ -282,7 +284,13 @@ async fn storage_available(pool: &PgPool) -> bool {
     )
 }
 
+/// Never cached, the same as `/status`: a proxy holding an old answer would
+/// hide an outage or a recovery.
 async fn ready(State(state): State<ReadyState>) -> Response {
+    crate::auth::handlers::no_store(ready_response(state).await)
+}
+
+async fn ready_response(state: ReadyState) -> Response {
     if shutting_down() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -344,6 +352,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            "no-store"
+        );
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
@@ -427,6 +439,39 @@ mod tests {
         assert_eq!(
             (health[3].rpc_urls_usable, health[3].rpc_urls_total),
             (Some(1), 2)
+        );
+    }
+
+    #[test]
+    fn an_observation_from_the_future_is_zero_ms_old() {
+        let registry = HealthRegistry::new(
+            HealthConfig::new(
+                Duration::from_millis(100),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            )
+            .unwrap(),
+        );
+        registry
+            .networks
+            .lock()
+            .unwrap()
+            .insert("stellar".into(), vec![("a".to_owned(), 1)]);
+        let now = Utc::now();
+        // The clock stepped back after the probe recorded its time.
+        let later = now + chrono::Duration::seconds(2);
+        registry.record(
+            "stellar",
+            "a",
+            ProbeReport {
+                usable: 1,
+                total: 1,
+            },
+            later,
+        );
+        assert_eq!(
+            registry.family("stellar", now)[0].observation_age_ms,
+            Some(0)
         );
     }
 
