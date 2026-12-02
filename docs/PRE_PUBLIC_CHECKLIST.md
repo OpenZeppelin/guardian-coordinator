@@ -63,21 +63,23 @@ The contracts' SHA-256 sums match the spec's Table 7-1 and section 0.2; the
 vectors are replaced whole when the Accounts UI team regenerates them.
 
 The requirements spec itself is not copied, but it is quoted and cited by
-requirement id throughout `docs/rfcs/0003-guardian-coordinator.md`,
-`docs/contract-changes.md`, `docs/AGREEMENTS.md` and `speckit/features/*`.
+requirement id in `docs/DESIGN.md`, `docs/contract-changes.md` and
+`docs/AGREEMENTS.md`. The RFC and the speckit feature specs, which quoted it
+at length, were removed from the tree but remain in git history; rewrite
+history before the public switch if they must not be published.
 
 - [ ] Get the Accounts UI team's agreement to publish the vectors and test
       contracts, or wait until their spec repository is public.
-- [ ] Confirm quoting the spec in the RFC and docs is fine, or trim quotes to
+- [ ] Confirm quoting the spec in the docs is fine, or trim quotes to
       requirement ids.
+- [ ] Decide whether the removed RFC and speckit files may stay in history.
 
 ## 4. Internal documents
 
 - `docs/AGREEMENTS.md`: open agreements, recorded risks (for example the login
   message without an origin) and org setup items.
-- `docs/rfcs/0003-guardian-coordinator.md`: design, threat model, open
-  questions.
-- `speckit/`: feature specs and plans.
+- `docs/DESIGN.md`: principles, architecture, threat model and known
+  limitations.
 
 None holds secrets. They show the design reasoning and known limitations,
 which is usual for an open project, but they are written as internal notes.

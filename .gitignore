@@ -1,5 +1,4 @@
 /target
-.specify/state/
 .env
 node_modules/
 dist/

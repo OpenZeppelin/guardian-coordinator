@@ -822,7 +822,7 @@ fn expiry_rules() {
 
 const LIFECYCLE_DEVIATIONS: &[(&str, &str)] = &[(
     "expiry/lifecycle-ledger-reset",
-    "a latest ledger more than 720 below creation can be a lagging RPC; the proposal is hidden but kept (RFC 0003 6.3), not deleted as LIFE-13 says",
+    "a latest ledger more than 720 below creation can be a lagging RPC; the proposal is hidden but kept (docs/AGREEMENTS.md, Q15), not deleted as LIFE-13 says",
 )];
 
 #[test]

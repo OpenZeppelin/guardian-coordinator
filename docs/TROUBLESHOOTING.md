@@ -45,7 +45,7 @@ Every error answer carries `code`, `message` and optional `meta`.
 | `pending_proposals_limit` | `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` (default 100) active proposals, after the create already removed executed and expired ones; wait for proposals to expire, cancel some, or raise the cap |
 | `GUARDIAN_ACCOUNT_PAUSED` | An operator paused the account; `meta` carries the reason |
 | `rpc_unavailable`, `rpc_validation_failed` | No usable RPC URL for the network, or the chain's answer did not validate. `GET /status` shows each network's health |
-| `rate_limit_exceeded` | A limit was hit; the answer says when to retry. Behind a CDN, check that the client address is forwarded (README) |
+| `rate_limit_exceeded` | A limit was hit; the answer says when to retry. Behind a CDN, check that the client address is forwarded (CONFIGURATION.md, Rate limits) |
 | `request_timeout` | The request ran longer than `GUARDIAN_REQUEST_TIMEOUT_SECS`; its outcome is unknown, so read before retrying a write |
 | `storage_error` | The database failed or the pool had no free connection in time; see the `db-pool-waiting` alarm |
 | `session_changed`, `session_signer_limit` | The session was rotated by a concurrent login (log out, then log in again), or holds the most signers it may (`GUARDIAN_MAX_SIGNERS_PER_SESSION`, default 16) |

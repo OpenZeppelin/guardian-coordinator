@@ -21,7 +21,7 @@ Check the "Known limits of the shared model" section against the chain:
 If the chain needs something else (proposals that never expire, another
 clock, data the `Network` or `Proposals` traits cannot express), stop and
 write it up: it changes network-api, core and a migration, and needs a
-decision (RFC 0003 Q4 proposes a half-day paper exercise first).
+decision (`docs/AGREEMENTS.md`, Q4, proposes a half-day paper exercise first).
 
 ## Build order
 

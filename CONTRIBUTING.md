@@ -95,7 +95,7 @@ nothing needs a checkout any more, it goes.
 | `packages/` | TypeScript clients |
 | `qualification/` | qualification of the built image through the clients |
 | `infra/` | the service's Terraform stack (environments live elsewhere) |
-| `docs/` | configuration, OpenAPI, runbook, design (`docs/rfcs/`) |
+| `docs/` | design (`DESIGN.md`), configuration, OpenAPI, runbook |
 
 Adding a chain family: `docs/ADDING_A_NETWORK.md`.
 

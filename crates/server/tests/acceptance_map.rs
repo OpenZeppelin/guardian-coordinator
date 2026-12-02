@@ -347,7 +347,7 @@ const MAP: &[Row] = &[
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
         "the previous token fails with authentication_failed on every operation except verify, \
-         which answers session_changed (RFC 0003 Q1)",
+         which answers session_changed (docs/AGREEMENTS.md, Q1)",
     ),
     deviating(
         "AS-24.2",
@@ -404,10 +404,8 @@ fn every_acceptance_step_has_a_test_that_exists() {
             row.test
         );
         assert!(
-            row.note.is_empty()
-                || row.note.contains("RFC 0003")
-                || row.note.contains("docs/AGREEMENTS.md"),
-            "{}: a deviation names the RFC question or open agreement that records it",
+            row.note.is_empty() || row.note.contains("docs/AGREEMENTS.md"),
+            "{}: a deviation names the open agreement that records it",
             row.step
         );
     }

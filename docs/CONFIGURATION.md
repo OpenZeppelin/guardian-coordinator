@@ -39,14 +39,14 @@ with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
 
 | Variable | Meaning |
 |---|---|
-| `GUARDIAN_DATABASE_URL` | Postgres URL. `sslmode` is `disable`, `require`, `verify-ca` or `verify-full` (the last two with `sslrootcert=<file>`); `disable` or no `sslmode` connects without TLS and warns. `allow`, `prefer`, `sslrootcert=system`, client certificates, multi-host, `host`/`port` query parameters and keyword/value strings are refused, and so are the libpq variables that would change only the migration connection (README) |
+| `GUARDIAN_DATABASE_URL` | Postgres URL. `sslmode` is `disable`, `require`, `verify-ca` or `verify-full` (the last two with `sslrootcert=<file>`); `disable` or no `sslmode` connects without TLS and warns. `allow`, `prefer`, `sslrootcert=system`, client certificates, multi-host, `host`/`port` query parameters and keyword/value strings are refused, and so are the libpq variables that would change only the migration connection ([Database and storage](#database-and-storage)) |
 | `GUARDIAN_DEPLOYMENT_ID` | Binds sessions and signed challenges to this deployment: 1 to 64 lowercase letters, digits, dots and dashes, starting with a letter or digit. Never reuse one across stages |
 
 ## Stage and process
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GUARDIAN_ENV` | `dev` | `prod` turns on the production checks (README) and JSON logs; `dev` or unset turns them off; anything else is an error |
+| `GUARDIAN_ENV` | `dev` | `prod` turns on the production checks ([Dev and prod](#dev-and-prod)) and JSON logs; `dev` or unset turns them off; anything else is an error |
 | `GUARDIAN_HTTP_ADDR` | `127.0.0.1:3100` (the image: `0.0.0.0:3100`) | API listener |
 | `GUARDIAN_LOG_FORMAT` | `text` (`json` under `GUARDIAN_ENV=prod`) | `text` or `json`; blank means the default |
 | `RUST_LOG` | `info` | `tracing` filter directives; invalid directives stop startup. HTTP-client and AWS SDK targets are dropped whatever it says |
@@ -56,6 +56,17 @@ with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
 | `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 (1024 to 16777216) | Largest request body; any other value stops startup |
 | `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. Each origin is scheme, host and optional port (`https://app.example.com`; a trailing `/` is dropped); `*`, `null`, paths, queries and userinfo are refused, and so is a value that names no origin. https only under `GUARDIAN_ENV=prod`. Session cookies are `SameSite=Strict`, so a listed origin keeps a session only when it is on the same site (registrable domain) as the coordinator; an app on another site can call the API but cannot log in |
 | `GUARDIAN_INSECURE_COOKIES` | `false` | Boolean; `true` drops `Secure` from cookies, for local HTTP only, and is refused under `GUARDIAN_ENV=prod` |
+
+A request answered `504 request_timeout` has an unknown outcome: its handler
+keeps running to the end, so its transaction commits or rolls back as a whole.
+A handler that panics answers `500 internal_error`. A SIGTERM or SIGINT during
+startup (for example while waiting for the migration lock) ends the process at
+once with status 0.
+
+Logging comes from `guardian-logging`. JSON logs are one object per line with
+event fields at the top level, colour codes appear only on a terminal, and
+events of the HTTP client libraries and the AWS SDK are always dropped,
+because they can name RPC hosts, secret ids and signed requests.
 
 ## Sessions
 
@@ -82,7 +93,13 @@ compiled and what is served.
 |---|---|---|
 | `GUARDIAN_STELLAR_CONFIG` | none | Path of the Stellar networks JSON file ([format](#stellar-networks-file)) |
 | `GUARDIAN_EVM_CONFIG` | none | Path of the EVM chains JSON file ([format](#evm-chains-file)) |
-| `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (15 to 3600; 15 is the health probe interval) | How often each RPC URL's network identity is checked again |
+| `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` | 3600 (15 to 3600; 15 is the health probe interval) | How often each RPC URL's network identity is checked again; a URL that serves another network is not used until it serves the configured one |
+
+An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) counts as a failed
+read, and RPC redirects are not followed. The server refuses to start when a
+Stellar network's `max_proposal_lifetime_ledgers` exceeds the network's
+`maxEntryTTL`. The Stellar login message names no web origin, a recorded risk
+(`contract-changes.md`).
 
 ## Database and storage
 
@@ -96,9 +113,34 @@ compiled and what is served.
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` | none | Owner-only (`0600`) key document `{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID` | none | The same document in AWS Secrets Manager, read once at startup with the default AWS credentials |
 
-Set at most one key source. Encryption is off without one, refused under
-`GUARDIAN_ENV=prod`, and cannot be added to a database that already holds
-plaintext rows (README, Storage encryption).
+`sslmode=verify-full` is the production setting. A URL without `sslmode`
+connects without TLS (not libpq's `prefer`). The libpq environment variables
+that would change only the migration connection are refused at startup:
+`PGHOSTADDR`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSSLCRL`,
+`PGSSLCRLDIR`, `PGSSLNEGOTIATION`, `PGSERVICE`, `PGSERVICEFILE`, `PGOPTIONS`,
+and `PGPORT` when the URL names no port.
+
+Lists (`GET /<family>/proposals`) return pages of `limit` stored rows
+(default 100, at most 500) with a sealed `next_cursor`. Pages can include
+expired rows not yet swept, so read until `next_cursor` is null, as the
+clients do.
+
+### Storage encryption
+
+Off unless a key source is set, and required under `GUARDIAN_ENV=prod`. Set
+exactly one of `GUARDIAN_STORAGE_ENCRYPTION_KEY` (with an optional
+`_KEY_ID`), `_KEY_FILE` or `_KEY_SECRET_ID`; two sources, or a key id without
+a key, stop startup. The file and secret forms allow rotation: new writes use
+`active`, and older envelopes keep opening by their key id.
+
+With a key, `accounts.settings` and the proposal `facts`, `snapshot` and
+`payload` are stored as AES-256-GCM envelopes bound to their row and column;
+identity, routing, expiry and signature columns stay plaintext. The first
+encrypted start writes a marker to `storage_metadata`. Startup then fails if
+encryption is turned on for a database that already holds plaintext accounts
+or proposals, if an encrypted database starts without a key, or if the key
+that initialized it is no longer configured. The variable names match
+Guardian's.
 
 ## Rate limits
 
@@ -118,6 +160,16 @@ startup.
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
 | (fixed) | 64 per 5 minutes | Operator challenge requests per client address, whatever the key |
 
+List, get, executable and cancel have only the per-address limits.
+
+The client address is the rightmost `X-Forwarded-For` entry; with no
+`X-Forwarded-For` header, `X-Real-IP`; otherwise the connection address. A
+rightmost entry that is not an address is ignored, together with
+`X-Real-IP`. So the server must be reachable only through a load balancer
+that sets these headers. Behind a CDN the rightmost entry is the CDN's
+address and every user shares the CDN's few addresses: configure the CDN to
+forward the client address (`DEPLOY.md`).
+
 ## Operators
 
 | Variable | Default | Meaning |
@@ -125,6 +177,23 @@ startup.
 | `GUARDIAN_OPERATOR_ALLOWLIST_PATH` | none (operator API off) | Allowlist JSON file ([format](#operator-allowlist-file)), read on every operator call |
 | `GUARDIAN_OPERATOR_ORIGINS` | none | Comma-separated browser origins allowed on operator routes, in the same form as `GUARDIAN_CORS_ALLOWED_ORIGINS`; https only under `GUARDIAN_ENV=prod` |
 | `GUARDIAN_OPERATOR_SESSION_TTL_SECS` | 28800 (300 to 28800) | Operator session lifetime |
+
+The operator API (pause and account listing; `DESIGN.md`, Operators) is in
+`openapi/openapi-operator.json`.
+
+- Every operator call checks the allowlist file's metadata and rereads it
+  when it changed, so removing a key ends its sessions on its next call. A
+  file that cannot be read refuses every operator call. Replace it by atomic
+  rename.
+- Operator routes send no CORS headers and refuse any request whose `Origin`
+  is not in `GUARDIAN_OPERATOR_ORIGINS`. Browsers send `Origin` even on
+  same-origin POSTs, so a web console needs its origin listed even when the
+  coordinator serves it; command-line tools send none.
+- The pause reason is returned to signers in `GUARDIAN_ACCOUNT_PAUSED`, so it
+  must not contain incident details.
+- Pauses, unpauses, logins, logouts, permission denials and revocations are
+  recorded in the `operator_actions` table; pruning it is an operator
+  database task.
 
 ## Metrics
 
@@ -134,6 +203,27 @@ startup.
 | `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener. In the image, enabling metrics without a bearer token stops startup unless this is set to a loopback address (the AWS stack sets `127.0.0.1:9464`) |
 | `GUARDIAN_METRICS_PATH` | `/metrics` | Metrics path: starts with `/` and names a path (`/` alone is refused) |
 | `GUARDIAN_METRICS_BEARER_TOKEN` | none | At least 16 characters; required when the address is not loopback |
+
+Metrics are never served on the API port.
+
+- Labels: `family`, `network`, `operation` (the route template, `unmatched`
+  for unknown methods), `method` (the RPC method), `outcome`, `status`,
+  `limit`, `kind`, `reason` and `action`. No account, signer, proposal,
+  session or URL appears in a label.
+- `coordinator_build_info` is a constant 1, refreshed every 15 seconds: a
+  heartbeat that does not depend on traffic. A gauge not set for 60 seconds
+  leaves the scrape, so if the refresh stops, the heartbeat and the health
+  and pool gauges disappear instead of freezing.
+- Database: `coordinator_db_pool_acquire_duration_seconds{store,outcome}`
+  (wait for a pooled connection, `ok` or `failed`),
+  `coordinator_storage_operation_duration_seconds{store,operation}` and
+  `coordinator_storage_errors_total` (stores `auth`, `session`, `proposals`,
+  `operator`).
+- `coordinator_sweep_runs_total` counts proposal sweeps per family and
+  network, and the session sweep as `family="core", network="auth"`; a
+  proposal sweep whose network clock could not be read counts as `failed`.
+- The standard `process_*` series (CPU, resident memory, file descriptors,
+  threads) come from `metrics-process`, as in Guardian.
 
 ## Files
 

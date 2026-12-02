@@ -274,12 +274,12 @@ the rightmost `X-Forwarded-For` entry, the one the load balancer adds. Behind
 a CDN that entry is the CDN's edge address, so every user shares a handful of
 addresses and limits; until the CDN's client address is forwarded and
 trusted, raise the per-address limits or keep the CDN out of the API path
-(README, rate limits).
+(CONFIGURATION.md, Rate limits).
 
 ## What the stack sets
 
 - `GUARDIAN_ENV=prod` for staging and prod (`dev` for dev): the server refuses
-  to start with settings unsafe for production (README); staging and prod
+  to start with settings unsafe for production (CONFIGURATION.md, Dev and prod); staging and prod
   therefore need `storage_encryption`.
 - `GUARDIAN_HTTP_ADDR` (port 3100), `GUARDIAN_DEPLOYMENT_ID`, and
   `GUARDIAN_MAX_REPLICAS` from `capacity.max`. Rate limits are kept in each

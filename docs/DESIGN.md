@@ -1,0 +1,279 @@
+# Design
+
+What the coordinator is, the rules it keeps, and why. The wire contract is in
+`openapi/`, its differences from the Stellar requirements spec and from
+Guardian's EVM API in `contract-changes.md`, and what still needs agreement in
+`AGREEMENTS.md`.
+
+## Purpose
+
+The coordinator collects and verifies signatures for smart-account proposals
+on several chain families (Stellar and EVM today). Clients build a
+transaction, ask the coordinator to hold it while the account's other signers
+approve, then fetch the collected signatures and submit the transaction
+themselves. The coordinator reads chain state and never writes to a chain.
+
+It was split out of Guardian, which combines a Miden custodian (holds account
+state, signs, submits transactions) with an EVM coordinator in one binary. The
+coordinator half needed none of the custodian, yet could not start without a
+Miden node, stored EVM proposals as Miden deltas and used Miden keys for
+operator login. A separate service with no Miden dependency removes that
+coupling, and gives the coordinator its own toolchain, releases and CI. Code
+shared with Guardian (HTTP middleware, logging, migrations, Terraform modules)
+lives in `guardian-commons`.
+
+## Principles
+
+1. **Product boundary.** The coordinator never builds, signs or submits a
+   transaction. It simulates only to read authorization state (Soroban view
+   calls that read context rules). Payloads and authorization entries are
+   opaque to it. It does not evaluate policies or whether the collected
+   signatures meet a threshold, and does not report execution status: a
+   proposal that is no longer active is absent. Clients construct and submit
+   transactions and the chain enforces authorization, so the coordinator is
+   trusted for availability and honest display, never for authorization.
+2. **Network isolation.** Family-specific cryptography, chain reads and
+   finality rules live in the family's crate. Shared handlers never branch on
+   the family, and network crates never depend on core. An RPC failure on one
+   network does not change another network's readiness or behaviour.
+   Abstractions are added for families that exist, not hypothetical ones.
+3. **Explicit lifecycles, atomic records.** After creation a proposal changes
+   only by appended signatures or by deletion of the whole proposal. Each state
+   change is one atomic storage operation. A failed or uncertain chain read
+   never deletes, returns or acts on a proposal. Deleted records leave no
+   tombstones.
+4. **Explicit authentication, stable errors.** A signer joins a session only
+   through a proof made with its own key. Every mutating request names its
+   acting signer, and signers of one session are never combined to pass a
+   check. Every non-2xx response uses the `{code, message, meta}` body. Error
+   codes are stable once released, registered in one list and checked against
+   both client packages in CI.
+5. **Contract propagation.** A change to the wire contract updates, in the
+   same change, the generated OpenAPI, both TypeScript clients and the docs
+   (the `coordinator-contract-change` skill lists every place). After a
+   family's v1 release, changes are additive; a breaking change needs a new
+   route prefix.
+6. **Evidence-driven delivery.** Each family's acceptance scenarios run in CI
+   against a local chain, and live-network qualification passes before a
+   release. Byte-level logic is checked against the family's test vectors in
+   both the server and the client.
+
+### Invariants
+
+- No code path builds, signs or submits a transaction.
+- Postgres is the only storage backend.
+- Proposal ids are deterministic; a proposal holds at most one signature per
+  signer.
+- Membership is decided from the rule or signer snapshot read from chain at
+  creation, never from registration records or client-supplied signer lists.
+- RPC URLs and network identities come only from operator configuration, and
+  each RPC URL's network identity is checked before use.
+- Logs never contain payloads, authorization entries, signatures, proofs,
+  session tokens or RPC URLs.
+
+## Architecture
+
+```
+crates/
+  core/          HTTP server, sessions, challenges, proposal store, lifecycle,
+                 sweeps, errors, limits, status, operator API, metrics
+  network-api/   the Network and Proposals traits, SnapshotView, shared types
+  stellar/       XDR, strkey, signer ids, proofs, signatures, Soroban RPC
+  evm/           EIP-712, ecrecover, validator and EntryPoint reads, JSON-RPC
+  server/        the binary: lists the enabled families behind Cargo features
+packages/
+  client-core/   shared TypeScript transport, errors, cookie jar, locks
+  stellar-client/, evm-client/
+```
+
+### Division of responsibility
+
+| Concern | Core | Network crate |
+|---|---|---|
+| Routes | mounts `/{family}/...` per enabled family; `/status`, `/ready` | none |
+| Account id | prefix routing (`stellar:`, `evm:`) | parse and canonicalize the rest |
+| Login | nonce, times, deployment id; single-use challenges; bounds; sessions; cookies | challenge view, signer id syntax, proof verification, chain checks after the proof |
+| Acting signer | checks `signer_id` is a signer of the session | none |
+| Registration | idempotent record, pause fields | request body, chain checks, settings to store (EVM: the validator) |
+| Create | idempotency by id, atomic insert, payload size, pause gate | facts and proposal id, snapshot read, first-signature check |
+| Membership | through `SnapshotView` | snapshot contents |
+| Approve | one signature per signer, atomic insert, pause gate | signature structure, verification, chain checks |
+| Lifecycle | deletes the checked instance on load and in sweeps; keeps it on uncertainty | classifies active, expired or consumed under its finality policy |
+| Errors | the `{code, message, meta}` body and the code registry | its codes, registered with core |
+| Limits | body size, rate limits | family limits (entry and rule sizes) |
+| Chain reads | timeout budget and cancellation | RPC client, failover, identity check |
+
+### The network interface
+
+`crates/network-api/src/network.rs` (login) and `proposals.rs` (accounts and
+proposals) define two traits, so a family's login can be built and tested
+first. Creating a proposal is one network call (`admit`), because Stellar's
+create checks interleave chain reads and membership in a fixed order; core
+still owns idempotency, the pause gate and the transaction. Login is split into
+pure steps plus one chain call, so core runs the check order itself. Every
+request and response type has a `ToSchema` bound, so OpenAPI is generated from
+the types, and a test fails when the committed documents are stale.
+
+Families are monomorphized, not registered at runtime: the traits have
+associated types, so there is no `dyn Network`. The server binary lists the
+enabled families explicitly, each behind a Cargo feature. Adding one:
+`ADDING_A_NETWORK.md`.
+
+| | Stellar | EVM |
+|---|---|---|
+| Account id | `stellar:<network>:<C...>` | `evm:<chain_id>:<address>` |
+| Account settings | none (rules are read from the account) | the multisig validator address |
+| Challenge | a text message naming the deployment id | EIP-712 typed data with the deployment id and chain id |
+| Login proof | Ed25519, WebAuthn, SEP-53 (delegated) | ECDSA (EIP-712) |
+| Snapshot | context rules and verifier instances | validator signers and threshold |
+| Signature check | Ed25519, WebAuthn P-256, delegated entry plus classic account reads | `ecrecover` over the user operation hash |
+| Proposal id | SHA-256 of tag, network, account, auth digest | keccak256 of chain, account, validator, hash, nonce |
+| Expiry | a ledger | creation time plus a capped TTL |
+| Consumed | the nonce ledger entry exists | EntryPoint nonce above the proposal's, read at the `finalized` block |
+
+## Sessions and login
+
+- **One session per family and network per browser**, in its own cookie:
+  `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` and the `__Host-` prefix
+  by default. Only `SHA-256(token)` is stored.
+- **Adding a signer** takes a verify request that presents the session's
+  cookie and a proof made with that signer's own key. A proof adds only the
+  signer it was made for.
+- **Acting signer.** Register, create, approve and cancel name the acting
+  signer; core requires it to be in the session and authorizes the request for
+  that signer alone.
+- **Revocation.** Logout without `signer_id` revokes the session; with one it
+  removes that signer, and revokes the session when none remain.
+- **Token rotation.** Adding a signer replaces the token atomically with the
+  insertion, without extending the session. A replaced token never
+  authenticates again.
+- **Concurrent joins.** Verify creates a session only when no cookie is
+  presented. A presented cookie that is unknown, expired, revoked or replaced
+  gets `409 session_changed`, with no `Set-Cookie`, so a losing join cannot
+  replace the browser's cookie with a new single-signer session.
+- **Recovery.** Challenge consumption and session change commit together; a
+  conflict leaves the challenge unused. Logout always answers 200 and clears
+  the cookie, and changes the session only when the cookie is still current,
+  so a browser holding a stale cookie recovers with a normal login.
+- **Cookie ordering.** The clients serialize verify and logout per family and
+  network across tabs (Web Locks in browsers, the cookie jar in Node), because
+  a late logout response would otherwise clear a newer cookie.
+- **In-flight requests.** Reads authorize at their authentication check.
+  Mutations recheck token, expiry, revocation and acting signer inside their
+  transaction.
+- **Challenges** are single-use, expire after 300 seconds, and are bounded per
+  client address (IPv6 by /64) and in total. An unexpired challenge is never
+  evicted.
+
+`models/session-auth` is a TLA+ model of join, rotation and revocation; CI
+checks it, and broken variants fail their invariants.
+
+## Proposals
+
+- **Same proposal created twice.** The id binds network, account and signed
+  digest. A create for an existing id returns the stored proposal to a member
+  and does not store the request's signature; create never merges signatures.
+  A create with the same id and a different payload is
+  `409 proposal_payload_conflict`.
+- **Instances.** Each insertion gets an internal `instance_id`; signatures
+  reference it. An approval checked against a deleted instance cannot attach to
+  a recreated one.
+- **Admission.** Creates for one account serialize on the account row, so no
+  concurrent create passes the per-account cap. Returning an existing proposal
+  takes no slot.
+- **Pause and revocation** are ordered against mutations by the same locks. A
+  committed pause blocks later mutations; it cannot revoke signatures already
+  collected or stop on-chain submission.
+- **Lists** are paged with a sealed cursor; clients read until `next_cursor`
+  is null.
+
+## Storage
+
+Postgres only. Tables: `accounts`, `proposals`, `proposal_signatures`,
+`sessions`, `session_signers`, `challenges`, plus the operator tables and
+`storage_metadata`. Facts and snapshots are stored as JSONB (encrypted when a
+storage key is set) and are immutable for an instance.
+
+RPC and cryptographic work happens before a write transaction opens. The
+transaction then rechecks mutable state under row locks, always in the order
+session, account, proposal, and reads the clock after taking them, so a slow
+request does not reuse an earlier expiry decision.
+
+| Operation | Atomic unit |
+|---|---|
+| Verify (join) | lock the presented session; check token, expiry, revocation and signer count; consume the challenge and add its signer, rotating the token for a new signer |
+| Initial login | with no cookie: consume the challenge and create the session with its signer |
+| Logout | lock the session, recheck its token, remove the signer or revoke |
+| Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
+| Create | recheck session and pause; lock the account; return an existing proposal before the cap; insert the instance and first signature together |
+| Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
+| Cancel | recheck session, pause and proposer; delete the loaded instance |
+| Lifecycle deletion | delete only the observed instance, on sufficient evidence |
+| Sweep | delete bounded batches of expired proposals by indexed expiry columns, per network; expired challenges and sessions likewise |
+
+## Threat model
+
+The authorization claim holds given correct account contracts, correct
+signature verification and trusted client code:
+
+> A compromised coordinator cannot authorize an action beyond the authority
+> granted by valid signatures and enforced by the account contract.
+
+| Adversary | Can | Cannot |
+|---|---|---|
+| Compromised coordinator, database or server operator | disclose, hide, delete or delay proposals and signatures; fabricate responses; deny service; submit an action with approvals it already holds | forge a signature or expand the authority valid signatures grant |
+| Malicious RPC endpoint | fabricate membership and verifier observations; cause wrong disclosure or admission; hide consumption; cause early deletion | forge signer authorization a correct account contract accepts |
+| Malicious proposer | send facts that disagree with the opaque entry; create proposals within limits; submit actions it holds approvals for | obtain another signer's authorization without that signer's signature |
+| Session thief | read proposals the session can see; cancel proposals its signers created; reuse signatures it obtains | produce a new valid signature from the session token alone |
+| Operator key holder | read permitted data; pause accounts | gain signing authority from an operator permission |
+
+Anyone holding enough valid approvals can submit the action, also after the
+coordinator deletes its copy; deletion and pause do not revoke signatures on
+chain. The coordinator is trusted for the confidentiality and availability of
+what it stores, and since it uses observed membership for access control, its
+RPC trust also affects confidentiality.
+
+**Clients** derive the intent they display and sign from the payload
+themselves, never from the coordinator's facts, verify signatures, check the
+expected deployment and network, and do not treat the coordinator's snapshot
+as independent evidence of membership or readiness.
+
+**RPC.** URLs are operator-configured. Each URL's identity (Stellar
+`getNetwork` passphrase, EVM `eth_chainId`) is checked before use and again
+periodically; this catches misconfiguration, not a lying endpoint. Failover
+improves availability, not trust. Quorum reads across providers are out of
+scope for v1.
+
+**Deletion evidence.** Each family defines what evidence allows irreversible
+deletion and never falls back to weaker evidence. Stellar uses closed-ledger
+observations; expiry and nonce consumption are separate reasons. EVM reads
+consumption at the `finalized` block (`safe` is a different guarantee). Stale
+observations, inconsistent answers and RPC failures keep the proposal and
+report an error or degraded health. A Stellar proposal whose creation ledger
+is far above the latest ledger is hidden but kept, because a lagging RPC looks
+the same as a network reset.
+
+## Operators
+
+Operators log in with Ed25519 keys from an allowlist file, with the
+permissions `dashboard:read` (list accounts) and `accounts:pause`. Pause is
+the only intervention: a coordinated smart account has no on-chain pointer to
+the coordinator, so there is nothing to release. Deregistration is out of
+scope for v1, so account rows persist. Settings: `CONFIGURATION.md`,
+Operators.
+
+## Observability
+
+Metrics carry only bounded labels (family, network, route template, RPC
+method, outcome and similar), never account, signer, proposal or session ids,
+addresses or URLs. Logs never contain payloads, entries, signatures, proofs,
+tokens or RPC URLs. The metric list is in `CONFIGURATION.md`, Metrics.
+
+## Known limitations
+
+- The Stellar login message names no web origin (`contract-changes.md`).
+- EVM: no setting for the finality block tag on chains without `finalized`;
+  no operator reset for an account whose validator changed; lifecycle reads
+  are not batched with multicall.
+- A shared Postgres is the only coordination between replicas; rate limits are
+  per process, divided by `GUARDIAN_MAX_REPLICAS`.

@@ -41,7 +41,7 @@ implements three traits from `network-api`:
   check, and the `/status` block.
 
 The traits use associated types, so families are listed at compile time, not
-in a runtime registry (RFC 0003, 3.4).
+in a runtime registry (`DESIGN.md`, The network interface).
 
 ## Checklist
 
@@ -115,5 +115,5 @@ migration, not only the new crate.
 - **One database** holds every family's rows, with one set of migrations in
   core.
 
-RFC 0003 Q4 proposes a half-day paper exercise with a likely next family to
+`AGREEMENTS.md` (Q4) proposes a half-day paper exercise with a likely next family to
 find further limits before the first one is built.

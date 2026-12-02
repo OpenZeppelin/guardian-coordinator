@@ -1,10 +1,11 @@
 # Open agreements
 
 Everything that is built as proposed but still needs someone's agreement before
-production, in one place. Details are in `docs/contract-changes.md` (the
-"Needs agreement" column) and the open questions of
-`docs/rfcs/0003-guardian-coordinator.md` (section 12). When an item is agreed,
-record who agreed and when here, and update its row there.
+production, in one place. Wire details are in `docs/contract-changes.md`
+(the "Needs agreement" column), and the design they follow in
+`docs/DESIGN.md`. The Q numbers are the open questions' ids, kept so older
+notes and commits still match. When an item is agreed, record who agreed and
+when here, and update its row in `contract-changes.md`.
 
 ## With the Accounts UI spec owners
 
@@ -25,7 +26,7 @@ coordinator changes.
 | The common `session_signer_limit` code instead of `stellar_session_signer_limit` (Q16) | spec error codes | contract-changes, Both families |
 | `GET /status` shape (`domains.<family>`), breaking for Guardian clients | STATUS-2 | contract-changes, Both families |
 | Delegated create reads the classic account and nonce in a separate call, keeping PROP-19's error order (recorded deviation) | CHAIN-11, Table 6-2 | contract-changes, Stellar |
-| Remove EVM's executable threshold check (Q6) | Guardian EVM behavior | RFC Q6 |
+| Remove EVM's executable threshold check: the bundle returns every collected signature and the snapshot's `threshold`, and clients decide readiness (Q6) | Guardian EVM behavior | contract-changes, EVM |
 | `404 proposal_not_found` instead of `403 signer_not_authorized` when a non-member reads, approves or cancels a proposal, so ids cannot be probed | PROP read and approve errors | contract-changes, Both families |
 | `409 proposal_payload_conflict` (new code) for a create that names an existing proposal id with another payload; clients check payload against digest before signing | PROP-3 (opaque entry), duplicate create | contract-changes, Both families |
 | `stellar_account_code_unsupported` with reason `too_many_rules` for listed account code whose rule ids pass 1000 | REG-3 reasons | contract-changes, Stellar |
@@ -35,13 +36,14 @@ coordinator changes.
 
 | Item | Where |
 |---|---|
-| Pause only, keeping `GUARDIAN_ACCOUNT_PAUSED` (Q2) | RFC Q2 |
-| Repository placement, name and visibility, for this repository and guardian-commons (Q5) | RFC Q5 |
+| Pause only, keeping `GUARDIAN_ACCOUNT_PAUSED`: pause orders coordinator mutations but does not revoke approvals or prevent on-chain submission (Q2) | DESIGN.md, Operators |
+| Repository placement, name and visibility, for this repository and guardian-commons (Q5) | PRE_PUBLIC_CHECKLIST.md |
 | When guardian-commons is public: Cargo and Terraform move from the sibling checkout to git sources at `COMMONS_REF` (then `Cargo.lock` records the commit and Dependabot sees the crates). Until then CI and images use the pinned commit, and a local build uses whatever `../guardian-commons` holds (the scripts warn through `scripts/check-commons.sh`) | CONTRIBUTING, guardian-commons README |
-| Whether Guardian EVM is used in production, by which clients (Q10) | RFC Q10 |
-| Named owners of the coordinator and of security fixes to code shared with Guardian (Q12) | RFC Q12 |
-| External audit before production, and its scope (Q9) | RFC Q9 |
-| Quorum reads across RPC providers stay out of scope for v1 (Q11) | RFC Q11 |
+| Whether Guardian EVM is used in production, by which clients, before its EVM domain is retired; unknown usage is not evidence of no users (Q10) | Guardian |
+| Named owners of the coordinator and of security fixes to code shared with Guardian: maintainers, a second reviewer and an operational owner; each security fix records whether it applies to both products (Q12) | CODEOWNERS |
+| External audit before production, and its scope; a required audit result is a launch gate (Q9) | SECURITY.md |
+| Quorum reads across RPC providers stay out of scope for v1, keeping the RPC trust assumptions of the threat model (Q11) | DESIGN.md, Threat model |
+| Optional: half a day on a paper exercise with a likely next family (for example Solana), recording limitations without changing core for hypothetical needs; not a launch gate (Q4) | ADDING_A_NETWORK.md |
 | Release cadence per family: one version for every family (today), or a release line per family (own tags, own changelog, a variant image per release) once families ship on different schedules. Until variants are qualified on their own, prod deploys only the image with every family (Terraform refuses variants there) | docs/DEPLOY.md, Images and families |
 
 ## Before anything runs in GitHub or AWS
