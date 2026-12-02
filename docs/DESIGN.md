@@ -1,9 +1,8 @@
 # Design
 
 What the coordinator is, the rules it keeps, and why. The wire contract is in
-`openapi/`, its differences from the Stellar requirements spec and from
-Guardian's EVM API in `contract-changes.md`, and what still needs agreement in
-`AGREEMENTS.md`.
+`openapi/`, and how clients use it in the client packages' READMEs; changes
+between releases are in `CHANGELOG.md` at the repository root.
 
 ## Purpose
 
@@ -269,9 +268,40 @@ method, outcome and similar), never account, signer, proposal or session ids,
 addresses or URLs. Logs never contain payloads, entries, signatures, proofs,
 tokens or RPC URLs. The metric list is in `CONFIGURATION.md`, Metrics.
 
+## Deviations from the Stellar requirements spec
+
+The coordinator implements the Accounts UI's Stellar requirements spec, except
+where listed here. Each deviation is deliberate and needs the spec owners'
+agreement before production: the spec adopts it, or the coordinator changes.
+`crates/server/tests/acceptance_map.rs` marks every acceptance step it
+affects.
+
+| Spec | Coordinator |
+|---|---|
+| SESS-6, SESS-11, SESS-16 | A verify with a stale session cookie answers `409 session_changed` without replacing the cookie; logout always answers 200 and clears the cookie (Sessions above) |
+| PROP-22 | Lists are paged (`limit`, sealed `cursor`, `next_cursor`); pages count stored rows, so a client reads until `next_cursor` is null |
+| PROP-17 | A default cap of 100 active proposals per account; a create at the cap first removes executed and expired proposals |
+| REG-4, LIM-9, STATUS-4 | For account code listed in `account_wasm_hashes`, registration reads rules from contract storage, ids up to 1000, not only 0 to 31; `/status` lists the hashes |
+| REG-3 | `stellar_account_code_unsupported` with reason `too_many_rules` when listed code has rule ids past 1000 |
+| REG-7 | `409 account_settings_conflict` when an account is registered again with different settings |
+| ERR-1 | `404 not_found` for a path that is no operation; every rejected body is `400 invalid_input`, including a wrong `Content-Type` |
+| PROP read and approve errors | A non-member gets `404 proposal_not_found`, not `403 signer_not_authorized`, so proposal ids cannot be probed |
+| PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
+| LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset) |
+| Error codes | The common `session_signer_limit` replaces `stellar_session_signer_limit` once the spec adopts it; until then Stellar keeps the spec's code |
+| STATUS-2 | `GET /status` reports each family under `domains.<family>`, without Guardian's `environment` and `sessions` |
+| CHAIN-11, Table 6-2 | A delegated create reads the classic account and nonce in a separate call after the signature check, keeping PROP-19's error order at the cost of one call |
+| NET-7 | An RPC URL that answers an HTTP 4xx (for example an expired API key) or a malformed 200 also moves the read to the next URL; a well-formed answer never falls back |
+| Session message format | The login message names no web origin (Known limitations) |
+
 ## Known limitations
 
-- The Stellar login message names no web origin (`contract-changes.md`).
+- The Stellar login message names the deployment, network and signer, but no
+  web origin. A phishing page can get a real challenge signed by an Ed25519
+  or wallet signer and use the session to read that signer's proposals,
+  cancel the ones it created, register accounts and log the session out. It
+  cannot create or approve, which need signatures over the proposal's
+  digest. Passkeys are not affected: WebAuthn binds the relying party.
 - EVM: no setting for the finality block tag on chains without `finalized`;
   no operator reset for an account whose validator changed; lifecycle reads
   are not batched with multicall.

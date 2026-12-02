@@ -12,10 +12,20 @@ validated before it reaches the app.
   assemble the validator's signature or submit anything to a chain. The app
   does those, and the package sends what the app built.
 
-This is a new contract, not a drop-in for `@openzeppelin/guardian-evm-client`:
-routes, request shapes and the signed login message differ
-(`docs/contract-changes.md` in the coordinator repository lists the
-differences).
+This is a new contract, not a drop-in for `@openzeppelin/guardian-evm-client`.
+The main differences from Guardian's EVM API:
+
+- The login message is EIP-712 typed data under the domain
+  `Guardian Coordinator EVM Session` with the chain id, and it signs the
+  deployment id. A session can hold several signers.
+- Every request that changes something names its acting signer
+  (`signerId`).
+- `getExecutableProposal` returns every signature collected so far, whatever
+  their number; the app compares them with the snapshot's threshold.
+- Execution is detected at the finalized block, so an executed proposal stays
+  visible until that block is final.
+- Addresses and hashes are lowercase `0x` hex.
+- `GET /status` reports the EVM family under `domains.evm`.
 
 ## Create a client
 
@@ -215,6 +225,11 @@ await client.cancelProposal({ accountId, proposalId: proposal.proposalId, signer
   its nonce has been used on chain in a finalized block.
 - Addresses are sent in lowercase; the package lowercases the addresses it is
   given. Only the proposer can cancel.
+- An account holds at most a deployment-set number of active proposals
+  (100 by default). A create at the limit first removes the account's
+  executed and expired proposals, then answers `pending_proposals_limit` if
+  it is still full.
+- `listProposals` reads every page of the list and returns all of them.
 - `accountId` arguments must be what `evmAccountId()` builds
   (`evm:<chain id>:<lowercase address>`); anything else is refused with
   `invalid_argument` before a request is sent.

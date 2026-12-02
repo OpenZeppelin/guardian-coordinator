@@ -93,7 +93,8 @@ wait for approval in the GitHub environment `release`, which the npm publish
 shares; images from `main` are not gated, so testnet follows `main`. A release is a `vX.Y.Z` tag on a
 commit on `main`, matching the workspace version in `Cargo.toml` (which
 `/status` reports); the workflow then creates the GitHub release with the image
-digest and the pinned guardian-commons commit.
+digest and the pinned guardian-commons commit. Before tagging, move the
+`Unreleased` entries of `CHANGELOG.md` under the new version.
 
 Prod will deploy release tags only: guardian-workflows adds that rule with the
 first prod environment. Protect `v*` tags with a GitHub tag ruleset (who may
@@ -132,8 +133,7 @@ A plan run by hand for prod must pass `-var 'image_families=["stellar","evm"]'`
 after reading the image's label; without it the plan is refused.
 
 Variants are for dev and staging. Prod deploys only the image with every
-family, the one qualification covers, until variants are qualified too
-(`docs/AGREEMENTS.md`).
+family, the one qualification covers, until variants are qualified too.
 
 Each image carries the label `io.openzeppelin.guardian-coordinator.families`.
 The deploy (guardian-workflows) reads it from the attested image, refuses an image
@@ -150,7 +150,7 @@ file that lists no network now stops startup. Remove the family from
 locally.
 
 Whether a family gets its own release line (its own tags and cadence) is not
-decided yet; see `docs/AGREEMENTS.md`.
+decided yet.
 
 ## Changing a configuration secret
 

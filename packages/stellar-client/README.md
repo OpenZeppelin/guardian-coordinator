@@ -222,6 +222,17 @@ and that the payload you show describes that entry. A create that names an
 existing proposal id with a different payload is refused with
 `proposal_payload_conflict`.
 
+- A proposal the caller's signers are not members of answers
+  `proposal_not_found`, the same as an id that does not exist. Only the
+  proposer can cancel.
+- An account holds at most a deployment-set number of active proposals
+  (100 by default). A create at the limit first removes the account's
+  executed and expired proposals, then answers `pending_proposals_limit` if
+  it is still full.
+- `listProposals` reads every page of the list and returns all of them.
+- A proposal disappears when its signature expiration ledger passes, when it
+  is cancelled, and when its nonce has been used on chain.
+
 Other calls: `status()` returns the coordinator's status with
 `domains.stellar` when the Stellar family is enabled, including each network's
 `health` (`healthy`, `degraded`, `unavailable` or `unknown`, with how many of
@@ -253,3 +264,7 @@ signer or signature whose kind does not match its signer id. `challenge()` and
 can be forged by a field's content. Redirects are refused (`network_error`), and
 `guardianUrl` may not carry a query, fragment or credentials. WebAuthn and
 delegated size limits are operator settings and are checked by the coordinator.
+`request_timeout` and `internal_error` mean the outcome is unknown: read the
+proposal before repeating a write. `meta` holds the error's details, for
+example `reason` on `invalid_stellar_proposal` or `retry_after_secs` on
+`rate_limit_exceeded`.

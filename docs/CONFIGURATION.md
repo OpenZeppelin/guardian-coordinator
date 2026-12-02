@@ -99,7 +99,7 @@ An RPC answer larger than 8 MiB (Stellar) or 1 MiB (EVM) counts as a failed
 read, and RPC redirects are not followed. The server refuses to start when a
 Stellar network's `max_proposal_lifetime_ledgers` exceeds the network's
 `maxEntryTTL`. The Stellar login message names no web origin, a recorded risk
-(`contract-changes.md`).
+(`DESIGN.md`, Known limitations).
 
 ## Database and storage
 

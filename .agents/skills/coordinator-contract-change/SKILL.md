@@ -17,8 +17,9 @@ below agrees.
 - **Breaking** (a removed or renamed field, a new required field, a changed
   status or error code, a stricter validation): clients break until updated.
 - **Spec-relevant**: anything the Stellar requirements spec or Guardian's
-  current API defines. Compare with `docs/contract-changes.md`, which lists
-  every known difference.
+  current API defines. Compare with `docs/DESIGN.md` (Deviations from the
+  Stellar requirements spec) and the EVM client README (differences from
+  Guardian's EVM API).
 
 A breaking or spec-relevant change needs agreement: say so before
 implementing, and record it in step 5.
@@ -59,10 +60,12 @@ implementing, and record it in step 5.
 
 ## 5. Docs
 
-- `docs/contract-changes.md`: a row in the right section (Both families,
-  Stellar, Stellar client, Operator API, EVM) with the source and whether it
-  needs agreement.
-- `docs/AGREEMENTS.md`: a row when it needs agreement.
+- `CHANGELOG.md`: an entry under `Unreleased` in the right section (Server,
+  Stellar client, EVM client), marked **Breaking** when it is.
+- The client package READMEs when clients use the change.
+- `docs/DESIGN.md`: a row in Deviations when the change departs from the
+  Stellar requirements spec, and the mark in
+  `crates/server/tests/acceptance_map.rs`.
 - `docs/TROUBLESHOOTING.md` for a new error code a client or operator will
   see; `docs/CONFIGURATION.md` for a new setting.
 

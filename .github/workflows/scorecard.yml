@@ -23,7 +23,7 @@ jobs:
   analysis:
     name: Scorecard analysis
     # Set the repository variable SCORECARD_ENABLED to `true` when the
-    # repository goes public (docs/PRE_PUBLIC_CHECKLIST.md).
+    # repository goes public.
     if: github.repository_owner == 'OpenZeppelin' && vars.SCORECARD_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

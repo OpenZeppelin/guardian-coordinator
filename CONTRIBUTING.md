@@ -137,7 +137,7 @@ Add the rows that match your change:
 | `crates/server`, `crates/network-api` or a family | each family alone: `cargo clippy -p coordinator-server --no-default-features --features stellar --all-targets -- -D warnings` and `cargo test` with the same flags, then with `evm` |
 | anything a request reaches (handlers, stores, sessions, families, startup) | `scripts/test-e2e.sh` (about 5 minutes; arguments filter tests by name) |
 | migrations, store SQL, Postgres TLS | `scripts/check-schema.sh`, `scripts/test-postgres.sh`, `scripts/test-postgres-tls.sh` |
-| request or response shapes, error codes | `cargo run -q -p coordinator-server --bin gen-openapi` to regenerate `docs/openapi/`, the TypeScript checks below, and an entry in `docs/contract-changes.md` |
+| request or response shapes, error codes | `cargo run -q -p coordinator-server --bin gen-openapi` to regenerate `docs/openapi/`, the TypeScript checks below, and an entry in `CHANGELOG.md` |
 | `packages/` | `npm run typecheck && npm run build && npm test`; against a server: `scripts/test-evm-client.sh`, `scripts/test-stellar-client.sh` |
 | `examples/smoke-web/` | `scripts/smoke-web.sh --check` |
 | `infra/` | `terraform -chdir=infra fmt -check -recursive`, `init -backend=false`, `validate`, `test` |
@@ -153,9 +153,10 @@ Add the rows that match your change:
   or `rpc_validation_failed`), never a default.
 - **The wire contract is shared with clients.** A change to a route, field,
   status or error code updates the server, both TypeScript clients, the
-  OpenAPI documents, tests and `docs/contract-changes.md` together. Where it
-  departs from the Stellar requirements spec, it is listed in
-  `docs/AGREEMENTS.md` and marked in `crates/server/tests/acceptance_map.rs`.
+  OpenAPI documents, tests, the client READMEs and `CHANGELOG.md` together.
+  Where it departs from the Stellar requirements spec, it is listed in
+  `docs/DESIGN.md` (Deviations) and marked in
+  `crates/server/tests/acceptance_map.rs`.
 - **Families stay separate.** Shared code lives in `core` and `network-api`;
   a family does not depend on another (`family_dependencies.rs` checks it).
 - **Few dependencies.** Add one only when it earns its place; the smoke page

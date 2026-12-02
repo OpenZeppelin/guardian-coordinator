@@ -271,8 +271,7 @@ resource "terraform_data" "checks" {
     }
     precondition {
       # Only the image with every family is qualified (docs/QUALIFICATION.md);
-      # variants are for dev and staging until they are qualified too
-      # (docs/AGREEMENTS.md).
+      # variants are for dev and staging until they are qualified too.
       condition     = var.stage != "prod" || !var.start_service || (var.image_families != null && length(setsubtract(toset(local.known_families), coalesce(var.image_families, toset([])))) == 0)
       error_message = var.image_families == null ? "prod needs image_families (the image's io.openzeppelin.guardian-coordinator.families label); the deploy (guardian-workflows) passes it. A plan by hand passes -var 'image_families=[\"stellar\",\"evm\"]' after checking the label." : "prod deploys only the image with every family (${join(", ", local.known_families)}); this image has ${join(", ", sort(tolist(coalesce(var.image_families, toset([])))))}. Variant images are not qualified."
     }

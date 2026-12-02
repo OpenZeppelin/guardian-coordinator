@@ -239,7 +239,7 @@ const MAP: &[Row] = &[
         "AS-13.2",
         ACCEPTANCE,
         "async fn rule_changes_after_create_do_not_change_the_proposal()",
-        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
+        "non-members get 404 proposal_not_found, not 403 (docs/DESIGN.md, deviations)",
     ),
     row(
         "AS-14.1",
@@ -290,7 +290,7 @@ const MAP: &[Row] = &[
         "AS-17.2",
         ACCEPTANCE,
         "async fn a_signer_outside_the_snapshot_cannot_approve()",
-        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
+        "non-members get 404 proposal_not_found, not 403 (docs/DESIGN.md, deviations)",
     ),
     row(
         "AS-17.3",
@@ -347,13 +347,13 @@ const MAP: &[Row] = &[
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
         "the previous token fails with authentication_failed on every operation except verify, \
-         which answers session_changed (docs/AGREEMENTS.md, Q1)",
+         which answers session_changed (docs/DESIGN.md, deviations)",
     ),
     deviating(
         "AS-24.2",
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
-        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
+        "non-members get 404 proposal_not_found, not 403 (docs/DESIGN.md, deviations)",
     ),
     row(
         "AS-24.3",
@@ -364,7 +364,7 @@ const MAP: &[Row] = &[
         "AS-24.4",
         ACCEPTANCE,
         "async fn several_signers_in_one_session()",
-        "non-members get 404 proposal_not_found, not 403 (docs/AGREEMENTS.md, external review)",
+        "non-members get 404 proposal_not_found, not 403 (docs/DESIGN.md, deviations)",
     ),
     row(
         "AS-24.5",
@@ -404,8 +404,8 @@ fn every_acceptance_step_has_a_test_that_exists() {
             row.test
         );
         assert!(
-            row.note.is_empty() || row.note.contains("docs/AGREEMENTS.md"),
-            "{}: a deviation names the open agreement that records it",
+            row.note.is_empty() || row.note.contains("docs/DESIGN.md"),
+            "{}: a deviation names docs/DESIGN.md, which records it",
             row.step
         );
     }

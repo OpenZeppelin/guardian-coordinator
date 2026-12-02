@@ -124,7 +124,7 @@ with `read:packages`.
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Startup and request errors |
 | [QUALIFICATION.md](docs/QUALIFICATION.md) | Qualifying an image |
 | [ADDING_A_NETWORK.md](docs/ADDING_A_NETWORK.md) | Adding a chain family |
-| [contract-changes.md](docs/contract-changes.md) | Wire contract changes and recorded risks |
+| [CHANGELOG.md](CHANGELOG.md) | Wire contract and client changes per release |
 | [openapi/](docs/openapi) | The HTTP API, signer and operator |
 
 ## Layout

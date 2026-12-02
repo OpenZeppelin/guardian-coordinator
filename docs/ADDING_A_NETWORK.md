@@ -98,7 +98,7 @@ Tests and clients:
     input; `family_lists.rs` checks both).
 13. Qualification: a driver action in `qualification/driver` and the
     family's setup in `qualification/stack/run.sh`.
-14. `docs/contract-changes.md` for any wire behavior clients rely on.
+14. `CHANGELOG.md` for the new family's routes, and its client's README.
 
 ## Known limits of the shared model
 
@@ -115,5 +115,5 @@ migration, not only the new crate.
 - **One database** holds every family's rows, with one set of migrations in
   core.
 
-`AGREEMENTS.md` (Q4) proposes a half-day paper exercise with a likely next family to
-find further limits before the first one is built.
+A half-day paper exercise with a likely next family finds further limits
+before the first one is built.

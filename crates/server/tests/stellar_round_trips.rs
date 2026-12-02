@@ -261,7 +261,7 @@ async fn operations_stay_within_the_round_trips_of_table_6_2() {
         used,
         vec![LEDGER_READ, LEDGER_READ, LEDGER_READ, SIMULATION],
         "create by a delegated proposer makes one read more than Table 6-2: the classic account \
-         and the delegated nonce are read after the signature check (docs/contract-changes.md)"
+         and the delegated nonce are read after the signature check (docs/DESIGN.md, deviations)"
     );
 
     let (reply, used) = calls(
