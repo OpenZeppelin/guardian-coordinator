@@ -1,6 +1,6 @@
 import { parseErrorBody } from '@openzeppelin/guardian-coordinator-client-core';
 
-export const COORDINATOR_EVM_ERROR_CODES = [
+export const GUARDIAN_EVM_ERROR_CODES = [
   'invalid_input',
   'not_found',
   'request_too_large',
@@ -29,27 +29,27 @@ export const COORDINATOR_EVM_ERROR_CODES = [
   'evm_validator_not_installed',
 ] as const;
 
-export type CoordinatorErrorCode = (typeof COORDINATOR_EVM_ERROR_CODES)[number];
+export type GuardianEvmErrorCode = (typeof GUARDIAN_EVM_ERROR_CODES)[number];
 
-export function normalizeErrorCode(raw: string): CoordinatorErrorCode | null {
+export function normalizeEvmErrorCode(raw: string): GuardianEvmErrorCode | null {
   const code = raw === 'GUARDIAN_ACCOUNT_PAUSED' ? 'account_paused' : raw;
-  return (COORDINATOR_EVM_ERROR_CODES as readonly string[]).includes(code)
-    ? (code as CoordinatorErrorCode)
+  return (GUARDIAN_EVM_ERROR_CODES as readonly string[]).includes(code)
+    ? (code as GuardianEvmErrorCode)
     : null;
 }
 
-export class CoordinatorHttpError extends Error {
+export class GuardianEvmHttpError extends Error {
   readonly status: number;
   readonly statusText: string;
-  readonly code: CoordinatorErrorCode | null;
+  readonly code: GuardianEvmErrorCode | null;
   readonly rawCode: string | null;
   readonly meta: Record<string, unknown>;
   readonly body: string;
 
   constructor(status: number, statusText: string, body: string) {
-    const fields = parseErrorBody(status, statusText, body, normalizeErrorCode, `Coordinator returned HTTP ${status}`);
+    const fields = parseErrorBody(status, statusText, body, normalizeEvmErrorCode, `Guardian returned HTTP ${status}`);
     super(fields.message);
-    this.name = 'CoordinatorHttpError';
+    this.name = 'GuardianEvmHttpError';
     this.status = fields.status;
     this.statusText = fields.statusText;
     this.rawCode = fields.rawCode;
@@ -59,7 +59,7 @@ export class CoordinatorHttpError extends Error {
   }
 }
 
-export type ClientErrorCode =
+export type GuardianEvmClientErrorCode =
   | 'invalid_argument'
   | 'invalid_response'
   | 'challenge_mismatch'
@@ -67,12 +67,12 @@ export type ClientErrorCode =
   | 'aborted'
   | 'network_error';
 
-export class CoordinatorClientError extends Error {
-  readonly code: ClientErrorCode;
+export class GuardianEvmClientError extends Error {
+  readonly code: GuardianEvmClientErrorCode;
 
-  constructor(code: ClientErrorCode, message: string) {
+  constructor(code: GuardianEvmClientErrorCode, message: string) {
     super(message);
-    this.name = 'CoordinatorClientError';
+    this.name = 'GuardianEvmClientError';
     this.code = code;
   }
 }

@@ -3,7 +3,7 @@
 // Fixture keys are held by serve.mjs; a real app would ask a wallet, passkey or
 // key store at the same points.
 
-import { CoordinatorEvmClient, eip1193Signer } from '/clients/evm.js';
+import { GuardianEvmClient, eip1193Signer } from '/clients/evm.js';
 import {
   GuardianStellarClient,
   stellarAccountId,
@@ -34,7 +34,7 @@ const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (
 const config = await local('/local/config');
 const base = `${location.origin}/coordinator`;
 const stellar = new GuardianStellarClient({ guardianUrl: base, expectedDeploymentId: config.deploymentId });
-const evm = new CoordinatorEvmClient({ coordinatorUrl: base, expectedDeploymentId: config.deploymentId });
+const evm = new GuardianEvmClient({ guardianUrl: base, expectedDeploymentId: config.deploymentId });
 
 const S = config.stellar;
 const E = config.evm;

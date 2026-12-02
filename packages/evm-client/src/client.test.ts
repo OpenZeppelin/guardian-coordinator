@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  COORDINATOR_EVM_ERROR_CODES,
-  CoordinatorClientError,
-  CoordinatorEvmClient,
-  CoordinatorHttpError,
+  GUARDIAN_EVM_ERROR_CODES,
+  GuardianEvmClientError,
+  GuardianEvmClient,
+  GuardianEvmHttpError,
   evmAccountId,
-  normalizeErrorCode,
+  normalizeEvmErrorCode,
 } from './index.js';
 import type { EvmSigner } from './types.js';
 
@@ -71,7 +71,7 @@ describe('login', () => {
     ['typed data for another wallet', { expected: 'coordinator.local', body: challengeBody({ wallet: `0x${'22'.repeat(20)}` }) }],
   ])('refuses %s without calling the signer', async (_, { expected, body }) => {
     const fetch = vi.fn(async () => respond(200, body));
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: expected, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: expected, fetch });
     const wallet = signer();
     await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'challenge_mismatch' });
     expect(wallet.calls).toBe(0);
@@ -98,7 +98,7 @@ describe('typed data types', () => {
     ['types that are not field lists', { ...SESSION_TYPES, GuardianEvmSession: 'address wallet' }],
   ])('refuses a challenge with %s without calling the signer', async (_, types) => {
     const fetch = vi.fn(async () => respond(200, challengeBody({ types })));
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
     const wallet = signer();
     await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'invalid_response' });
     expect(wallet.calls).toBe(0);
@@ -116,7 +116,7 @@ describe('typed data types', () => {
     const verified = { network: '31337', signer_id: WALLET, signer_kind: 'ecdsa', signers: [{ signer_id: WALLET, signer_kind: 'ecdsa' }], expires_at: 500 };
     const replies = [respond(200, challengeBody()), respond(200, verified)];
     const fetch = vi.fn(async () => replies.shift()!);
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
     await client.login(wallet, 31337);
     expect(seen).toEqual([SESSION_TYPES]);
   });
@@ -142,7 +142,7 @@ describe('status and success answers', () => {
         },
       }),
     );
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     const status = await client.status();
     expect(status.domains.evm?.networks).toEqual([{ name: '31337', chainId: 31337 }]);
     expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'healthy', rpcUrlsUsable: null });
@@ -176,14 +176,14 @@ describe('status and success answers', () => {
         },
       }),
     );
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     const status = await client.status();
     expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'unknown', rpcUrlsUsable: null, rpcUrlsTotal: 2 });
   });
 
   it('answers invalid_argument, not TypeError, for missing or non-string arguments', async () => {
     const fetch = vi.fn(async () => respond(200, {}));
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     const any = <T>(v: unknown) => v as T;
     await expect(client.login(any(null), 31337)).rejects.toMatchObject({ code: 'invalid_argument' });
     await expect(client.login(any({ address: WALLET }), 31337)).rejects.toMatchObject({ code: 'invalid_argument' });
@@ -197,7 +197,7 @@ describe('status and success answers', () => {
 
   it('refuses a logout or cancel that does not answer success', async () => {
     const fetch = vi.fn(async () => respond(200, { success: false }));
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     await expect(client.logout({ chainId: 31337 })).rejects.toMatchObject({ code: 'invalid_response' });
     await expect(client.cancelProposal({ accountId: ACCOUNT, proposalId: `0x${'ab'.repeat(32)}`, signerId: WALLET })).rejects.toMatchObject({
       code: 'invalid_response',
@@ -206,7 +206,7 @@ describe('status and success answers', () => {
 
   it('refuses a malformed account id or payload before sending anything', async () => {
     const fetch = vi.fn();
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     for (const accountId of ['evm:1:0x', `evm:0:${WALLET}`, `evm:1:${WALLET.toUpperCase().replace('0X', '0x')}`, `stellar:1:${WALLET}`]) {
       await expect(client.listProposals(accountId)).rejects.toMatchObject({ code: 'invalid_argument' });
       await expect(client.getProposal(accountId, `0x${'ab'.repeat(32)}`)).rejects.toMatchObject({ code: 'invalid_argument' });
@@ -230,7 +230,7 @@ describe('status and success answers', () => {
       expect(url).toBe('http://x/api/status');
       return respond(200, { status: 'ok', version: '1', git_commit: 'a', started_at: 's', uptime_seconds: 1, domains: {} });
     });
-    await new CoordinatorEvmClient({ coordinatorUrl: 'http://x/api///', expectedDeploymentId: null, fetch }).status();
+    await new GuardianEvmClient({ guardianUrl: 'http://x/api///', expectedDeploymentId: null, fetch }).status();
     expect(fetch).toHaveBeenCalledOnce();
   });
 });
@@ -256,7 +256,7 @@ describe('session recovery', () => {
       paths.push(new URL(url).pathname);
       return replies.shift()!;
     });
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
     const wallet = signer();
     await expect(client.login(wallet, 31337)).rejects.toMatchObject({ code: 'session_changed' });
     expect(paths).toEqual(['/evm/auth/challenge', '/evm/auth/verify']);
@@ -292,7 +292,7 @@ describe('session recovery', () => {
       };
       const replies = [respond(200, challengeBody()), respond(200, verified), respond(200, { success: true })];
       const fetch = vi.fn(async () => replies.shift()!);
-      const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+      const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
       await client.login(signer(), 31337);
       await client.logout({ chainId: 31337 });
       expect(names).toEqual(['guardian-coordinator:evm:31337', 'guardian-coordinator:evm:31337']);
@@ -313,7 +313,7 @@ describe('listProposals', () => {
       urls.push(String(url));
       return replies.shift()!;
     });
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     await expect(client.listProposals(ACCOUNT)).resolves.toEqual([]);
     expect(urls).toHaveLength(2);
     expect(new URL(urls[0]).searchParams.has('cursor')).toBe(false);
@@ -322,12 +322,12 @@ describe('listProposals', () => {
 
   it('accepts a server without next_cursor and refuses a repeating cursor', async () => {
     const once = vi.fn(async () => respond(200, { proposals: [] }));
-    const plain = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: once });
+    const plain = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch: once });
     await expect(plain.listProposals(ACCOUNT)).resolves.toEqual([]);
     expect(once).toHaveBeenCalledTimes(1);
 
     const loop = vi.fn(async () => respond(200, { proposals: [], next_cursor: 'same' }));
-    const looping = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch: loop });
+    const looping = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch: loop });
     await expect(looping.listProposals(ACCOUNT)).rejects.toMatchObject({ code: 'invalid_response' });
     expect(loop).toHaveBeenCalledTimes(2);
   });
@@ -338,9 +338,9 @@ describe('errors', () => {
     const fetch = vi.fn(async () =>
       respond(409, { code: 'GUARDIAN_ACCOUNT_PAUSED', message: 'The account is paused.', meta: { retryable: false, paused_at: 'x' } }),
     );
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
-    const error = (await client.listProposals(ACCOUNT).catch((e: unknown) => e)) as CoordinatorHttpError;
-    expect(error).toBeInstanceOf(CoordinatorHttpError);
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const error = (await client.listProposals(ACCOUNT).catch((e: unknown) => e)) as GuardianEvmHttpError;
+    expect(error).toBeInstanceOf(GuardianEvmHttpError);
     expect(error.status).toBe(409);
     expect(error.code).toBe('account_paused');
     expect(error.rawCode).toBe('GUARDIAN_ACCOUNT_PAUSED');
@@ -350,7 +350,7 @@ describe('errors', () => {
 
   it('refuses invalid arguments before sending anything', async () => {
     const fetch = vi.fn();
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     await expect(
       client.createProposal({
         accountId: ACCOUNT,
@@ -361,7 +361,7 @@ describe('errors', () => {
         payload: '{}',
         signature: `0x${'11'.repeat(65)}`,
       }),
-    ).rejects.toBeInstanceOf(CoordinatorClientError);
+    ).rejects.toBeInstanceOf(GuardianEvmClientError);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -370,8 +370,8 @@ describe('errors', () => {
       info: { description: string };
     };
     const registry = doc.info.description.split('Error code registry: ')[1].replace(/\.$/, '').split(', ');
-    const normalized = registry.map((code) => normalizeErrorCode(code) ?? `unknown:${code}`);
-    expect([...normalized].sort()).toEqual([...COORDINATOR_EVM_ERROR_CODES].sort());
+    const normalized = registry.map((code) => normalizeEvmErrorCode(code) ?? `unknown:${code}`);
+    expect([...normalized].sort()).toEqual([...GUARDIAN_EVM_ERROR_CODES].sort());
   });
 });
 
@@ -387,7 +387,7 @@ describe('cookies', () => {
       seen.push((init?.headers as Record<string, string>).cookie);
       return replies.shift()!;
     });
-    const client = new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     await client.logout({ chainId: 31337 });
     await client.logout({ chainId: 31337 });
     await client.logout({ chainId: 31337 });
@@ -399,20 +399,20 @@ describe('constructor', () => {
   const fetch = vi.fn();
   it('checks its options as the Stellar client does', () => {
     const make = (options: Record<string, unknown>) => () =>
-      new CoordinatorEvmClient({ coordinatorUrl: 'https://c.example', expectedDeploymentId: 'c.example', fetch, ...options } as never);
+      new GuardianEvmClient({ guardianUrl: 'https://c.example', expectedDeploymentId: 'c.example', fetch, ...options } as never);
     expect(make({})).not.toThrow();
     expect(make({ expectedDeploymentId: null })).not.toThrow();
     for (const bad of [
-      { coordinatorUrl: 'c.example' },
-      { coordinatorUrl: 'ftp://c.example' },
-      { coordinatorUrl: 'https://c.example?x=1' },
-      { coordinatorUrl: 'https://user:pw@c.example' },
+      { guardianUrl: 'c.example' },
+      { guardianUrl: 'ftp://c.example' },
+      { guardianUrl: 'https://c.example?x=1' },
+      { guardianUrl: 'https://user:pw@c.example' },
       { expectedDeploymentId: undefined },
       { expectedDeploymentId: 'Not A Deployment' },
       { timeoutMs: 0 },
       { timeoutMs: 1.5 },
     ]) {
-      expect(make(bad), JSON.stringify(bad)).toThrow(CoordinatorClientError);
+      expect(make(bad), JSON.stringify(bad)).toThrow(GuardianEvmClientError);
     }
   });
 });
@@ -427,7 +427,7 @@ describe('request objects and per-call options', () => {
       bodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
       return respond(409, { code: 'session_changed', message: 'stop here' });
     });
-    return { bodies, fetch, client: new CoordinatorEvmClient({ coordinatorUrl: 'http://x', expectedDeploymentId: null, fetch }) };
+    return { bodies, fetch, client: new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch }) };
   }
 
   it('sends a hex signature and a { kind, value } signature the same way', async () => {

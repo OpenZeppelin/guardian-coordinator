@@ -1,4 +1,4 @@
-import { CoordinatorClientError } from './errors.js';
+import { GuardianEvmClientError } from './errors.js';
 
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
@@ -13,7 +13,7 @@ const MAX_UINT256 = (1n << 256n) - 1n;
 
 function argument(condition: boolean, message: string): void {
   if (!condition) {
-    throw new CoordinatorClientError('invalid_argument', message);
+    throw new GuardianEvmClientError('invalid_argument', message);
   }
 }
 
@@ -87,7 +87,7 @@ export function responseField<T>(
 ): T {
   const value = (object as Record<string, unknown> | null)?.[field];
   if (!check(value)) {
-    throw new CoordinatorClientError('invalid_response', `response field ${field} is missing or malformed`);
+    throw new GuardianEvmClientError('invalid_response', `response field ${field} is missing or malformed`);
   }
   return value;
 }

@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 
 import {
-  CoordinatorEvmClient,
-  CoordinatorHttpError,
+  GuardianEvmClient,
+  GuardianEvmHttpError,
 } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { EvmSigner, EvmTypedData } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { ScenarioState } from '@openzeppelin/guardian-qualification/vitest';
@@ -27,7 +27,7 @@ function wallet(seed: string) {
 }
 
 const evmClient = (ctx: CoordinatorContext) =>
-  new CoordinatorEvmClient({ coordinatorUrl: ctx.url, expectedDeploymentId: ctx.deploymentId });
+  new GuardianEvmClient({ guardianUrl: ctx.url, expectedDeploymentId: ctx.deploymentId });
 
 function signEd25519(privateKeyDerB64: string, message: string): string {
   const key = createPrivateKey({
@@ -116,7 +116,7 @@ async function operatorLogin(ctx: CoordinatorContext, publicKey: string, private
 }
 
 function expectPausedError(error: unknown, expectedReason: string, action: string) {
-  expect(error instanceof CoordinatorHttpError, `${action} failed with non-HTTP error: ${String(error)}`);
+  expect(error instanceof GuardianEvmHttpError, `${action} failed with non-HTTP error: ${String(error)}`);
   expect(error.status === 409, `${action} answered ${error.status}, expected 409`);
   expect(
     error.rawCode === 'GUARDIAN_ACCOUNT_PAUSED' && error.code === 'account_paused',

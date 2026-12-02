@@ -1,6 +1,6 @@
 import {
-  CoordinatorEvmClient,
-  CoordinatorHttpError,
+  GuardianEvmClient,
+  GuardianEvmHttpError,
 } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { EvmSigner, EvmTypedData } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { ScenarioState } from '@openzeppelin/guardian-qualification/vitest';
@@ -43,7 +43,7 @@ function signerFor(account: ReturnType<typeof privateKeyToAccount>) {
 }
 
 const client = (ctx: CoordinatorContext, deploymentId = ctx.deploymentId) =>
-  new CoordinatorEvmClient({ coordinatorUrl: ctx.url, expectedDeploymentId: deploymentId });
+  new GuardianEvmClient({ guardianUrl: ctx.url, expectedDeploymentId: deploymentId });
 
 /**
  * A client whose proposal-create bodies are rewritten after the client's own
@@ -59,11 +59,11 @@ function tamperingClient(ctx: CoordinatorContext, rewrite: (body: Record<string,
     }
     return globalThis.fetch(input, init);
   };
-  return new CoordinatorEvmClient({ coordinatorUrl: ctx.url, expectedDeploymentId: ctx.deploymentId, fetch });
+  return new GuardianEvmClient({ guardianUrl: ctx.url, expectedDeploymentId: ctx.deploymentId, fetch });
 }
 
 function code(error: unknown): string {
-  return error instanceof CoordinatorHttpError ? `${error.status} ${error.code}` : String(error);
+  return error instanceof GuardianEvmHttpError ? `${error.status} ${error.code}` : String(error);
 }
 
 /**
@@ -121,12 +121,12 @@ export async function proposalFlow(ctx: CoordinatorContext, _s: unknown, state: 
     'a cancel by a signer who did not propose',
   );
   expect(
-    notOwner instanceof CoordinatorHttpError && notOwner.code === 'authorization_failed',
+    notOwner instanceof GuardianEvmHttpError && notOwner.code === 'authorization_failed',
     `a cancel by another signer answered ${code(notOwner)}`,
   );
   await ca.cancelProposal({ accountId, proposalId: created.proposalId, signerId: a.signer.address });
   const gone = await refusal(() => ca.getProposal(accountId, created.proposalId), 'reading a cancelled proposal');
-  expect(gone instanceof CoordinatorHttpError && gone.code === 'proposal_not_found', `a cancelled proposal answered ${code(gone)}`);
+  expect(gone instanceof GuardianEvmHttpError && gone.code === 'proposal_not_found', `a cancelled proposal answered ${code(gone)}`);
 
   const kept = await propose('restart');
   await cb.approveProposal({ accountId, proposalId: kept.created.proposalId, signerId: b.signer.address, signature: await b.account.sign({ hash: kept.userOpHash }) });
@@ -134,7 +134,7 @@ export async function proposalFlow(ctx: CoordinatorContext, _s: unknown, state: 
 
   await ca.logout({ chainId });
   const after = await refusal(() => ca.listProposals(accountId), 'listing after logout');
-  expect(after instanceof CoordinatorHttpError && after.code === 'authentication_failed', `listing after logout answered ${code(after)}`);
+  expect(after instanceof GuardianEvmHttpError && after.code === 'authentication_failed', `listing after logout answered ${code(after)}`);
 }
 
 /** A client that expects another deployment refuses the challenge before signing. */
@@ -261,7 +261,7 @@ export async function executeOnChain(ctx: CoordinatorContext): Promise<void> {
 
   await testClient.mine({ blocks: 3 });
   const gone = await refusal(() => ca.getProposal(accountId, created.proposalId), 'reading an executed proposal');
-  expect(gone instanceof CoordinatorHttpError && gone.code === 'proposal_not_found', `an executed proposal answered ${code(gone)}`);
+  expect(gone instanceof GuardianEvmHttpError && gone.code === 'proposal_not_found', `an executed proposal answered ${code(gone)}`);
   const reused = await refusal(
     async () =>
       ca.createProposal({
@@ -276,7 +276,7 @@ export async function executeOnChain(ctx: CoordinatorContext): Promise<void> {
     'a proposal on a consumed nonce',
   );
   expect(
-    reused instanceof CoordinatorHttpError && reused.code === 'invalid_evm_proposal' && reused.meta.reason === 'nonce_consumed',
+    reused instanceof GuardianEvmHttpError && reused.code === 'invalid_evm_proposal' && reused.meta.reason === 'nonce_consumed',
     `a proposal on a consumed nonce answered ${code(reused)}`,
   );
 }
@@ -285,10 +285,10 @@ export async function executeOnChain(ctx: CoordinatorContext): Promise<void> {
 
 function rejected(error: unknown, expected: string, what: string, reason?: string): void {
   const ok =
-    error instanceof CoordinatorHttpError &&
+    error instanceof GuardianEvmHttpError &&
     error.code === expected &&
     (reason === undefined || error.meta.reason === reason);
-  expect(ok, `${what} answered ${code(error)}${reason ? ` (reason ${String((error as CoordinatorHttpError).meta?.reason)})` : ''}, expected ${expected}${reason ? ` (${reason})` : ''}`);
+  expect(ok, `${what} answered ${code(error)}${reason ? ` (reason ${String((error as GuardianEvmHttpError).meta?.reason)})` : ''}, expected ${expected}${reason ? ` (${reason})` : ''}`);
 }
 
 async function registeredFixture(ctx: CoordinatorContext) {

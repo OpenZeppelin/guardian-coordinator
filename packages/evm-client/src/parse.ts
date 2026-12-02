@@ -1,9 +1,9 @@
 import { parseHealthList, parseStatusEnvelope } from '@openzeppelin/guardian-coordinator-client-core';
 
-import { CoordinatorClientError } from './errors.js';
+import { GuardianEvmClientError } from './errors.js';
 import type {
-  CoordinatorEvmDomainStatus,
-  CoordinatorStatus,
+  GuardianEvmDomainStatus,
+  GuardianEvmStatus,
   EvmAccountRegistration,
   EvmProposal,
   EvmSession,
@@ -26,7 +26,7 @@ import {
 } from './validate.js';
 
 export function invalid(message: string): never {
-  throw new CoordinatorClientError('invalid_response', message);
+  throw new GuardianEvmClientError('invalid_response', message);
 }
 
 const isAddressList = (value: unknown): value is Address[] => isArray(value) && value.every(isAddress);
@@ -121,7 +121,7 @@ export function parseSession(body: unknown): EvmSession {
   };
 }
 
-function parseEvmDomain(block: unknown): CoordinatorEvmDomainStatus {
+function parseEvmDomain(block: unknown): GuardianEvmDomainStatus {
   return {
     deploymentId: responseField(block, 'deployment_id', isDeploymentId),
     sessionTtlSeconds: responseField(block, 'session_ttl_seconds', isInteger),
@@ -133,7 +133,7 @@ function parseEvmDomain(block: unknown): CoordinatorEvmDomainStatus {
   };
 }
 
-export function parseStatus(body: unknown): CoordinatorStatus {
+export function parseStatus(body: unknown): GuardianEvmStatus {
   const { domains, ...envelope } = parseStatusEnvelope(body, invalid);
   return { ...envelope, domains: domains.evm === undefined ? {} : { evm: parseEvmDomain(domains.evm) } };
 }

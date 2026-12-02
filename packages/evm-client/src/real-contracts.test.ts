@@ -20,7 +20,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
 import { describe, expect, it } from 'vitest';
 
-import { CoordinatorEvmClient, CoordinatorHttpError } from './index.js';
+import { GuardianEvmClient, GuardianEvmHttpError } from './index.js';
 import type { EvmSigner, EvmTypedData } from './types.js';
 
 const url = process.env.COORDINATOR_REAL_URL;
@@ -65,7 +65,7 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
   const publicClient = createPublicClient({ chain: sepolia, transport });
   const testClient = createTestClient({ chain: sepolia, transport, mode: 'anvil' });
   const bundler = createWalletClient({ chain: sepolia, transport, account: privateKeyToAccount(generatePrivateKey()) });
-  const client = () => new CoordinatorEvmClient({ coordinatorUrl: url!, expectedDeploymentId: 'coordinator.local' });
+  const client = () => new GuardianEvmClient({ guardianUrl: url!, expectedDeploymentId: 'coordinator.local' });
 
   it('registers, collects signatures and sees the user operation executed', { timeout: 180_000 }, async () => {
     await testClient.setBalance({ address: bundler.account.address, value: 10n ** 19n });
@@ -86,8 +86,8 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
     const notInstalled = await ca
       .register({ chainId: CHAIN_ID, accountAddress: account, multisigValidatorAddress: ECDSA_VALIDATOR, signerId: a.address })
       .catch((error: unknown) => error);
-    expect(notInstalled).toBeInstanceOf(CoordinatorHttpError);
-    expect((notInstalled as CoordinatorHttpError).code).toBe('evm_validator_not_installed');
+    expect(notInstalled).toBeInstanceOf(GuardianEvmHttpError);
+    expect((notInstalled as GuardianEvmHttpError).code).toBe('evm_validator_not_installed');
 
     const registration = await ca.register({
       chainId: CHAIN_ID,
@@ -159,8 +159,8 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
     expect((await ca.getProposal(accountId, created.proposalId)).signatures).toHaveLength(2);
     await testClient.mine({ blocks: 3 });
     const gone = await ca.getProposal(accountId, created.proposalId).catch((error: unknown) => error);
-    expect(gone).toBeInstanceOf(CoordinatorHttpError);
-    expect((gone as CoordinatorHttpError).code).toBe('proposal_not_found');
+    expect(gone).toBeInstanceOf(GuardianEvmHttpError);
+    expect((gone as GuardianEvmHttpError).code).toBe('proposal_not_found');
     expect((await ca.listProposals(accountId)).map((p) => p.proposalId)).not.toContain(created.proposalId);
 
     const reused = await ca
@@ -174,7 +174,7 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
         signature: await a.account.sign({ hash: userOpHash }),
       })
       .catch((error: unknown) => error);
-    expect((reused as CoordinatorHttpError).code).toBe('invalid_evm_proposal');
-    expect((reused as CoordinatorHttpError).meta.reason).toBe('nonce_consumed');
+    expect((reused as GuardianEvmHttpError).code).toBe('invalid_evm_proposal');
+    expect((reused as GuardianEvmHttpError).meta.reason).toBe('nonce_consumed');
   });
 });

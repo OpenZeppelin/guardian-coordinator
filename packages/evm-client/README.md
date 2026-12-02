@@ -20,10 +20,10 @@ differences).
 ## Create a client
 
 ```ts
-import { CoordinatorEvmClient } from '@openzeppelin/guardian-coordinator-evm-client';
+import { GuardianEvmClient } from '@openzeppelin/guardian-coordinator-evm-client';
 
-const client = new CoordinatorEvmClient({
-  coordinatorUrl: 'https://coordinator.example.org',
+const client = new GuardianEvmClient({
+  guardianUrl: 'https://coordinator.example.org',
   expectedDeploymentId: 'coordinator.example.org',
   timeoutMs: 10_000,
 });
@@ -124,12 +124,12 @@ while the login was in flight. The package does not retry or sign again. To
 recover, log out and log in again:
 
 ```ts
-import { CoordinatorHttpError } from '@openzeppelin/guardian-coordinator-evm-client';
+import { GuardianEvmHttpError } from '@openzeppelin/guardian-coordinator-evm-client';
 
 try {
   await client.login(signer, chainId);
 } catch (error) {
-  if (error instanceof CoordinatorHttpError && error.code === 'session_changed') {
+  if (error instanceof GuardianEvmHttpError && error.code === 'session_changed') {
     await client.logout({ chainId });
     await client.login(signer, chainId);
   } else {
@@ -225,15 +225,15 @@ the login itself.
 
 | Class | When | Fields |
 |---|---|---|
-| `CoordinatorHttpError` | the coordinator answered with a non-2xx status | `status`, `statusText`, `code`, `rawCode`, `message`, `meta`, `body` |
-| `CoordinatorClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout`, `aborted` or `network_error` |
+| `GuardianEvmHttpError` | the coordinator answered with a non-2xx status | `status`, `statusText`, `code`, `rawCode`, `message`, `meta`, `body` |
+| `GuardianEvmClientError` | a local failure | `code`: `invalid_argument`, `invalid_response`, `challenge_mismatch`, `timeout`, `aborted` or `network_error` |
 
 `code` on an HTTP error is the wire code in normalized spelling
 (`GUARDIAN_ACCOUNT_PAUSED` becomes `account_paused`), or `null` for a code the
 package does not know; `rawCode` keeps the wire code and `meta` the error's
 details, for example `reason` on `invalid_evm_proposal` or `retry_after_secs`
-on `rate_limit_exceeded`. `COORDINATOR_EVM_ERROR_CODES` lists every known code,
-and `normalizeErrorCode(raw)` maps a wire code to it.
+on `rate_limit_exceeded`. `GUARDIAN_EVM_ERROR_CODES` lists every known code,
+and `normalizeEvmErrorCode(raw)` maps a wire code to it.
 
 Invalid arguments throw `invalid_argument` before anything is sent. A response
 with a missing or malformed field throws `invalid_response`. Redirects are

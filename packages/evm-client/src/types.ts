@@ -1,10 +1,10 @@
 import type { Address, Hex } from './validate.js';
 
-export type CoordinatorNetworkHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+export type GuardianNetworkHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
 
-export interface CoordinatorNetworkHealth {
+export interface GuardianNetworkHealth {
   network: string;
-  status: CoordinatorNetworkHealthStatus;
+  status: GuardianNetworkHealthStatus;
   observedAt: string | null;
   lastSuccessAt: string | null;
   observationAgeMs: number | null;
@@ -21,21 +21,21 @@ export interface RequestOptions {
   timeoutMs?: number;
 }
 
-export interface CoordinatorEvmDomainStatus {
+export interface GuardianEvmDomainStatus {
   deploymentId: string;
   sessionTtlSeconds: number;
   networks: { name: string; chainId: number }[];
-  health?: CoordinatorNetworkHealth[];
+  health?: GuardianNetworkHealth[];
 }
 
 /** `GET /status`: the server, and the EVM block when the EVM family is served. */
-export interface CoordinatorStatus {
+export interface GuardianEvmStatus {
   status: string;
   version: string;
   gitCommit: string;
   startedAt: string;
   uptimeSeconds: number;
-  domains: { evm?: CoordinatorEvmDomainStatus };
+  domains: { evm?: GuardianEvmDomainStatus };
 }
 
 export interface EvmTypedData {

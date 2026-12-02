@@ -37,7 +37,7 @@ export interface CheckedClientOptions {
 
 /**
  * The options every client constructor takes. `urlKey` is the client's name
- * for the base URL (`coordinatorUrl` or `guardianUrl`).
+ * for the base URL (`guardianUrl` in both clients).
  */
 export function checkClientOptions(options: unknown, urlKey: string, invalid: Invalid): CheckedClientOptions {
   if (!isObject(options)) invalid('options are required');

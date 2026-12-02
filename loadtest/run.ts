@@ -17,7 +17,7 @@
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
-import { CoordinatorEvmClient, CoordinatorHttpError } from '@openzeppelin/guardian-coordinator-evm-client';
+import { GuardianEvmClient, GuardianEvmHttpError } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { EvmSigner, EvmTypedData } from '@openzeppelin/guardian-coordinator-evm-client';
 import { keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -72,7 +72,7 @@ function wallet(seed: string) {
 
 const proposer = wallet('44');
 const approver = wallet('45');
-const client = () => new CoordinatorEvmClient({ coordinatorUrl: url, expectedDeploymentId: deploymentId });
+const client = () => new GuardianEvmClient({ guardianUrl: url, expectedDeploymentId: deploymentId });
 
 type Sample = { op: string; ms: number; outcome: string; at: number };
 const samples: Sample[] = [];
@@ -84,7 +84,7 @@ async function timed<T>(op: string, call: () => Promise<T>): Promise<T | undefin
     samples.push({ op, ms: performance.now() - started, outcome: 'ok', at: Date.now() });
     return result;
   } catch (error) {
-    const outcome = error instanceof CoordinatorHttpError ? `${error.status} ${error.code}` : `client ${String(error).slice(0, 80)}`;
+    const outcome = error instanceof GuardianEvmHttpError ? `${error.status} ${error.code}` : `client ${String(error).slice(0, 80)}`;
     samples.push({ op, ms: performance.now() - started, outcome, at: Date.now() });
     return undefined;
   }

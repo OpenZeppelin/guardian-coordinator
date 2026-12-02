@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-import { CoordinatorEvmClient } from '@openzeppelin/guardian-coordinator-evm-client';
+import { GuardianEvmClient } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { EvmSigner, EvmTypedData } from '@openzeppelin/guardian-coordinator-evm-client';
 import type { ScenarioState } from '@openzeppelin/guardian-qualification/vitest';
 import { type Address, keccak256, toHex } from 'viem';
@@ -21,7 +21,7 @@ function wallet(seed: string) {
 }
 
 const client = (ctx: CoordinatorContext) =>
-  new CoordinatorEvmClient({ coordinatorUrl: ctx.url, expectedDeploymentId: ctx.deploymentId });
+  new GuardianEvmClient({ guardianUrl: ctx.url, expectedDeploymentId: ctx.deploymentId });
 
 function psql(sql: string, vars: Record<string, string> = {}): string {
   const args = ['exec', '-i', env('QUAL_PG_CONTAINER'), 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t'];

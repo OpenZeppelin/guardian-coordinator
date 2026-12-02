@@ -9,7 +9,7 @@ const code = [...readme.matchAll(/```ts\n([\s\S]*?)```/g)].map((m) => m[1]).join
 const exportedTypes = ['types.ts', 'validate.ts', 'client.ts', 'errors.ts'].flatMap((file) =>
   [...readFileSync(new URL(`./${file}`, import.meta.url), 'utf8').matchAll(/export (?:interface|type) (\w+)/g)].map((m) => m[1]),
 );
-const prototype = api.CoordinatorEvmClient.prototype as unknown as Record<string, unknown>;
+const prototype = api.GuardianEvmClient.prototype as unknown as Record<string, unknown>;
 
 describe('README', () => {
   it('imports only exported names', () => {
@@ -29,15 +29,15 @@ describe('README', () => {
 
   it('names only exported helpers and fields that exist', () => {
     for (const [, name] of readme.matchAll(/`(\w+)\(/g)) expect(name in api || name in prototype, name).toBe(true);
-    for (const name of ['COORDINATOR_EVM_ERROR_CODES', 'DOMAIN_NAME', 'DOMAIN_VERSION', 'CoordinatorHttpError', 'CoordinatorClientError']) {
+    for (const name of ['GUARDIAN_EVM_ERROR_CODES', 'DOMAIN_NAME', 'DOMAIN_VERSION', 'GuardianEvmHttpError', 'GuardianEvmClientError']) {
       expect(readme.includes(`\`${name}\``) && name in api, name).toBe(true);
     }
-    const error = new api.CoordinatorHttpError(400, 'Bad Request', '{"code":"invalid_evm_proposal","message":"m","meta":{"reason":"ttl_seconds"}}');
-    const fields = readme.match(/\| `CoordinatorHttpError` \|[^|]*\| ([^|]*) \|/)![1];
+    const error = new api.GuardianEvmHttpError(400, 'Bad Request', '{"code":"invalid_evm_proposal","message":"m","meta":{"reason":"ttl_seconds"}}');
+    const fields = readme.match(/\| `GuardianEvmHttpError` \|[^|]*\| ([^|]*) \|/)![1];
     for (const [, field] of fields.matchAll(/`(\w+)`/g)) expect(field in error, field).toBe(true);
     for (const [, known] of readme.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)) {
       const clientCodes = ['invalid_argument', 'invalid_response', 'challenge_mismatch', 'network_error', 'retry_after_secs'];
-      expect((api.COORDINATOR_EVM_ERROR_CODES as readonly string[]).includes(known) || clientCodes.includes(known), known).toBe(true);
+      expect((api.GUARDIAN_EVM_ERROR_CODES as readonly string[]).includes(known) || clientCodes.includes(known), known).toBe(true);
     }
   });
 });

@@ -7,7 +7,7 @@ import {
   withLock,
 } from '@openzeppelin/guardian-coordinator-client-core';
 
-import { CoordinatorClientError, CoordinatorHttpError } from './errors.js';
+import { GuardianEvmClientError, GuardianEvmHttpError } from './errors.js';
 import {
   invalid,
   parseChallenge,
@@ -20,7 +20,7 @@ import {
 import type {
   ApproveEvmProposalRequest,
   CancelEvmProposalRequest,
-  CoordinatorStatus,
+  GuardianEvmStatus,
   CreateEvmProposalRequest,
   EvmAccountRegistration,
   EvmLogoutRequest,
@@ -58,15 +58,15 @@ export function sessionLockName(network: string): string {
   return lockName('evm', network);
 }
 
-export interface CoordinatorEvmClientOptions {
-  coordinatorUrl: string;
+export interface GuardianEvmClientOptions {
+  guardianUrl: string;
   expectedDeploymentId: string | null;
   timeoutMs?: number;
   fetch?: typeof globalThis.fetch;
 }
 
 function invalidArgument(message: string): never {
-  throw new CoordinatorClientError('invalid_argument', message);
+  throw new GuardianEvmClientError('invalid_argument', message);
 }
 
 /** `evm:<chain id>:<lowercase address>`, the account id every proposal call takes. */
@@ -82,27 +82,27 @@ function signatureWire(signature: string | EvmSignatureInput): { kind: 'ecdsa'; 
   return { kind: 'ecdsa', value: requireSignature(signature.value, 'signature.value') };
 }
 
-export class CoordinatorEvmClient {
-  readonly coordinatorUrl: string;
+export class GuardianEvmClient {
+  readonly guardianUrl: string;
   private readonly expectedDeploymentId: string | null;
   private readonly transport: Transport;
 
-  constructor(options: CoordinatorEvmClientOptions) {
-    const checked = checkClientOptions(options, 'coordinatorUrl', invalidArgument);
+  constructor(options: GuardianEvmClientOptions) {
+    const checked = checkClientOptions(options, 'guardianUrl', invalidArgument);
     this.transport = new Transport({
       baseUrl: checked.baseUrl,
       timeoutMs: checked.timeoutMs,
       fetch: checked.fetch,
       errors: {
-        http: (status, statusText, body) => new CoordinatorHttpError(status, statusText, body),
-        client: (code, message) => new CoordinatorClientError(code, message),
+        http: (status, statusText, body) => new GuardianEvmHttpError(status, statusText, body),
+        client: (code, message) => new GuardianEvmClientError(code, message),
       },
     });
-    this.coordinatorUrl = this.transport.baseUrl;
+    this.guardianUrl = this.transport.baseUrl;
     this.expectedDeploymentId = checked.expectedDeploymentId;
   }
 
-  async status(options?: RequestOptions): Promise<CoordinatorStatus> {
+  async status(options?: RequestOptions): Promise<GuardianEvmStatus> {
     return parseStatus(await this.request('GET', '/status', undefined, options));
   }
 
@@ -257,7 +257,7 @@ export class CoordinatorEvmClient {
   private checkChallenge(challenge: EvmSessionChallenge, network: string, signerId: Address, chainId: number): void {
     const { domain, message } = challenge.typedData;
     const mismatch = (reason: string) => {
-      throw new CoordinatorClientError('challenge_mismatch', reason);
+      throw new GuardianEvmClientError('challenge_mismatch', reason);
     };
     if (challenge.network !== network || challenge.signerId !== signerId) mismatch('challenge names another network or signer');
     if (this.expectedDeploymentId !== null && challenge.deploymentId !== this.expectedDeploymentId) {
@@ -296,7 +296,7 @@ export function eip1193Signer(
         params: [normalized, JSON.stringify(typedData)],
       });
       if (typeof signature !== 'string') {
-        throw new CoordinatorClientError('invalid_response', 'wallet returned no signature');
+        throw new GuardianEvmClientError('invalid_response', 'wallet returned no signature');
       }
       return signature as Hex;
     },
