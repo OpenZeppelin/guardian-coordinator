@@ -17,7 +17,7 @@ coordinator changes.
 | `409 session_changed` on a verify with a stale session cookie, without replacing the cookie; logout always clears the cookie (Q1) | SESS-6, SESS-11, SESS-16 | contract-changes, Both families |
 | List pagination: `limit`, sealed `cursor`, `next_cursor`. Pages count stored rows, expired ones not yet removed included, so a client must read until `next_cursor` is null; a client reading one response, as PROP-22 describes, can miss proposals (Q3) | PROP-22 | contract-changes, Both families |
 | Default cap of 100 active proposals per account, and a create at the cap first removing executed and expired proposals | PROP-17 | contract-changes, Both families |
-| Registration reads the account's rules from contract storage (no limit of 32 rule ids), needs `account_wasm_hashes` per network, and refuses other account code with the new reason `not_supported` | REG-3, REG-5 | contract-changes, Stellar |
+| Registration reads the rules of account code listed in `account_wasm_hashes` from contract storage (rule ids up to 1000, not only 0 to 31); other Wasm accounts register through their views as REG-4 describes; `/status` lists the hashes per network | REG-4, LIM-9, STATUS-4 | contract-changes, Stellar |
 | The login message names no web origin: a phished Ed25519 or wallet signature yields a session that can read proposals and cancel its own (recorded risk; passkeys are not affected) | session message format | contract-changes, Stellar |
 | `404 not_found` for a path that is no operation (Q13) | ERR-1 | contract-changes, Both families |
 | `409 account_settings_conflict` for a registration whose settings differ (Q14) | REG-7 | contract-changes, Both families |
@@ -28,7 +28,7 @@ coordinator changes.
 | Remove EVM's executable threshold check (Q6) | Guardian EVM behavior | RFC Q6 |
 | `404 proposal_not_found` instead of `403 signer_not_authorized` when a non-member reads, approves or cancels a proposal, so ids cannot be probed | PROP read and approve errors | contract-changes, Both families |
 | `409 proposal_payload_conflict` (new code) for a create that names an existing proposal id with another payload; clients check payload against digest before signing | PROP-3 (opaque entry), duplicate create | contract-changes, Both families |
-| `stellar_account_code_unsupported` with reason `too_many_rules` for accounts whose rule ids pass 1000 | REG-3 reasons | contract-changes, Stellar |
+| `stellar_account_code_unsupported` with reason `too_many_rules` for listed account code whose rule ids pass 1000 | REG-3 reasons | contract-changes, Stellar |
 | RPC fallback also after an HTTP 4xx (an expired API key's 401 or 403) or a malformed 200 response, not only after transport failures, timeouts, 429, 5xx and JSON-RPC errors. A URL whose calls to one RPC method failed 3 times in a row is tried last for that method for 30 seconds (a failure already seen, so still NET-7's "only after a failure"), and the last URL left is retried once after a 429, 5xx or connection error. A request's reads stay on the URL that answered it (NET-7's SHOULD). No unreadable value is ever treated as an answer (CHAIN-10) | NET-7 | contract-changes, Stellar |
 
 ## With leads, security and product

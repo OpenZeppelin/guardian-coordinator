@@ -1,0 +1,5 @@
+{"chains": [{
+  "chain_id": 11155111,
+  "rpc_urls": ["https://ethereum-sepolia-rpc.publicnode.com"],
+  "entrypoint": "0x0000000071727de22e5e9d8baf0edac6f37da032"
+}]}

@@ -7,3 +7,6 @@ dist/
 
 # LLVM coverage profiles (cargo llvm-cov)
 *.profraw
+
+# Local configuration; RPC URLs may carry API keys.
+/.guardian/

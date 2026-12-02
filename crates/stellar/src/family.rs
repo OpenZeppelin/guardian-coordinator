@@ -388,6 +388,9 @@ pub struct StatusNetwork {
     pub network_id: String,
     pub max_proposal_lifetime_ledgers: u32,
     pub verifier_wasm_hashes: StatusHashes,
+    /// Account code whose rules registration reads in full from storage.
+    /// Other Wasm also registers, read through its views (REG-4).
+    pub account_wasm_hashes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -416,6 +419,12 @@ impl StellarFamily {
                     network_passphrase: network.config.passphrase.clone(),
                     network_id: hex::encode(network.config.network_id),
                     max_proposal_lifetime_ledgers: network.config.max_proposal_lifetime_ledgers,
+                    account_wasm_hashes: network
+                        .config
+                        .account_wasm_hashes
+                        .iter()
+                        .map(hex::encode)
+                        .collect(),
                     verifier_wasm_hashes: StatusHashes {
                         ed25519: network
                             .config

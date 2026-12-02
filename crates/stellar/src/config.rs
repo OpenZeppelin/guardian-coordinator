@@ -19,6 +19,7 @@ struct RawNetwork {
     name: String,
     network_passphrase: String,
     rpc_urls: Vec<String>,
+    #[serde(default)]
     account_wasm_hashes: Vec<String>,
     ed25519_verifier_wasm_hashes: Vec<String>,
     webauthn_verifier_wasm_hashes: Vec<String>,
@@ -43,8 +44,9 @@ pub struct NetworkConfig {
     pub network_id: [u8; 32],
     pub rpc: RpcConfig,
     pub allowlists: VerifierAllowlists,
-    /// Account contract code registration reads rules from: the OpenZeppelin
-    /// smart account versions whose storage layout `account_storage` knows.
+    /// Account code whose rules registration reads from storage: the
+    /// OpenZeppelin smart account versions whose storage layout
+    /// `account_storage` knows. Other Wasm is read through its views.
     pub account_wasm_hashes: BTreeSet<[u8; 32]>,
     pub max_proposal_lifetime_ledgers: u32,
     pub webauthn_sig_data_max_bytes: usize,
@@ -109,13 +111,9 @@ impl StellarConfig {
                     &network.webauthn_verifier_wasm_hashes,
                 )?,
             };
+            // Optional: without it every account is read through its views.
             let account_wasm_hashes =
                 hashes(name.as_str(), "account", &network.account_wasm_hashes)?;
-            if account_wasm_hashes.is_empty() {
-                return Err(format!(
-                    "network {name}: account_wasm_hashes must list the supported account contract code"
-                ));
-            }
             if !allowlists.ed25519.is_disjoint(&allowlists.webauthn) {
                 return Err(format!("network {name}: verifier allowlists overlap"));
             }
@@ -209,6 +207,30 @@ fn is_rpc_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_wasm_hashes_are_optional_and_checked() {
+        let base = r#""name":"stellar-local","network_passphrase":"p","rpc_urls":["http://localhost:8000/rpc"],"ed25519_verifier_wasm_hashes":[],"webauthn_verifier_wasm_hashes":[]"#;
+        let parse = |extra: &str| {
+            StellarConfig::from_json(&format!(r#"{{"networks":[{{{base}{extra}}}]}}"#))
+        };
+        assert!(
+            parse("").unwrap().networks["stellar-local"]
+                .account_wasm_hashes
+                .is_empty()
+        );
+        let upper = format!(r#","account_wasm_hashes":["{}"]"#, "AB".repeat(32));
+        assert!(parse(&upper).is_err());
+        let short = r#","account_wasm_hashes":["abcd"]"#;
+        assert!(parse(short).is_err());
+    }
+
+    #[test]
+    fn the_example_file_parses() {
+        let example = include_str!("../../../examples/config/stellar.config.example.json");
+        let config = StellarConfig::from_json(example).unwrap();
+        assert!(config.networks.contains_key("stellar-testnet"));
+    }
 
     fn config(extra: &str) -> Result<StellarConfig, String> {
         StellarConfig::from_json(&format!(

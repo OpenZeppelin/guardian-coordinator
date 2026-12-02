@@ -48,6 +48,8 @@ pub struct StartOptions<'a> {
     pub stellar_networks: Vec<&'a str>,
     pub evm_rpc_urls: Option<Vec<String>>,
     pub webauthn_allowlist: &'a [&'a str],
+    /// Account code read from storage; other Wasm is read through its views.
+    pub account_wasm_hashes: &'a [&'a str],
     pub health: HealthConfig,
     pub max_proposal_lifetime_ledgers: Option<u32>,
     pub rate_limits: coordinator_core::limits::RateLimitConfig,
@@ -65,6 +67,7 @@ impl Default for StartOptions<'_> {
             stellar_networks: vec![NETWORK],
             evm_rpc_urls: std::env::var("EVM_LOCAL_RPC_URL").ok().map(|url| vec![url]),
             webauthn_allowlist: &[WEBAUTHN_VERIFIER_WASM],
+            account_wasm_hashes: &[stellar::ACCOUNT_WASM],
             health: HealthConfig::new(
                 std::time::Duration::from_millis(200),
                 std::time::Duration::from_millis(1500),
@@ -106,7 +109,7 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
                 "name": name,
                 "network_passphrase": env("STELLAR_LOCAL_PASSPHRASE"),
                 "rpc_urls": options.stellar_rpc_urls,
-                "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
+                "account_wasm_hashes": options.account_wasm_hashes,
                 "ed25519_verifier_wasm_hashes": [ED25519_VERIFIER_WASM],
                 "webauthn_verifier_wasm_hashes": options.webauthn_allowlist
             });

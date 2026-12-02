@@ -56,8 +56,6 @@ impl InvalidProposalReason {
 pub enum AccountCodeReason {
     NotDeployed,
     NotWasm,
-    /// Wasm this deployment does not support (not in `account_wasm_hashes`).
-    NotSupported,
     /// Rule ids beyond `MAX_RULE_IDS`, which registration does not read, so
     /// the signer's rules may be among them.
     TooManyRules,
@@ -68,7 +66,6 @@ impl AccountCodeReason {
         match self {
             AccountCodeReason::NotDeployed => "not_deployed",
             AccountCodeReason::NotWasm => "not_wasm",
-            AccountCodeReason::NotSupported => "not_supported",
             AccountCodeReason::TooManyRules => "too_many_rules",
         }
     }
@@ -239,6 +236,9 @@ impl WireError for StellarError {
                 "The authorization entry uses unsupported credentials."
             }
             StellarError::PayloadTooLarge { .. } => "The proposal payload is too large.",
+            StellarError::AccountCodeUnsupported {
+                reason: AccountCodeReason::TooManyRules,
+            } => "The account has more rule ids than registration reads.",
             StellarError::AccountCodeUnsupported { .. } => {
                 "The account is not a deployed Wasm contract."
             }

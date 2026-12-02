@@ -198,6 +198,28 @@ describe('status health', () => {
     const { fetch } = stubFetch({ 'GET /status': () => ({ json: body(bad) }) });
     expect(await code(client(fetch).status())).toBe('invalid_response');
   });
+
+  it('reads account_wasm_hashes, empty when an older coordinator omits it', async () => {
+    const network = {
+      name: NETWORK,
+      network_passphrase: 'p',
+      network_id: 'aa'.repeat(32),
+      max_proposal_lifetime_ledgers: 1,
+      verifier_wasm_hashes: { ed25519: [], webauthn: [] },
+    };
+    const statusWith = (extra: object) => ({
+      status: 'ok',
+      version: '0',
+      git_commit: 'x',
+      started_at: 'now',
+      uptime_seconds: 1,
+      domains: { stellar: { deployment_id: 'guardian.example.org', session_ttl_seconds: 60, networks: [{ ...network, ...extra }] } },
+    });
+    const read = (extra: object) => client(stubFetch({ 'GET /status': () => ({ json: statusWith(extra) }) }).fetch).status();
+    expect((await read({})).domains.stellar!.networks[0].accountWasmHashes).toEqual([]);
+    expect((await read({ account_wasm_hashes: ['bb'.repeat(32)] })).domains.stellar!.networks[0].accountWasmHashes).toEqual(['bb'.repeat(32)]);
+    expect(await code(read({ account_wasm_hashes: ['BB'.repeat(32)] }))).toBe('invalid_response');
+  });
 });
 
 describe('review fixes', () => {
@@ -370,6 +392,7 @@ describe('operations', () => {
                 network_id: CHALLENGE.network_id,
                 max_proposal_lifetime_ledgers: 121680,
                 verifier_wasm_hashes: { ed25519: ['aa'.repeat(32)], webauthn: [] },
+                account_wasm_hashes: ['bb'.repeat(32)],
               },
             ],
           },
@@ -401,6 +424,7 @@ describe('operations', () => {
     const status = await c.status();
     expect(Object.keys(status.domains)).toEqual(['stellar']);
     expect(status.domains.stellar!.networks[0].name).toBe(NETWORK);
+    expect(status.domains.stellar!.networks[0].accountWasmHashes).toEqual(['bb'.repeat(32)]);
     expect(status.domains.stellar!.health).toEqual([
       {
         network: NETWORK,

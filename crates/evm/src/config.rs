@@ -99,6 +99,17 @@ mod tests {
     }
 
     #[test]
+    fn the_example_file_parses() {
+        let example = include_str!("../../../examples/config/evm.config.example.json");
+        assert!(
+            EvmConfig::from_json(example)
+                .unwrap()
+                .chains
+                .contains_key("11155111")
+        );
+    }
+
+    #[test]
     fn a_zero_entrypoint_is_refused() {
         let zero = format!("0x{}", "0".repeat(40));
         let json = format!(

@@ -48,6 +48,11 @@ export interface GuardianStellarNetworkStatus {
   networkId: string;
   maxProposalLifetimeLedgers: number;
   verifierWasmHashes: { ed25519: string[]; webauthn: string[] };
+  /**
+   * Account code whose rules registration reads in full. Accounts with other
+   * code also register, but only rule ids 0 to 31 are read.
+   */
+  accountWasmHashes: string[];
 }
 
 export type GuardianNetworkHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';

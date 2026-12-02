@@ -51,6 +51,8 @@ function parseStellarDomain(block: unknown): GuardianStellarDomainStatus {
           ed25519: field(hashes, 'ed25519', isHexList),
           webauthn: field(hashes, 'webauthn', isHexList),
         },
+        // Absent from coordinators that predate it: no account code is read from storage.
+        accountWasmHashes: field(n, 'account_wasm_hashes', (v): v is string[] | undefined => v === undefined || isHexList(v)) ?? [],
       };
     }),
   };

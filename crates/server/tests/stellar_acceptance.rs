@@ -356,6 +356,30 @@ async fn a_signer_whose_only_rule_has_a_high_id_registers() {
     assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
     let ids: Vec<u32> = (0..=32).collect();
     assert_eq!(registered.body["signer_rule_ids"], json!(ids));
+
+    // A deployment that does not list this account code reads the rules
+    // through the account's views, as REG-4 describes: ids 0 to 31 only.
+    let views = start_with(StartOptions {
+        account_wasm_hashes: &[],
+        ..StartOptions::default()
+    })
+    .await;
+    let account = Account::deployed(&views, &address);
+    let vc = session(&views, &c).await;
+    assert_code(
+        &account.register(&c.signer_id, &vc).await,
+        StatusCode::FORBIDDEN,
+        "signer_not_authorized",
+    );
+    let va = session(&views, &a).await;
+    let registered = account.register(&a.signer_id, &va).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    let ids: Vec<u32> = (0..32).collect();
+    assert_eq!(registered.body["signer_rule_ids"], json!(ids));
+    assert_eq!(registered.body["rule_set"], "truncated");
+    // Create reads the rule through its view for any account code.
+    let created = account.create_as(&a, &va, 0, &opaque_facts().await).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
 }
 
 #[tokio::test]
@@ -517,15 +541,14 @@ async fn registration_refuses_contracts_that_are_not_smart_accounts() {
     );
     assert_eq!(reply.body["meta"]["reason"], "not_wasm");
 
-    // Another contract's wasm is not on the network's account_wasm_hashes.
+    // Wasm that is not a smart account fails at its views (REG-3, CHAIN-2).
     let policy = Account::fixture(&base, "STELLAR_LOCAL_THRESHOLD_POLICY");
     let reply = policy.register(&a.signer_id, &cookie).await;
     assert_eq!(
-        reply.body["code"], "stellar_account_code_unsupported",
+        reply.body["code"], "rpc_validation_failed",
         "{}",
         reply.body
     );
-    assert_eq!(reply.body["meta"]["reason"], "not_supported");
 }
 
 #[tokio::test]

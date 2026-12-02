@@ -111,9 +111,10 @@ Stellar networks and EVM chains, and
 proposals). `GET /<family>/proposals` returns pages of `limit` stored rows
 (default 100, at most 500) with a sealed `next_cursor`; pages include expired
 rows not yet removed, so read until `next_cursor` is null, as the clients do. Each Stellar
-network lists `account_wasm_hashes`: registration reads the account's rules
-straight from that contract's storage (every rule id below its `NextId`, up to
-1000), so it supports only that code. The Stellar login message names no web
+network may list `account_wasm_hashes`: for that account code, registration
+reads the rules straight from contract storage (every rule id below its
+`NextId`, up to 1000); any other Wasm account is read through its views, rule
+ids 0 to 31, as the spec describes. The Stellar login message names no web
 origin, a recorded risk (`docs/contract-changes.md`). `GUARDIAN_RPC_IDENTITY_RECHECK_SECS` (default 3600, 15
 to 3600) sets how often each RPC URL's network identity is checked again; a
 URL that serves another network is not used until it serves the configured one.

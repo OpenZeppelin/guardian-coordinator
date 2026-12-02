@@ -427,84 +427,25 @@ impl Proposals for StellarFamily {
         keys.extend(lookup_key.clone());
         let entries = network.rpc.ledger_entries(&keys).await?;
         let wasm_hash = wasm_instance(&entries, &account_key)?;
-        if !network.config.account_wasm_hashes.contains(&wasm_hash) {
-            return Err(StellarError::AccountCodeUnsupported {
-                reason: AccountCodeReason::NotSupported,
-            });
-        }
         let verifier_instance = match &verifier_key {
             Some(key) => entries.get(key).map(instance_executable).transpose()?,
             None => None,
         };
         let actor_kind = classify(&signer, verifier_instance, &network.config.allowlists);
-        let (next_id, count) = account_storage::rule_counters(
-            entries
-                .get(&account_key)
-                .ok_or_else(StellarError::rpc_validation_failed)?,
-        )?;
-        let signer_global_id = match lookup_key.as_ref().and_then(|key| entries.get(key)) {
-            Some(entry) => Some(account_storage::signer_id(entry)?),
-            None => None,
-        };
-
-        // A signer the account never held, or of a kind that cannot act, is
-        // refused before any rule is read.
-        let Some(signer_global_id) = signer_global_id else {
-            return Err(StellarError::Common(CommonError::SignerNotAuthorized));
-        };
+        // A signer of a kind that cannot act is refused before any rule is read.
         if actor_kind.as_str() != actor.signer_kind {
             return Err(StellarError::Common(CommonError::SignerNotAuthorized));
         }
-        // Every rule id ever issued lies below NextId; removed ids leave gaps
-        // and are never reused, so all of them are read, up to MAX_RULE_IDS,
-        // stopping once Count rules are found.
-        let read_ids = next_id.min(account_storage::MAX_RULE_IDS);
-        let mut found = 0u32;
-        let mut latest_ledger = entries.latest_ledger;
-        let mut signer_rule_ids = Vec::new();
-        let ids: Vec<u32> = (0..read_ids).collect();
-        for chunk in ids.chunks(crate::rpc::MAX_KEYS_PER_CALL) {
-            if found >= count {
-                break;
-            }
-            let rule_keys: Vec<_> = chunk
-                .iter()
-                .map(|id| account_storage::rule_key(&address, *id))
-                .collect();
-            let rules = network.rpc.ledger_entries(&rule_keys).await?;
-            latest_ledger = latest_ledger.max(rules.latest_ledger);
-            for (id, key) in chunk.iter().zip(&rule_keys) {
-                let Some(entry) = rules.get(key) else {
-                    continue;
-                };
-                let rule = account_storage::stored_rule(entry)?;
-                found += 1;
-                if rule.signer_ids.contains(&signer_global_id)
-                    && rule.valid_until.is_none_or(|until| until > latest_ledger)
-                {
-                    signer_rule_ids.push(*id);
-                }
-            }
-        }
-        // Truncated only when ids were left unread: NextId beyond
-        // MAX_RULE_IDS and fewer rules found than Count. When every id was
-        // read, a rule added or removed between the two reads makes `found`
-        // differ from Count without hiding anything. (stellar-rpc's
-        // getLedgerEntries also returns archived entries, so archival does not
-        // hide a rule or the signer lookup; this reader relies on that.)
-        let truncated = rules_left_unread(next_id, found, count);
-        let rule_set = if truncated { "truncated" } else { "complete" };
-        if signer_rule_ids.is_empty() {
-            // Not found among the rules read; when rule ids reach past
-            // MAX_RULE_IDS the signer's rules may lie beyond them, so say that
-            // instead of claiming the signer has no rule.
-            if truncated {
-                return Err(StellarError::AccountCodeUnsupported {
-                    reason: AccountCodeReason::TooManyRules,
-                });
-            }
-            return Err(StellarError::Common(CommonError::SignerNotAuthorized));
-        }
+        // Account code whose storage layout is known has its rules read from
+        // storage: every rule id, in batched calls at one ledger. Any other
+        // Wasm is read through its own views, as REG-4 describes.
+        let (signer_rule_ids, rule_set) = if network.config.account_wasm_hashes.contains(&wasm_hash)
+        {
+            let lookup = lookup_key.as_ref().and_then(|key| entries.get(key));
+            rules_from_storage(network, &address, &account_key, lookup, &entries).await?
+        } else {
+            rules_from_views(network, &address, &signer).await?
+        };
         Ok(Registration {
             settings: AccountSettings {},
             details: RegistrationDetails {
@@ -544,14 +485,9 @@ impl Proposals for StellarFamily {
             .ledger_entries(&[instance_key.clone(), nonce_key.clone()])
             .await?;
         let latest = entries.latest_ledger;
+        // Any Wasm: the rule is read through the account's own view (PROP-10),
+        // so this needs no known storage layout.
         let wasm_hash = wasm_instance(&entries, &instance_key)?;
-        // As at registration: rules are read from this code's storage layout,
-        // so an account upgraded to other code is refused, not misread.
-        if !network.config.account_wasm_hashes.contains(&wasm_hash) {
-            return Err(StellarError::AccountCodeUnsupported {
-                reason: AccountCodeReason::NotSupported,
-            });
-        }
         if entries.get(&nonce_key).is_some() {
             return Err(StellarError::NonceConsumed {
                 address: account.address.clone(),
@@ -850,6 +786,133 @@ async fn delegated_chain_check(
         proposal_expiration,
         network.config.max_proposal_lifetime_ledgers,
     )
+}
+
+/// LIM-9: the rule ids registration probes through the views.
+pub const MAX_PROBED_RULE_IDS: u32 = 32;
+
+/// The rules a register reading found for the acting signer, and whether the
+/// reading was complete.
+type RuleRead = (Vec<u32>, &'static str);
+
+/// Rules from the storage of known account code: every id below NextId, up
+/// to MAX_RULE_IDS. `lookup` is the signer's SignerLookup entry, read with
+/// the instance.
+async fn rules_from_storage(
+    network: &StellarNetwork,
+    address: &ContractAddress,
+    account_key: &stellar_xdr::LedgerKey,
+    lookup: Option<&stellar_xdr::LedgerEntryData>,
+    entries: &crate::rpc::LedgerEntries,
+) -> Result<RuleRead, StellarError> {
+    let (next_id, count) = account_storage::rule_counters(
+        entries
+            .get(account_key)
+            .ok_or_else(StellarError::rpc_validation_failed)?,
+    )?;
+    // A signer the account never held is refused before any rule is read.
+    let signer_global_id = match lookup {
+        Some(entry) => account_storage::signer_id(entry)?,
+        None => return Err(StellarError::Common(CommonError::SignerNotAuthorized)),
+    };
+    // Every rule id ever issued lies below NextId; removed ids leave gaps
+    // and are never reused, so all of them are read, up to MAX_RULE_IDS,
+    // stopping once Count rules are found.
+    let read_ids = next_id.min(account_storage::MAX_RULE_IDS);
+    let mut found = 0u32;
+    let mut latest_ledger = entries.latest_ledger;
+    let mut signer_rule_ids = Vec::new();
+    let ids: Vec<u32> = (0..read_ids).collect();
+    for chunk in ids.chunks(MAX_KEYS_PER_CALL) {
+        if found >= count {
+            break;
+        }
+        let rule_keys: Vec<_> = chunk
+            .iter()
+            .map(|id| account_storage::rule_key(address, *id))
+            .collect();
+        let rules = network.rpc.ledger_entries(&rule_keys).await?;
+        latest_ledger = latest_ledger.max(rules.latest_ledger);
+        for (id, key) in chunk.iter().zip(&rule_keys) {
+            let Some(entry) = rules.get(key) else {
+                continue;
+            };
+            let rule = account_storage::stored_rule(entry)?;
+            found += 1;
+            if rule.signer_ids.contains(&signer_global_id)
+                && rule.valid_until.is_none_or(|until| until > latest_ledger)
+            {
+                signer_rule_ids.push(*id);
+            }
+        }
+    }
+    // Truncated only when ids were left unread: NextId beyond MAX_RULE_IDS
+    // and fewer rules found than Count. When every id was read, a rule added
+    // or removed between the two reads makes `found` differ from Count
+    // without hiding anything. (stellar-rpc's getLedgerEntries also returns
+    // archived entries, so archival does not hide a rule or the signer
+    // lookup; this reader relies on that.)
+    let truncated = rules_left_unread(next_id, found, count);
+    if signer_rule_ids.is_empty() {
+        // When rule ids reach past MAX_RULE_IDS the signer's rules may lie
+        // beyond them, so say that instead of claiming the signer has none.
+        if truncated {
+            return Err(StellarError::AccountCodeUnsupported {
+                reason: AccountCodeReason::TooManyRules,
+            });
+        }
+        return Err(StellarError::Common(CommonError::SignerNotAuthorized));
+    }
+    Ok((
+        signer_rule_ids,
+        if truncated { "truncated" } else { "complete" },
+    ))
+}
+
+/// Rules through the account's own views (REG-4): `get_context_rules_count`,
+/// then `get_context_rule` for ascending ids until Count rules are found or
+/// MAX_PROBED_RULE_IDS ids were probed.
+async fn rules_from_views(
+    network: &StellarNetwork,
+    address: &ContractAddress,
+    signer: &SignerId,
+) -> Result<RuleRead, StellarError> {
+    let (count, latest_ledger) = match network
+        .rpc
+        .simulate_view(address, "get_context_rules_count", vec![])
+        .await?
+    {
+        Simulation::Returned {
+            value: ScVal::U32(count),
+            latest_ledger,
+        } => (count, latest_ledger),
+        _ => return Err(StellarError::rpc_validation_failed()),
+    };
+    let mut found = 0u32;
+    let mut signer_rule_ids = Vec::new();
+    let mut probe = 0;
+    while found < count && probe < MAX_PROBED_RULE_IDS {
+        if let Some((rule, _)) = read_rule(network, address, probe).await? {
+            found += 1;
+            if rule.valid_until.is_none_or(|until| until > latest_ledger)
+                && rule.signers.iter().any(|s| &s.id == signer)
+            {
+                signer_rule_ids.push(rule.id);
+            }
+        }
+        probe += 1;
+    }
+    if signer_rule_ids.is_empty() {
+        return Err(StellarError::Common(CommonError::SignerNotAuthorized));
+    }
+    Ok((
+        signer_rule_ids,
+        if found < count {
+            "truncated"
+        } else {
+            "complete"
+        },
+    ))
 }
 
 /// Whether a register scan left rules unread: ids past MAX_RULE_IDS exist and

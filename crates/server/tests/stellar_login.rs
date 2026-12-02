@@ -47,6 +47,10 @@ async fn status_lists_the_configured_network() {
         network["verifier_wasm_hashes"],
         json!({"ed25519": [ED25519_VERIFIER_WASM], "webauthn": [WEBAUTHN_VERIFIER_WASM]})
     );
+    assert_eq!(
+        network["account_wasm_hashes"],
+        json!([common::stellar::ACCOUNT_WASM])
+    );
     assert!(
         !status.to_string().contains("localhost:8000"),
         "status must not expose RPC URLs"

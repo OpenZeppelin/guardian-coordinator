@@ -139,6 +139,8 @@ startup.
 
 The network and allowlist files are JSON. Unknown fields are refused, so a
 misspelled option stops startup instead of being ignored.
+Ready-to-copy examples for Stellar testnet and Sepolia are in
+`examples/config/`.
 
 ### Stellar networks file
 
@@ -158,8 +160,8 @@ misspelled option stops startup instead of being ignored.
 | `name` | required | The network name clients send; unique in the file |
 | `network_passphrase` | required | Checked against each RPC URL's `getNetwork` |
 | `rpc_urls` | required | http or https URLs with a host, tried in order with failover; they may carry an API key and are never logged |
-| `account_wasm_hashes` | required, at least one | Account contract code registration may read rules from (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`) |
-| `ed25519_verifier_wasm_hashes`, `webauthn_verifier_wasm_hashes` | required, may be empty | Verifier contract code accepted for each signer kind |
+| `account_wasm_hashes` | empty | Account code whose rules registration reads from contract storage, every rule id up to 1000 (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`). Any other Wasm account still registers, read through its views, rule ids 0 to 31. Listed in `/status`. Adding a release: RUNBOOK.md, Stellar account code hashes |
+| `ed25519_verifier_wasm_hashes`, `webauthn_verifier_wasm_hashes` | required, may be empty | Verifier contract code accepted for each signer kind. Adding a release: RUNBOOK.md, Stellar verifier code hashes |
 | `max_proposal_lifetime_ledgers` | 121680 (at least 1) | Furthest a proposal's expiration may lie ahead |
 | `payload_max_bytes` | 262144 (at least 1) | LIM-1 |
 | `auth_entry_max_bytes` | 65536 (at least 1) | LIM-2 |

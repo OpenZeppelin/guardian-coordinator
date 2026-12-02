@@ -225,7 +225,9 @@ existing proposal id with a different payload is refused with
 Other calls: `status()` returns the coordinator's status with
 `domains.stellar` when the Stellar family is enabled, including each network's
 `health` (`healthy`, `degraded`, `unavailable` or `unknown`, with how many of
-its RPC URLs are usable), `challenge(network,
+its RPC URLs are usable) and `accountWasmHashes`: the account code whose
+rules registration reads in full (any other Wasm account also registers, but
+only rule ids 0 to 31 are read), `challenge(network,
 signerId)` returns a raw challenge, and `accountId(network, address)` is
 `stellarAccountId`. `stellarSignerId({ delegated })` and
 `stellarSignerId({ verifier, keyData })` build signer ids, and
