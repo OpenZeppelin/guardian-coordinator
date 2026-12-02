@@ -1,0 +1,16 @@
+name: Documentation
+description: Something in the documentation is wrong, unclear or missing
+labels:
+  - documentation
+body:
+  - type: textarea
+    id: change
+    attributes:
+      label: Describe the change
+      description: Which document or section, and what is wrong or missing.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context

@@ -2,7 +2,8 @@
 
 Thanks for helping. This page covers setting up, choosing the checks for a
 change, and what a pull request needs. Security issues do not go here: report
-them privately as `SECURITY.md` describes.
+them privately as `SECURITY.md` describes. Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Set up
 

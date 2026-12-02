@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a feature or a change to the API
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the issue tracker first in case it was already requested. Note that the coordinator
+        never builds, signs or submits transactions and does not evaluate thresholds (docs/DESIGN.md).
+  - type: textarea
+    id: feature
+    attributes:
+      label: Describe the feature
+      description: What it should do and what problem it solves. For an API change, the route, fields or client method you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options:
+        - Coordinator server
+        - Stellar TypeScript client
+        - EVM TypeScript client
+        - A new chain family
+        - Examples or deployment
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context

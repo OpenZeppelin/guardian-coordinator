@@ -1,0 +1,89 @@
+name: Bug report
+description: Something in the coordinator, a TypeScript client or the examples does not work
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. If it could be a security vulnerability, do not open an issue:
+        [report it privately](https://github.com/OpenZeppelin/guardian-coordinator/security/advisories/new) instead (SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include the error `code` and `message` if the coordinator answered with one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the coordinator with '...'
+        2. Call '...'
+        3. See '...'
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options:
+        - Coordinator server or image
+        - Stellar TypeScript client
+        - EVM TypeScript client
+        - Docker Compose examples
+        - AWS stack (infra/)
+        - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: family
+    attributes:
+      label: Chain family
+      multiple: true
+      options:
+        - Stellar
+        - EVM
+        - Not family-specific
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Versions
+      description: The server's `version` and `git_commit` from `GET /status`, and the client package versions if a client is involved.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How you run the coordinator
+      options:
+        - Published image
+        - Image built from source
+        - cargo run
+        - One of the examples/ stacks
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The coordinator's log lines around the failure. Remove anything sensitive first, such as RPC URLs with API keys.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The relevant settings and network files. Remove RPC API keys, database passwords and storage keys first.
+      render: json
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Code of Conduct
+      options:
+        - label: I agree to follow this project's [Code of Conduct](https://github.com/OpenZeppelin/guardian-coordinator/blob/main/CODE_OF_CONDUCT.md)
+          required: true
