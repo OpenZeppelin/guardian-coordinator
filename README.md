@@ -70,6 +70,10 @@ cancels proposals for both families through the TypeScript clients, and
 executes Stellar bundles on the local chain. It has no npm dependencies of its
 own.
 
+Run the image with Docker Compose: `examples/` has stacks for Stellar only,
+EVM only, both families, two replicas behind a proxy, and a production setup
+(`examples/README.md`).
+
 Adding a chain family: `docs/ADDING_A_NETWORK.md`.
 
 Operating it: `docs/CONFIGURATION.md` (every setting), `docs/DEPLOY.md` (the

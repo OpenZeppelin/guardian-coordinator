@@ -1,0 +1,70 @@
+# Horizontal scaling: two coordinator replicas behind a round-robin proxy,
+# sharing one Postgres, serving both families. The stand-in for the AWS
+# stack's tasks behind its load balancer.
+#
+#   cp .env.example .env
+#   docker compose up -d
+#
+# Everything replicas must share lives in Postgres: sessions, login
+# challenges and proposals, so a login started on one replica finishes on the
+# other. Migrations, the expiry sweeps and the storage-encryption check each
+# take a Postgres advisory lock, so replicas starting together are safe. Rate
+# limits are kept per process and divided by GUARDIAN_MAX_REPLICAS, so the
+# stack as a whole keeps the configured limits.
+#
+# Walkthrough: README.md. Every variable: ../../docs/CONFIGURATION.md.
+name: coordinator-scaling
+
+services:
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  coordinator:
+    image: ${COORDINATOR_IMAGE:-guardian-coordinator:local}
+    # Not published: clients reach the replicas only through the proxy,
+    # which sets X-Forwarded-For (rate limits key on the client address).
+    # Two replicas, named coordinator-scaling-coordinator-1 and -2; the
+    # Caddyfile lists both. To run more, raise this, add them to the
+    # Caddyfile and raise GUARDIAN_MAX_REPLICAS (never use --scale alone:
+    # the stack would then allow more than each rate limit).
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GUARDIAN_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres?sslmode=disable
+      GUARDIAN_DEPLOYMENT_ID: ${GUARDIAN_DEPLOYMENT_ID:?set GUARDIAN_DEPLOYMENT_ID in .env}
+      GUARDIAN_INSECURE_COOKIES: "true"
+      # The most replicas that can run at once: rate limits are divided by it.
+      GUARDIAN_MAX_REPLICAS: "2"
+      GUARDIAN_STELLAR_CONFIG: /etc/guardian/config/stellar.json
+      GUARDIAN_EVM_CONFIG: /etc/guardian/config/evm.json
+    volumes:
+      - ./stellar.config.json:/etc/guardian/config/stellar.json:ro
+      - ./evm.config.json:/etc/guardian/config/evm.json:ro
+    # Longer than the shutdown ready delay plus the grace period (5 + 20 by
+    # default), so a stopped replica finishes its requests (Compose's
+    # default is 10 seconds).
+    stop_grace_period: 30s
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - coordinator
+    ports:
+      - "127.0.0.1:${COORDINATOR_PORT:-3100}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  postgres:

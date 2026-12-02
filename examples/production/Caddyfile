@@ -1,0 +1,13 @@
+# TLS ingress in front of the coordinator, the stand-in for a load balancer.
+# A public COORDINATOR_DOMAIN gets a Let's Encrypt certificate (ports 80 and
+# 443 must reach this host); localhost gets a certificate from Caddy's own
+# local CA. Caddy sets X-Forwarded-For to the client it sees (it trusts no
+# incoming header), the entry the coordinator keys its rate limits on, and the coordinator is reachable
+# only through Caddy.
+{$COORDINATOR_DOMAIN} {
+	reverse_proxy coordinator:3100 {
+		health_uri /ready
+		health_interval 5s
+		health_timeout 2s
+	}
+}

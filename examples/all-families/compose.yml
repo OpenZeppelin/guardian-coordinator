@@ -1,0 +1,42 @@
+# Development stack: the coordinator serving Stellar and EVM
+# (testnet and Sepolia by default), with a local Postgres. Plain HTTP on the host's loopback.
+#
+#   cp .env.example .env
+#   docker compose up -d
+#
+# Walkthrough: README.md. Every variable: ../../docs/CONFIGURATION.md.
+name: coordinator-both
+
+services:
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  coordinator:
+    image: ${COORDINATOR_IMAGE:-guardian-coordinator:local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${COORDINATOR_PORT:-3100}:3100"
+    environment:
+      GUARDIAN_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres?sslmode=disable
+      GUARDIAN_DEPLOYMENT_ID: ${GUARDIAN_DEPLOYMENT_ID:?set GUARDIAN_DEPLOYMENT_ID in .env}
+      # Plain HTTP: cookies without Secure. Development only.
+      GUARDIAN_INSECURE_COOKIES: "true"
+      GUARDIAN_STELLAR_CONFIG: /etc/guardian/config/stellar.json
+      GUARDIAN_EVM_CONFIG: /etc/guardian/config/evm.json
+    volumes:
+      - ./stellar.config.json:/etc/guardian/config/stellar.json:ro
+      - ./evm.config.json:/etc/guardian/config/evm.json:ro
+
+volumes:
+  postgres:

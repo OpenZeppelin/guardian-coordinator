@@ -1,0 +1,8 @@
+{"networks": [{
+  "name": "stellar-testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_urls": ["https://soroban-testnet.stellar.org"],
+  "account_wasm_hashes": ["1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a"],
+  "ed25519_verifier_wasm_hashes": ["60e8798db610bdaf3370d39ebda56ee1dc2c15ce1c3a9e28b528bfa24a06b477"],
+  "webauthn_verifier_wasm_hashes": ["e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76"]
+}]}

@@ -1,0 +1,100 @@
+# Production shape on one Docker host: the coordinator with every production
+# check on (GUARDIAN_ENV=prod), behind a TLS ingress, with a TLS-verified
+# Postgres, storage encryption and protected metrics.
+#
+#   cp .env.example .env && chmod 600 .env   # then fill in every value
+#   ./gen-certs.sh                           # CA and certificate for the bundled Postgres
+#   docker compose up -d
+#
+# GUARDIAN_ENV=prod refuses to start unless the database uses
+# sslmode=verify-full, storage encryption is on, GUARDIAN_MAX_REPLICAS is
+# set, cookies are Secure, rate limits are on and origins are https, and
+# lists every problem at once. The bundled Postgres has TLS but no backups or
+# replication: for real production use a managed database and start only the
+# coordinator and the proxy (docker compose up -d coordinator proxy, after
+# removing depends_on). On AWS, use the reference stack in ../../infra
+# instead (docs/DEPLOY.md).
+#
+# Walkthrough: README.md. Every variable: ../../docs/CONFIGURATION.md.
+name: coordinator-production
+
+services:
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coordinator
+      POSTGRES_DB: coordinator
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # Postgres needs its key owned by itself and owner-only: copy it in with
+    # those permissions, then start with TLS on.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        install -o postgres -g postgres -m 600 /certs/server.key /var/lib/postgresql/server.key &&
+        install -o postgres -g postgres -m 644 /certs/server.crt /var/lib/postgresql/server.crt &&
+        exec docker-entrypoint.sh postgres -c ssl=on
+        -c ssl_cert_file=/var/lib/postgresql/server.crt
+        -c ssl_key_file=/var/lib/postgresql/server.key
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./certs/server.crt:/certs/server.crt:ro
+      - ./certs/server.key:/certs/server.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coordinator -d coordinator"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  coordinator:
+    image: ${COORDINATOR_IMAGE:?set COORDINATOR_IMAGE in .env to a pinned release}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Every operator value comes from .env and nowhere else.
+    env_file:
+      - path: .env
+        required: true
+    # Fixed by this stack's layout.
+    environment:
+      GUARDIAN_ENV: prod
+      GUARDIAN_STELLAR_CONFIG: /etc/guardian/config/stellar.json
+      GUARDIAN_EVM_CONFIG: /etc/guardian/config/evm.json
+      GUARDIAN_METRICS_ENABLED: "true"
+    volumes:
+      - ./stellar.config.json:/etc/guardian/config/stellar.json:ro
+      - ./evm.config.json:/etc/guardian/config/evm.json:ro
+      - ./certs/ca.pem:/etc/guardian/tls/ca.pem:ro
+      # - ./operators.json:/etc/guardian/operators.json:ro
+    # The API is reached only through the proxy. Metrics are published on
+    # the host's loopback for a local Prometheus, and need the bearer token.
+    ports:
+      - "127.0.0.1:${COORDINATOR_METRICS_PORT:-9464}:9464"
+    # The process writes no files and needs no privileges.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Longer than GUARDIAN_SHUTDOWN_READY_DELAY_SECS plus
+    # GUARDIAN_SHUTDOWN_GRACE_SECS (5 + 20 by default), so in-flight
+    # requests finish on a stop or an update.
+    stop_grace_period: 30s
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      - coordinator
+    environment:
+      COORDINATOR_DOMAIN: ${COORDINATOR_DOMAIN:?set COORDINATOR_DOMAIN in .env}
+    ports:
+      - "${COORDINATOR_HTTP_PORT:-80}:80"
+      - "${COORDINATOR_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  postgres:
+  caddy-data:

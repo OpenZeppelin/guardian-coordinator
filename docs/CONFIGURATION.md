@@ -139,8 +139,8 @@ startup.
 
 The network and allowlist files are JSON. Unknown fields are refused, so a
 misspelled option stops startup instead of being ignored.
-Ready-to-copy examples for Stellar testnet and Sepolia are in
-`examples/config/`.
+Every stack in `examples/` carries ready-to-edit files for Stellar testnet
+and Sepolia (`examples/README.md`, Network files).
 
 ### Stellar networks file
 

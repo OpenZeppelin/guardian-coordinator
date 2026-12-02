@@ -10,3 +10,6 @@ dist/
 
 # Local configuration; RPC URLs may carry API keys.
 /.guardian/
+# Filled-in example stacks: passwords, keys and generated certificates.
+/examples/*/.env
+/examples/production/certs/

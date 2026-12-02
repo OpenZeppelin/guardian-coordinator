@@ -225,11 +225,32 @@ mod tests {
         assert!(parse(short).is_err());
     }
 
+    /// Every example stack's copy of the file parses, and the copies are
+    /// identical, so editing one without the others fails here.
     #[test]
-    fn the_example_file_parses() {
-        let example = include_str!("../../../examples/config/stellar.config.example.json");
-        let config = StellarConfig::from_json(example).unwrap();
-        assert!(config.networks.contains_key("stellar-testnet"));
+    fn the_example_files_parse_and_agree() {
+        let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+        let mut copies = Vec::new();
+        for dir in std::fs::read_dir(examples).unwrap() {
+            let path = dir.unwrap().path().join("stellar.config.json");
+            if path.exists() {
+                let json = std::fs::read_to_string(&path).unwrap();
+                let config = StellarConfig::from_json(&json)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                assert!(config.networks.contains_key("stellar-testnet"));
+                copies.push((path, json));
+            }
+        }
+        assert!(copies.len() >= 2, "the examples carry stellar.config.json");
+        for (path, json) in &copies[1..] {
+            assert_eq!(
+                json,
+                &copies[0].1,
+                "{} differs from {}",
+                path.display(),
+                copies[0].0.display()
+            );
+        }
     }
 
     fn config(extra: &str) -> Result<StellarConfig, String> {
