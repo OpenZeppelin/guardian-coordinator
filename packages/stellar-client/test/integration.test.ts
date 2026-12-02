@@ -135,6 +135,20 @@ describe.skipIf(!url)('against a running coordinator on the local Stellar networ
       payload: '{}',
       signature: { kind: 'ed25519', signature: a.sign(second.digest) },
     });
+    // Pages of one: the list holds at least two proposals here, so this
+    // crosses a page boundary with a real sealed cursor.
+    const paged: string[] = [];
+    let pages = 0;
+    for (let cursor: string | null = null; pages === 0 || cursor !== null; pages++) {
+      expect(pages, 'the cursor never ends').toBeLessThan(20);
+      const page = await c.listProposalsPage(accountId, { cursor, limit: 1 });
+      expect(page.proposals.length).toBeLessThanOrEqual(1);
+      paged.push(...page.proposals.map((p) => p.proposalId));
+      cursor = page.nextCursor;
+    }
+    expect(paged.length).toBeGreaterThanOrEqual(2);
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(paged).toEqual((await c.listProposals(accountId)).map((p) => p.proposalId));
     await c.cancelProposal(accountId, cancelled.proposalId, ids.a);
     const gone = await c.getProposal(accountId, cancelled.proposalId).catch((e: unknown) => e);
     expect(gone).toBeInstanceOf(GuardianStellarHttpError);

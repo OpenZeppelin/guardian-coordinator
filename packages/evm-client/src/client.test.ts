@@ -389,6 +389,37 @@ describe('listProposals', () => {
     await expect(looping.listProposals(ACCOUNT)).rejects.toMatchObject({ code: 'invalid_response' });
     expect(loop).toHaveBeenCalledTimes(2);
   });
+
+  it('listProposalsPage reads one page and returns its cursor', async () => {
+    const urls: string[] = [];
+    const replies = [
+      respond(200, { proposals: [], next_cursor: 'c1' }),
+      respond(200, { proposals: [] }),
+    ];
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return replies.shift()!;
+    });
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
+    await expect(client.listProposalsPage(ACCOUNT, { limit: 2 })).resolves.toEqual({ proposals: [], nextCursor: 'c1' });
+    await expect(client.listProposalsPage(ACCOUNT, { cursor: 'c1' })).resolves.toEqual({ proposals: [], nextCursor: null });
+    expect(urls.map((u) => [new URL(u).searchParams.get('cursor'), new URL(u).searchParams.get('limit')])).toEqual([
+      [null, '2'],
+      ['c1', null],
+    ]);
+  });
+
+  it('listProposalsPage refuses bad page options before sending, and a malformed next_cursor', async () => {
+    const fetch = vi.fn(async () => respond(200, { proposals: [], next_cursor: '' }));
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
+    for (const page of [{ limit: 0 }, { limit: 501 }, { cursor: '' }, { cursor: 1 }, 'c1']) {
+      await expect(client.listProposalsPage(ACCOUNT, page as never), JSON.stringify(page)).rejects.toMatchObject({
+        code: 'invalid_argument',
+      });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(client.listProposalsPage(ACCOUNT)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
 });
 
 describe('errors', () => {

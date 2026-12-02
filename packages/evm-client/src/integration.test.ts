@@ -73,6 +73,31 @@ describe.skipIf(!url)('against a running coordinator on Anvil', () => {
     );
     expect(bundle.proposalId).toBe(created.proposalId);
     expect((await cd.listProposals(accountId)).some((p) => p.proposalId === created.proposalId)).toBe(true);
+    const secondHash = keccak256(toHex(`client-test-second-${Date.now()}-${Math.random()}`));
+    const second = await ca.createProposal({
+      accountId,
+      signerId: a.signer.address,
+      userOpHash: secondHash,
+      nonce: nonce + 1n,
+      ttlSeconds: 3600,
+      payload: '{}',
+      signature: await a.account.sign({ hash: secondHash }),
+    });
+    // Pages of one: the list holds at least two proposals here, so this
+    // crosses a page boundary with a real sealed cursor.
+    const paged: string[] = [];
+    let pages = 0;
+    for (let cursor: string | null = null; pages === 0 || cursor !== null; pages++) {
+      expect(pages, 'the cursor never ends').toBeLessThan(20);
+      const page = await ca.listProposalsPage(accountId, { cursor, limit: 1 });
+      expect(page.proposals.length).toBeLessThanOrEqual(1);
+      paged.push(...page.proposals.map((p) => p.proposalId));
+      cursor = page.nextCursor;
+    }
+    expect(paged.length).toBeGreaterThanOrEqual(2);
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(paged).toEqual((await ca.listProposals(accountId)).map((p) => p.proposalId));
+    await ca.cancelProposal({ accountId, proposalId: second.proposalId, signerId: a.signer.address });
 
     const notOwner = await cb.cancelProposal({ accountId, proposalId: created.proposalId, signerId: b.signer.address }).catch((e: unknown) => e);
     expect((notOwner as GuardianEvmHttpError).code).toBe('authorization_failed');

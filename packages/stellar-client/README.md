@@ -230,6 +230,11 @@ existing proposal id with a different payload is refused with
   executed and expired proposals, then answers `pending_proposals_limit` if
   it is still full.
 - `listProposals` reads every page of the list and returns all of them.
+  `listProposalsPage(accountId, { cursor, limit })` reads one page (one
+  request) and returns `{ proposals, nextCursor }`; pass `nextCursor` back as
+  `cursor` and stop only when it is null, because a page can be short, even
+  empty, while more follow. `limit` is 1 to 500 (the server's default is
+  100). A cursor is valid only for the account it came from.
 - A proposal disappears when its signature expiration ledger passes, when it
   is cancelled, and when its nonce has been used on chain.
 

@@ -5,11 +5,14 @@ export { withLock } from './lock.js';
 export { Transport } from './request.js';
 export type { RequestOptions, TransportOptions } from './request.js';
 export {
+  addPageParams,
   checkClientOptions,
   collectPages,
   DEPLOYMENT_ID,
   field,
   MAX_LIST_PAGES,
+  MAX_PAGE_LIMIT,
+  nextCursor,
   optionalField,
   parseHealthList,
   parseNetworkHealth,
@@ -17,4 +20,4 @@ export {
   requireSuccess,
   sessionLockName,
 } from './shared.js';
-export type { CheckedClientOptions, Invalid, NetworkHealth, NetworkHealthStatus, StatusEnvelope } from './shared.js';
+export type { CheckedClientOptions, Invalid, NetworkHealth, NetworkHealthStatus, Page, StatusEnvelope } from './shared.js';

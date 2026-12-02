@@ -638,6 +638,37 @@ describe('listProposals paging', () => {
     });
     await expect(client(looping).listProposals(ACCOUNT_ID)).rejects.toMatchObject({ code: 'invalid_response' });
   });
+
+  it('listProposalsPage reads one page and returns its cursor', async () => {
+    const urls: URL[] = [];
+    const { fetch } = stubFetch({
+      'GET /stellar/proposals': (_body, url) => {
+        urls.push(url);
+        return url.searchParams.get('cursor') === null
+          ? { json: { proposals: [proposalBody()], next_cursor: 'c1' } }
+          : { json: { proposals: [], next_cursor: null } };
+      },
+    });
+    const c = client(fetch);
+    const first = await c.listProposalsPage(ACCOUNT_ID, { limit: 1 });
+    expect(first.proposals).toHaveLength(1);
+    expect(first.nextCursor).toBe('c1');
+    await expect(c.listProposalsPage(ACCOUNT_ID, { cursor: first.nextCursor })).resolves.toEqual({ proposals: [], nextCursor: null });
+    expect(urls.map((u) => [u.searchParams.get('cursor'), u.searchParams.get('limit')])).toEqual([
+      [null, '1'],
+      ['c1', null],
+    ]);
+  });
+
+  it('listProposalsPage refuses bad page options before sending, and a malformed next_cursor', async () => {
+    const { fetch, calls } = stubFetch({ 'GET /stellar/proposals': () => ({ json: { proposals: [], next_cursor: 7 } }) });
+    const c = client(fetch);
+    for (const page of [{ limit: 0 }, { limit: 501 }, { limit: 1.5 }, { cursor: '' }, { cursor: 7 }, []]) {
+      expect(await code(c.listProposalsPage(ACCOUNT_ID, page as never)), JSON.stringify(page)).toBe('invalid_argument');
+    }
+    expect(calls).toHaveLength(0);
+    expect(await code(c.listProposalsPage(ACCOUNT_ID))).toBe('invalid_response');
+  });
 });
 
 describe('per-call options', () => {

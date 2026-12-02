@@ -68,6 +68,14 @@ export interface GuardianNetworkHealth {
   rpcUrlsTotal: number;
 }
 
+/** Which page `listProposalsPage` reads. */
+export interface ProposalPageOptions {
+  /** `nextCursor` of the previous page; omit or null for the first page. */
+  cursor?: string | null;
+  /** Proposals per page, 1 to 500; the server's default is 100. */
+  limit?: number;
+}
+
 /** Per-call options every method takes last. */
 export interface RequestOptions {
   /** Cancels the call; it then fails with the client error code `aborted`. */
@@ -146,6 +154,13 @@ export interface StellarProposalSignature {
   kind: string;
   value: string;
   signedAt: number;
+}
+
+/** One page of `listProposalsPage`. */
+export interface StellarProposalPage {
+  proposals: StellarProposal[];
+  /** Pass it as `cursor` for the next page; null on the last page. */
+  nextCursor: string | null;
 }
 
 export interface StellarProposal {

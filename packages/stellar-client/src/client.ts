@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
+  addPageParams,
   checkClientOptions,
   collectPages,
+  nextCursor,
   requireSuccess,
   sessionLockName as lockName,
   Transport,
@@ -30,9 +32,11 @@ import type {
   CreateStellarProposalRequest,
   ExecutableStellarProposal,
   GuardianStatus,
+  ProposalPageOptions,
   RequestOptions,
   StellarAccountRegistration,
   StellarProposal,
+  StellarProposalPage,
   StellarSession,
   StellarSessionChallenge,
   StellarLoginOptions,
@@ -247,16 +251,29 @@ export class GuardianStellarClient {
    * `next_cursor` across pages until it is null.
    */
   async listProposals(accountId: string, options?: RequestOptions): Promise<StellarProposal[]> {
-    const id = accountIdArg(accountId);
-    return collectPages(
-      (cursor) => {
-        const params = new URLSearchParams({ account_id: id });
-        if (cursor !== null) params.set('cursor', cursor);
-        return this.transport.request('GET', `/stellar/proposals?${params}`, undefined, options);
-      },
-      (body) => field(body, 'proposals', isArray).map(parseProposal),
-      invalidResponse,
-    );
+    accountIdArg(accountId);
+    return collectPages(async (cursor) => {
+      const page = await this.listProposalsPage(accountId, { cursor }, options);
+      return { items: page.proposals, nextCursor: page.nextCursor };
+    }, invalidResponse);
+  }
+
+  /**
+   * One page of the list: one request. Read until `nextCursor` is null; a
+   * page can be short, even empty, while more follow.
+   */
+  async listProposalsPage(
+    accountId: string,
+    page?: ProposalPageOptions,
+    options?: RequestOptions,
+  ): Promise<StellarProposalPage> {
+    const params = new URLSearchParams({ account_id: accountIdArg(accountId) });
+    addPageParams(params, page, invalidArgument);
+    const body = await this.transport.request('GET', `/stellar/proposals?${params}`, undefined, options);
+    return {
+      proposals: field(body, 'proposals', isArray).map(parseProposal),
+      nextCursor: nextCursor(body, invalidResponse),
+    };
   }
 
   async getProposal(accountId: string, proposalId: string, options?: RequestOptions): Promise<StellarProposal> {

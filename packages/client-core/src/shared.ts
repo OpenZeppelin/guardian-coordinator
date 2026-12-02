@@ -84,26 +84,56 @@ export function requireSuccess(body: unknown, invalid: Invalid): void {
 
 export const MAX_LIST_PAGES = 1000;
 
+/** The most proposals one list page may hold (the server's limit). */
+export const MAX_PAGE_LIMIT = 500;
+
 /**
- * Follows `next_cursor` until it is null and returns every item. A cursor that
+ * Adds `cursor` and `limit` to a list query. `page` is the caller's
+ * `{ cursor, limit }`; values the server would refuse are refused here with
+ * `invalidArgument`, before anything is sent.
+ */
+export function addPageParams(params: URLSearchParams, page: unknown, invalidArgument: Invalid): void {
+  if (page === undefined) return;
+  if (!isObject(page)) invalidArgument('page must be an object');
+  const { cursor, limit } = page as Record<string, unknown>;
+  if (cursor !== undefined && cursor !== null) {
+    if (!isString(cursor) || cursor === '') invalidArgument('page.cursor must be a non-empty string or null');
+    params.set('cursor', cursor as string);
+  }
+  if (limit !== undefined) {
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_LIMIT) {
+      invalidArgument(`page.limit must be an integer from 1 to ${MAX_PAGE_LIMIT}`);
+    }
+    params.set('limit', String(limit));
+  }
+}
+
+/** A list response's `next_cursor`: null on the last page, or when the server sends none. */
+export function nextCursor(body: unknown, invalid: Invalid): string | null {
+  return optionalField(body, 'next_cursor', (v): v is string => isString(v) && v !== '', invalid);
+}
+
+/** One page of a list, its cursor already read with `nextCursor`. */
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+/**
+ * Reads pages until `nextCursor` is null and returns every item. A cursor that
  * repeats, or a list longer than MAX_LIST_PAGES pages, is an invalid response.
  */
-export async function collectPages<T>(
-  fetchPage: (cursor: string | null) => Promise<unknown>,
-  items: (body: unknown) => T[],
-  invalid: Invalid,
-): Promise<T[]> {
+export async function collectPages<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>, invalid: Invalid): Promise<T[]> {
   const out: T[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
-    const body = await fetchPage(cursor);
-    out.push(...items(body));
-    const next = isObject(body) ? body.next_cursor : undefined;
-    if (next === undefined || next === null) return out;
-    if (!isString(next) || seen.has(next)) invalid('response field next_cursor is malformed or repeats');
-    seen.add(next as string);
-    cursor = next as string;
+    const { items, nextCursor: next } = await fetchPage(cursor);
+    out.push(...items);
+    if (next === null) return out;
+    if (seen.has(next)) invalid('response field next_cursor repeats');
+    seen.add(next);
+    cursor = next;
   }
   return invalid(`the proposal list did not end within ${MAX_LIST_PAGES} pages`);
 }

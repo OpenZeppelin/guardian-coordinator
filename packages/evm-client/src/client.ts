@@ -1,6 +1,8 @@
 import {
+  addPageParams,
   checkClientOptions,
   collectPages,
+  nextCursor,
   requireSuccess,
   sessionLockName as lockName,
   Transport,
@@ -25,12 +27,14 @@ import type {
   EvmAccountRegistration,
   EvmLogoutRequest,
   EvmProposal,
+  EvmProposalPage,
   EvmSession,
   EvmSessionChallenge,
   EvmSignatureInput,
   EvmSigner,
   EvmTypedData,
   ExecutableEvmProposal,
+  ProposalPageOptions,
   RegisterEvmAccountRequest,
   RequestOptions,
 } from './types.js';
@@ -240,15 +244,25 @@ export class GuardianEvmClient {
    */
   async listProposals(accountId: string, options?: RequestOptions): Promise<EvmProposal[]> {
     requireAccountId(accountId);
-    return collectPages(
-      (cursor) => {
-        const params = new URLSearchParams({ account_id: accountId });
-        if (cursor !== null) params.set('cursor', cursor);
-        return this.request('GET', `/evm/proposals?${params}`, undefined, options);
-      },
-      (body) => responseField(body, 'proposals', isArray).map(parseProposal),
-      invalid,
-    );
+    return collectPages(async (cursor) => {
+      const page = await this.listProposalsPage(accountId, { cursor }, options);
+      return { items: page.proposals, nextCursor: page.nextCursor };
+    }, invalid);
+  }
+
+  /**
+   * One page of the list: one request. Read until `nextCursor` is null; a
+   * page can be short, even empty, while more follow.
+   */
+  async listProposalsPage(accountId: string, page?: ProposalPageOptions, options?: RequestOptions): Promise<EvmProposalPage> {
+    requireAccountId(accountId);
+    const params = new URLSearchParams({ account_id: accountId });
+    addPageParams(params, page, invalidArgument);
+    const body = await this.request('GET', `/evm/proposals?${params}`, undefined, options);
+    return {
+      proposals: responseField(body, 'proposals', isArray).map(parseProposal),
+      nextCursor: nextCursor(body, invalid),
+    };
   }
 
   async getProposal(accountId: string, proposalId: string, options?: RequestOptions): Promise<EvmProposal> {
