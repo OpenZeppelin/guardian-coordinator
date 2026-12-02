@@ -1,0 +1,9 @@
+# mutation             family    expected result
+none                   stellar   PASS
+none                   evm       PASS
+ApproveById            stellar   FAIL:SignatureOnCheckedInstance
+ReadModifyWrite        stellar   FAIL:NoLostApproval
+DeleteById             stellar   FAIL:DeletionNeedsEvidence
+CountOutsideTx         stellar   FAIL:CapHolds
+CreateShareLock        stellar   FAIL:CapHolds
+ApproveNoLock          stellar   FAIL:NoMutationWhilePaused

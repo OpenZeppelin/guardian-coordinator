@@ -451,7 +451,7 @@ jobs:
         run: npm test
 
   models:
-    name: TLA+ Session Model
+    name: TLA+ Models
     runs-on: ubuntu-latest
     timeout-minutes: 20
     if: github.repository_owner == 'OpenZeppelin'
@@ -484,5 +484,8 @@ jobs:
           echo "${TLA2TOOLS_SHA256}  ${RUNNER_TEMP}/tla2tools.jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=${RUNNER_TEMP}/tla2tools.jar" >> "${GITHUB_ENV}"
 
-      - name: Check the model and its broken variants
+      - name: Check the session model and its broken variants
         run: ./models/session-auth/check.sh
+
+      - name: Check the proposal lifecycle model and its broken variants
+        run: ./models/proposal-lifecycle/check.sh

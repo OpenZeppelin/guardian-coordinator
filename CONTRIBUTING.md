@@ -27,7 +27,7 @@ Tools:
 | Docker | Postgres, local Stellar and Anvil in the integration scripts, the image |
 | Stellar CLI and Foundry (`anvil`) | `scripts/test-e2e.sh`, `scripts/smoke-web.sh` and the client scripts |
 | Terraform 1.12 or newer | `infra/` |
-| Java | only the TLA+ model (`models/session-auth/check.sh`) |
+| Java | only the TLA+ models (`models/*/check.sh`) |
 
 Then:
 
@@ -144,6 +144,7 @@ Add the rows that match your change:
 | `infra/` | `terraform -chdir=infra fmt -check -recursive`, `init -backend=false`, `validate`, `test` |
 | `Dockerfile`, startup, shutdown | `scripts/test-image.sh` |
 | login, join, logout rules | `models/session-auth/check.sh` |
+| proposal create, approve, cancel, deletion, sweep or pause | `models/proposal-lifecycle/check.sh` (the `verify-proposal-lifecycle` skill) |
 | who may create, approve, cancel or read | qualification and its negative controls (`docs/QUALIFICATION.md`) |
 
 ## Rules worth knowing

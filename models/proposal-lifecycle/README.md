@@ -1,0 +1,110 @@
+# Proposal lifecycle model
+
+`ProposalLifecycle.tla` models the proposals of one account while requests
+race: the proposer creates them up to the per-account cap, two signers
+approve, the proposer cancels, a read deletes rows it observes as executed or
+expired, an operator pauses the account, and at any moment a nonce is used or
+an expiry passes. Every stored row is an *instance*: a create inserts a new
+instance id, so a proposal id that is deleted and created again gets a new
+one.
+
+Each request is split the way the code is: what it reads before its database
+transaction, the account row lock it takes (`FOR UPDATE` for create and
+pause, `FOR SHARE` for approve and cancel), and the statements it runs while
+holding it. Postgres runs at READ COMMITTED, so each statement sees what has
+committed; the lock is what orders requests, and the model holds it
+explicitly, so a weaker lock can be written as a broken variant.
+
+Run `./check.sh` (Java and tla2tools 1.7.4, as for `models/session-auth`;
+about a minute on a laptop, longer on a CI runner). It first checks that the
+code still has what the model relies on (`anchors.txt`), then runs TLC on the
+correct design for Stellar and for EVM, and on each broken variant in
+`expected.txt`.
+
+## Properties
+
+| Invariant | Promise | Harm if broken |
+|---|---|---|
+| `SignatureOnCheckedInstance` | a signature is stored only on the instance it was verified against | a signature verified against a deleted instance lands on its recreation, whose signer snapshot (membership) was never checked for that signer |
+| `NoLostApproval` | an approval answered 200 stays on its instance while the instance exists | a signer is told their approval counted, but it is gone from the bundle |
+| `DeletionNeedsEvidence` | only cancel deletes a row whose observation says it is still active | a live proposal disappears with its signatures |
+| `CapHolds` | an account never holds more unexpired proposals than the cap | concurrent creates pass `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` |
+| `NoMutationWhilePaused` | once an account is paused, no create, approve or cancel commits | a paused account keeps changing |
+
+Each must fail on a broken variant, or it proves nothing:
+
+| Broken variant | What it changes | Fails |
+|---|---|---|
+| `ApproveById` | approve inserts into whichever instance has the proposal id at commit, not the one it loaded | `SignatureOnCheckedInstance` |
+| `ReadModifyWrite` | approve writes back the signature set it loaded plus its own (Guardian's old EVM approve) | `NoLostApproval` |
+| `DeleteById` | lazy deletion deletes by proposal id instead of the observed instance id | `DeletionNeedsEvidence` |
+| `CountOutsideTx` | create counts the account's proposals before its transaction | `CapHolds` |
+| `CreateShareLock` | create locks the account row `FOR SHARE` instead of `FOR UPDATE` | `CapHolds` |
+| `ApproveNoLock` | approve reads the pause without locking the account row | `NoMutationWhilePaused` |
+
+## What each action mirrors
+
+| Action | Code |
+|---|---|
+| `CreateRead` | `crates/core/src/proposals/handlers.rs` `create`: `admit` (chain reads, a used nonce refused; Stellar's observed ledger) |
+| `CreateLock` | `crates/core/src/proposals/store.rs` `ProposalStore::create`: `lock_active_account(.., AccountLock::Update)` |
+| `CreateCount` | the same transaction: pause check, delete of this id's expired row, existing-row lookup, count of unexpired rows. Stellar judges expiry by admit's observed ledger, EVM by `Utc::now()` |
+| `CreateInsert` | the same transaction: insert of the instance and its first signature, commit |
+| `ApproveLoad` | `handlers.rs` `approve` up to `verify_approval`: `load_active` loads the row and observes it; an inactive row is not approved |
+| `ApproveLock`, `ApproveCommit` | `store.rs` `append_signature`: account row `FOR SHARE` (pause), instance `FOR SHARE`, insert `(instance_id, signer_id)` (primary key; a duplicate is `proposal_already_signed`) |
+| `CancelLoad`, `CancelLock`, `CancelCommit` | `handlers.rs` `cancel`, then `store.rs` `cancel`: account row `FOR SHARE` (pause), instance `FOR UPDATE`, proposer check, delete of that instance |
+| `ReadLoad`, `ReadObserve`, `ReadDelete` | `handlers.rs` `load_active`, `list` and `prune_inactive`: load rows, observe them, then `store.rs` `delete_instances` with the ids observed `Expired` or `Consumed`. `Absent`, `Active`, stale or failed observations delete nothing |
+| `Execute` | the nonce is used on chain: by the proposal's signatures or by any operation with the same nonce, before or after the coordinator deleted its copy |
+| `Expire` | a stored instance's expiry passes (Stellar: its signature expiration ledger; EVM: creation time plus the TTL) |
+| `Pause` | `crates/core/src/operator/store.rs` `set_pause`: account row `FOR UPDATE`, update |
+
+The retry after `pending_proposals_limit` (`prune_inactive`, then a second
+`ProposalStore::create` with the same admission) is a `Read*` deletion
+followed by a create whose `CreateRead` happened at the same moment as the
+first; the model covers it.
+
+## Bounds and assumptions
+
+Two proposal ids, three create requests (so a proposal can be created,
+cancelled and created again, and two creates can race), one approve request
+each from signers `b` and `c`, one cancel, one deleting read, a cap of one,
+and one pause. Creates and proposal ids are symmetric. The passing runs
+explore about 8.3 million (Stellar) and 4.5 million (EVM) distinct states.
+
+- **Observations are honest and only move forward.** A used nonce stays used
+  and a passed expiry stays passed, so an observation can be stale (it then
+  deletes nothing) but never reports an active proposal as inactive.
+  `DeletionNeedsEvidence` therefore checks *which* row is deleted, not
+  whether the observation was right. A lying or wrong observation (a
+  malicious RPC, EVM reading consumption at a block that can reorg, Stellar
+  mistaking a reset for expiry) is outside the model; `anchors.txt` pins the
+  code that keeps observations forward-only (EVM's `BlockTag::Finalized`,
+  Stellar's `Absent` for a reset or another network), and DESIGN.md's threat
+  model covers the RPC.
+- **EVM expiry is the coordinator's clock, not the chain's.** Replicas'
+  clocks can differ or step back; the model treats expiry as one forward
+  clock. A skewed replica can treat a proposal as expired up to the skew
+  early, which is a TTL fuzziness, not a deletion of a live proposal by the
+  wrong request.
+
+## Left out
+
+- Sessions, joins and revocation: `models/session-auth`.
+- Membership, signature verification and payload checks: the instance is
+  verified once against its immutable snapshot; the model takes that as given.
+- The sweeper (`crates/core/src/sweep.rs`): one `DELETE` of rows whose own
+  expiry is at or before the cutoff it read. It removes only rows expired by
+  that cutoff (up to replica clock skew on EVM). Modelling it costs about five
+  times the states for no new race.
+- Unpause, an approver approving twice, approve by the proposer, several
+  accounts or replicas (they share Postgres, which is what the locks are),
+  registration, storage encryption, rate limits.
+
+## What `check.sh` cannot see
+
+The anchors catch edits to the lines listed in `anchors.txt` and new insert
+or delete paths for proposal rows. They do not understand meaning: a change
+that keeps every anchored line but alters behaviour (for example a new
+`Liveness` value that a family maps differently, a transaction isolation
+change, or a new code path that writes proposal rows through raw SQL with
+other wording) passes. Read such changes against the table above.

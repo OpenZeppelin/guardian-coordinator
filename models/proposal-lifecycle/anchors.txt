@@ -1,0 +1,49 @@
+# What the model relies on in the code. Each line is one of:
+#   count|<file, or crates/*/src for all Rust sources>|<fixed string>|<how many times it occurs>
+#   order|<file>|<fixed string A>|<fixed string B>   (A's first line before B's)
+# A failure means the code changed under the model: re-read the changed code
+# against README.md ("What each action mirrors"), confirm the lock mode and
+# statement order it now has, then update the model or this file.
+#
+# Account row locks: approve and cancel FOR SHARE, create FOR UPDATE
+count|crates/core/src/proposals/store.rs|AccountLock::Share => query.for_share().first(conn).await.optional()?,|2
+count|crates/core/src/proposals/store.rs|AccountLock::Update => query.for_update().first(conn).await.optional()?,|2
+count|crates/core/src/proposals/store.rs|lock_active_account(conn, account_id, AccountLock::Share).await?;|2
+count|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|1
+# CreateLock before CreateCount: the count runs after the lock is held
+order|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|let active: i64 = counted.count().get_result(conn).await?;
+count|crates/core/src/proposals/store.rs|let active: i64 = counted.count().get_result(conn).await?;|1
+# ApproveCommit / CancelCommit act on the loaded instance id
+count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Share).await?;|1
+count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Update).await?;|1
+count|crates/core/src/proposals/handlers.rs|.append_signature(&guard, &account.account_id, proposal.instance_id, &accepted)|1
+count|crates/core/src/proposals/handlers.rs|.cancel(&guard, &account.account_id, proposal.instance_id)|1
+# Pause: set_pause locks the account row FOR UPDATE
+count|crates/core/src/operator/store.rs|.select(accounts::paused_at)|1
+# Every insert of a proposal or signature, and every write that deletes proposal rows
+count|crates/*/src|insert_into(proposals::table|1
+count|crates/*/src|insert_into(proposal_signatures::table|1
+count|crates/*/src|insert_signature(|3
+count|crates/*/src|diesel::delete(same_id|2
+count|crates/*/src|delete(proposals::table|2
+count|crates/*/src|delete(proposal_signatures|0
+count|crates/*/src|DELETE FROM proposal|1
+count|crates/*/src|update(proposals::table|0
+count|crates/*/src|UPDATE proposal|0
+count|crates/core/src/proposals/handlers.rs|delete_instances(|3
+count|crates/core/src/proposals/store.rs|diesel::delete(proposals::table.filter(proposals::instance_id.eq_any(instance_ids)))|1
+# ReadObserve: only Expired and Consumed delete; Absent never does
+count|crates/core/src/proposals/handlers.rs|Some(liveness @ (Liveness::Expired|1
+count|crates/core/src/proposals/handlers.rs|Some(Liveness::Absent) => Err(CommonError::ProposalNotFound.into()),|1
+count|crates/core/src/proposals/handlers.rs|if matches!(liveness, Liveness::Expired|1
+count|crates/core/src/proposals/handlers.rs|Liveness::Absent|3
+count|crates/core/src/proposals/handlers.rs|Liveness::Absent => {}|1
+# Observations only move forward: EVM reads consumption at the finalized
+# block; Stellar reports hidden rows (network reset or mismatch) as Absent
+count|crates/evm/src/family.rs|.current_nonce(chain, &slot.0, slot.1, BlockTag::Finalized)|1
+count|crates/stellar/src/expiry.rs|if !network_matches|1
+count|crates/stellar/src/expiry.rs|behind_creation {|1
+count|crates/stellar/src/expiry.rs|latest_ledger >= signature_expiration_ledger|1
+# Schema: one signature per signer and instance; signatures go with their instance
+count|crates/core/migrations/2026-10-22-000001_initial/up.sql|PRIMARY KEY (instance_id, signer_id)|1
+count|crates/core/migrations/2026-10-22-000001_initial/up.sql|instance_id BIGINT NOT NULL REFERENCES proposals (instance_id) ON DELETE CASCADE,|1

@@ -53,6 +53,7 @@ is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `scripts/test-stellar-client.sh` | Stellar client against the server on local Stellar, in Node and Chromium | Docker, psql, Stellar CLI, Node |
 | `scripts/test-image.sh` | The Docker image against Postgres | Docker, psql |
 | `models/session-auth/check.sh` | TLA+ model of session join, rotation and revocation | Java, tla2tools |
+| `models/proposal-lifecycle/check.sh` | TLA+ model of proposal create, approve, cancel, deletion and pause | Java, tla2tools |
 | `scripts/test-testnet-stellar.sh` | Passkey and delegated scenarios on Stellar testnet | `STELLAR_TESTNET_SOURCE_SECRET` |
 | `scripts/test-evm-real.sh` | OpenZeppelin account contracts on a local Sepolia fork | Foundry, a Sepolia RPC (`EVM_SEPOLIA_RPC_URL`, public by default) |
 

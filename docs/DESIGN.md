@@ -186,6 +186,10 @@ checks it, and broken variants fail their invariants.
 - **Lists** are paged with a sealed cursor; clients read until `next_cursor`
   is null.
 
+`models/proposal-lifecycle` is a TLA+ model of create (with the cap), approve,
+cancel, lazy deletion and pause racing with chain events; CI checks it, and
+broken variants fail their invariants.
+
 ## Storage
 
 Postgres only. Tables: `accounts`, `proposals`, `proposal_signatures`,
@@ -195,8 +199,10 @@ storage key is set) and are immutable for an instance.
 
 RPC and cryptographic work happens before a write transaction opens. The
 transaction then rechecks mutable state under row locks, always in the order
-session, account, proposal, and reads the clock after taking them, so a slow
-request does not reuse an earlier expiry decision.
+session, account, proposal. Login reads the clock after taking its locks, so a
+challenge that expires during verification is refused. Proposal transactions
+read it as they open, before their locks: a create that waited then counts a
+row that expired meanwhile as still active, which errs toward the cap.
 
 | Operation | Atomic unit |
 |---|---|

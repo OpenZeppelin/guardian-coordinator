@@ -39,6 +39,7 @@ an acceptance test breaks it), `family_lists.rs` and `family_dependencies.rs`.
 | `infra/` | `terraform -chdir=infra fmt -check -recursive`, `terraform -chdir=infra init -backend=false -input=false -lockfile=readonly` (as CI; never commit a rewritten `.terraform.lock.hcl` by accident), `terraform -chdir=infra validate`, `terraform -chdir=infra test` |
 | `Dockerfile`, startup or shutdown, family packaging, `scripts/test-image.sh` | `scripts/test-image.sh` (builds the image); `FAMILIES=stellar` or `FAMILIES=evm` for a variant |
 | Session login, join, logout, revocation rules | `models/session-auth/check.sh` (TLA+, needs Java) |
+| Proposal create, approve, cancel, deletion, sweep, pause | `models/proposal-lifecycle/check.sh` (TLA+, needs Java; skill `verify-proposal-lifecycle`) |
 | Business rules (who may approve, cancel, create) | Qualification (the `run-coordinator-qualification` skill) and the negative controls: `qualification/controls/run.sh [control]` (`docs/QUALIFICATION.md`, Negative controls) |
 | Behavior against deployed contracts | `scripts/test-evm-real.sh` (Sepolia fork; optional `EVM_SEPOLIA_RPC_URL`, a public RPC by default), `scripts/test-testnet-stellar.sh` (needs funded testnet secrets) |
 | `.github/workflows/`, `.github/actions/` | No local runner: parse the YAML, read GitHub's semantics for any new expression or event, and say the change is untested until a real run |
