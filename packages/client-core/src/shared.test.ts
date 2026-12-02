@@ -10,21 +10,21 @@ const isString = (v: unknown): v is string => typeof v === 'string';
 
 describe('checkClientOptions', () => {
   it('accepts the base options and defaults the timeout', () => {
-    const checked = checkClientOptions({ baseUrl: 'https://c.example', expectedDeploymentId: null }, 'baseUrl', invalid);
+    const checked = checkClientOptions({ guardianUrl: 'https://c.example', expectedDeploymentId: null }, invalid);
     expect(checked).toMatchObject({ baseUrl: 'https://c.example', expectedDeploymentId: null, timeoutMs: 10_000 });
   });
 
   it.each([
     [null, 'options are required'],
-    [{ baseUrl: 'ftp://c', expectedDeploymentId: null }, 'absolute http or https'],
-    [{ baseUrl: 'https://c/?a', expectedDeploymentId: null }, 'query, fragment or credentials'],
-    [{ baseUrl: 'https://u:p@c', expectedDeploymentId: null }, 'query, fragment or credentials'],
-    [{ baseUrl: 'https://c' }, 'expectedDeploymentId is required'],
-    [{ baseUrl: 'https://c', expectedDeploymentId: 'Bad' }, 'not a deployment id'],
-    [{ baseUrl: 'https://c', expectedDeploymentId: null, timeoutMs: 0 }, 'timeoutMs'],
-    [{ baseUrl: 'https://c', expectedDeploymentId: null, fetch: 'x' }, 'fetch must be a function'],
+    [{ guardianUrl: 'ftp://c', expectedDeploymentId: null }, 'absolute http or https'],
+    [{ guardianUrl: 'https://c/?a', expectedDeploymentId: null }, 'query, fragment or credentials'],
+    [{ guardianUrl: 'https://u:p@c', expectedDeploymentId: null }, 'query, fragment or credentials'],
+    [{ guardianUrl: 'https://c' }, 'expectedDeploymentId is required'],
+    [{ guardianUrl: 'https://c', expectedDeploymentId: 'Bad' }, 'not a deployment id'],
+    [{ guardianUrl: 'https://c', expectedDeploymentId: null, timeoutMs: 0 }, 'timeoutMs'],
+    [{ guardianUrl: 'https://c', expectedDeploymentId: null, fetch: 'x' }, 'fetch must be a function'],
   ])('refuses %j', (options, message) => {
-    expect(() => checkClientOptions(options, 'baseUrl', invalid)).toThrow(message);
+    expect(() => checkClientOptions(options, invalid)).toThrow(message);
   });
 });
 
@@ -39,13 +39,14 @@ describe('collectPages', () => {
 });
 
 describe('response helpers', () => {
-  it('reads health with null or missing RPC counts', () => {
+  it('reads health with a null usable count and a required total', () => {
     const base = { network: 'n', status: 'unknown', observed_at: null, last_success_at: null, observation_age_ms: null };
     expect(parseNetworkHealth({ ...base, rpc_urls_usable: null, rpc_urls_total: 2 }, isString, invalid)).toMatchObject({
       rpcUrlsUsable: null,
       rpcUrlsTotal: 2,
     });
-    expect(parseNetworkHealth(base, isString, invalid).rpcUrlsTotal).toBeNull();
+    // The server always sends the total.
+    expect(() => parseNetworkHealth(base, isString, invalid)).toThrow(Invalid);
     expect(() => parseNetworkHealth({ ...base, status: 'odd' }, isString, invalid)).toThrow(Invalid);
   });
 

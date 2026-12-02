@@ -35,14 +35,11 @@ export interface CheckedClientOptions {
   fetch: typeof globalThis.fetch;
 }
 
-/**
- * The options every client constructor takes. `urlKey` is the client's name
- * for the base URL (`guardianUrl` in both clients).
- */
-export function checkClientOptions(options: unknown, urlKey: string, invalid: Invalid): CheckedClientOptions {
+/** The options every client constructor takes; the base URL is `guardianUrl`. */
+export function checkClientOptions(options: unknown, invalid: Invalid): CheckedClientOptions {
   if (!isObject(options)) invalid('options are required');
   const o = options as Record<string, unknown>;
-  const raw = o[urlKey];
+  const raw = o.guardianUrl;
   let url: URL | null = null;
   try {
     url = new URL(String(raw));
@@ -50,10 +47,10 @@ export function checkClientOptions(options: unknown, urlKey: string, invalid: In
     url = null;
   }
   if (!isString(raw) || url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
-    invalid(`${urlKey} must be an absolute http or https URL`);
+    invalid('guardianUrl must be an absolute http or https URL');
   }
   if ((raw as string).includes('?') || (raw as string).includes('#') || url!.username !== '' || url!.password !== '') {
-    invalid(`${urlKey} must not have a query, fragment or credentials`);
+    invalid('guardianUrl must not have a query, fragment or credentials');
   }
   if (!('expectedDeploymentId' in o) || o.expectedDeploymentId === undefined) {
     invalid('expectedDeploymentId is required; pass null to turn the check off');
@@ -121,7 +118,7 @@ export interface NetworkHealth {
   observationAgeMs: number | null;
   /** Null until the network has been observed. */
   rpcUrlsUsable: number | null;
-  rpcUrlsTotal: number | null;
+  rpcUrlsTotal: number;
 }
 
 const HEALTH = new Set<string>(['healthy', 'degraded', 'unavailable', 'unknown']);
@@ -134,7 +131,7 @@ export function parseNetworkHealth(value: unknown, isNetwork: (v: unknown) => v 
     lastSuccessAt: field(value, 'last_success_at', isNullableString, invalid),
     observationAgeMs: field(value, 'observation_age_ms', isNullableUint, invalid),
     rpcUrlsUsable: optionalField(value, 'rpc_urls_usable', isUint, invalid),
-    rpcUrlsTotal: optionalField(value, 'rpc_urls_total', isUint, invalid),
+    rpcUrlsTotal: field(value, 'rpc_urls_total', isUint, invalid),
   };
 }
 

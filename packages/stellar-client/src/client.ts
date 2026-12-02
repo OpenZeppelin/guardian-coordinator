@@ -90,7 +90,7 @@ export class GuardianStellarClient {
   private readonly transport: Transport;
 
   constructor(opts: GuardianStellarClientOptions) {
-    const checked = checkClientOptions(opts, 'guardianUrl', invalidArgument);
+    const checked = checkClientOptions(opts, invalidArgument);
     this.transport = new Transport({
       baseUrl: checked.baseUrl,
       timeoutMs: checked.timeoutMs,

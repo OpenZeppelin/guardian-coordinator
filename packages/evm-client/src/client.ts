@@ -51,8 +51,8 @@ import {
   responseField,
 } from './validate.js';
 
-export const DOMAIN_NAME = 'Guardian Coordinator EVM Session';
-export const DOMAIN_VERSION = '1';
+export const EVM_SESSION_DOMAIN_NAME = 'Guardian Coordinator EVM Session';
+export const EVM_SESSION_DOMAIN_VERSION = '1';
 
 export function sessionLockName(network: string): string {
   return lockName('evm', network);
@@ -82,13 +82,39 @@ function signatureWire(signature: string | EvmSignatureInput): { kind: 'ecdsa'; 
   return { kind: 'ecdsa', value: requireSignature(signature.value, 'signature.value') };
 }
 
+/** The signer kind of every EVM signer. */
+const EVM_SIGNER_KIND = 'ecdsa';
+
+/**
+ * Why a challenge contradicts itself, or null: the typed data must be the
+ * session domain for the challenge's chain and repeat the challenge's fields,
+ * and the challenge must expire after it was issued.
+ */
+function challengeProblem(challenge: EvmSessionChallenge): string | null {
+  const { domain, message } = challenge.typedData;
+  if (domain.name !== EVM_SESSION_DOMAIN_NAME || domain.version !== EVM_SESSION_DOMAIN_VERSION || String(domain.chainId) !== challenge.network) {
+    return 'typed data domain is not the coordinator session domain for the challenge chain';
+  }
+  if (
+    message.wallet !== challenge.signerId ||
+    message.deployment !== challenge.deploymentId ||
+    message.nonce !== `0x${challenge.nonce}` ||
+    message.issuedAt !== challenge.issuedAt ||
+    message.expiresAt !== challenge.expiresAt
+  ) {
+    return 'typed data message does not match the challenge';
+  }
+  if (challenge.expiresAt <= challenge.issuedAt) return 'challenge expires before it is issued';
+  return null;
+}
+
 export class GuardianEvmClient {
   readonly guardianUrl: string;
   private readonly expectedDeploymentId: string | null;
   private readonly transport: Transport;
 
   constructor(options: GuardianEvmClientOptions) {
-    const checked = checkClientOptions(options, 'guardianUrl', invalidArgument);
+    const checked = checkClientOptions(options, invalidArgument);
     this.transport = new Transport({
       baseUrl: checked.baseUrl,
       timeoutMs: checked.timeoutMs,
@@ -111,6 +137,15 @@ export class GuardianEvmClient {
   }
 
   async challenge(chainId: number, signerId: string, options?: RequestOptions): Promise<EvmSessionChallenge> {
+    const challenge = await this.fetchChallenge(chainId, signerId, options);
+    // As the Stellar client: a challenge that contradicts itself is refused
+    // here. login checks the same and more, as challenge_mismatch.
+    const problem = challengeProblem(challenge);
+    if (problem !== null) invalid(problem);
+    return challenge;
+  }
+
+  private async fetchChallenge(chainId: number, signerId: string, options?: RequestOptions): Promise<EvmSessionChallenge> {
     const body = await this.request(
       'POST',
       '/evm/auth/challenge',
@@ -126,8 +161,8 @@ export class GuardianEvmClient {
     const network = requireChainId(chainId);
     const signerId = normalizeAddress(signer.address, 'signer.address');
     this.transport.checkOptions(options);
-    const challenge = await this.challenge(chainId, signerId, options);
-    this.checkChallenge(challenge, network, signerId, chainId);
+    const challenge = await this.fetchChallenge(chainId, signerId, options);
+    this.checkChallenge(challenge, network, signerId);
     const signature = requireSignature(await signer.signTypedData(challenge.typedData), 'signature');
     const body = await withLock(sessionLockName(network), () =>
       this.request(
@@ -138,8 +173,13 @@ export class GuardianEvmClient {
       ),
     );
     const session = parseSession(body);
-    if (session.network !== network || session.signerId !== signerId || !session.signers.some((s) => s.signerId === signerId)) {
-      invalid('verify response names another network or signer');
+    if (
+      session.network !== network ||
+      session.signerId !== signerId ||
+      session.signerKind !== EVM_SIGNER_KIND ||
+      !session.signers.some((s) => s.signerId === signerId && s.signerKind === EVM_SIGNER_KIND)
+    ) {
+      invalid('verify response names another network, signer or kind');
     }
     return session;
   }
@@ -254,28 +294,21 @@ export class GuardianEvmClient {
     );
   }
 
-  private checkChallenge(challenge: EvmSessionChallenge, network: string, signerId: Address, chainId: number): void {
-    const { domain, message } = challenge.typedData;
-    const mismatch = (reason: string) => {
+  /**
+   * Login's checks: the challenge names the requested chain, wallet and the
+   * expected deployment, and agrees with itself (challengeProblem, the same
+   * check challenge() makes). Any failure is challenge_mismatch.
+   */
+  private checkChallenge(challenge: EvmSessionChallenge, network: string, signerId: Address): void {
+    const mismatch = (reason: string): never => {
       throw new GuardianEvmClientError('challenge_mismatch', reason);
     };
     if (challenge.network !== network || challenge.signerId !== signerId) mismatch('challenge names another network or signer');
     if (this.expectedDeploymentId !== null && challenge.deploymentId !== this.expectedDeploymentId) {
       mismatch(`challenge is for deployment ${challenge.deploymentId}`);
     }
-    if (domain.name !== DOMAIN_NAME || domain.version !== DOMAIN_VERSION || domain.chainId !== chainId) {
-      mismatch('typed data domain is not the coordinator session domain for this chain');
-    }
-    if (
-      message.wallet !== signerId ||
-      message.deployment !== challenge.deploymentId ||
-      message.nonce !== `0x${challenge.nonce}` ||
-      message.issuedAt !== challenge.issuedAt ||
-      message.expiresAt !== challenge.expiresAt ||
-      challenge.expiresAt <= challenge.issuedAt
-    ) {
-      mismatch('typed data message does not match the challenge');
-    }
+    const problem = challengeProblem(challenge);
+    if (problem !== null) mismatch(problem);
   }
 
   private request(method: 'GET' | 'POST', path: string, body?: unknown, options?: RequestOptions): Promise<unknown> {

@@ -243,7 +243,7 @@ signerId)` returns a raw challenge, and `accountId(network, address)` is
 `code` on an HTTP error is the wire code in normalized spelling
 (`GUARDIAN_ACCOUNT_PAUSED` becomes `account_paused`), or `null` for a code the
 package does not know; `rawCode` keeps the wire code. `GUARDIAN_STELLAR_ERROR_CODES`
-lists every known code. It includes `account_released` for compatibility with
+lists every known code, and `normalizeStellarErrorCode(raw)` maps a wire code to it. It includes `account_released` for compatibility with
 Guardian's client; the coordinator never returns it.
 
 Invalid arguments throw `invalid_argument` before anything is sent, including a

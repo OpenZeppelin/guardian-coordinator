@@ -87,9 +87,10 @@ const expectedDeploymentId = new URL(url).hostname;
 typed data to the signer, and verifies the signature. Before the signer is
 called, the package checks that the challenge names the requested chain and
 wallet, the expected deployment, the coordinator's session domain
-(`DOMAIN_NAME`, `DOMAIN_VERSION` and the chain id) and the exact session types,
+(`EVM_SESSION_DOMAIN_NAME`, `EVM_SESSION_DOMAIN_VERSION` and the chain id) and the exact session types,
 and that the typed message repeats the challenge. If a check fails it throws
-`challenge_mismatch` and never calls the signer.
+`challenge_mismatch` and never calls the signer. A verify answer that names
+another chain, wallet or signer kind than `ecdsa` throws `invalid_response`.
 
 A signer is any object with an `address` and a `signTypedData` function. For a
 browser wallet, `eip1193Signer(provider, address)` builds one that calls the
@@ -219,7 +220,12 @@ await client.cancelProposal({ accountId, proposalId: proposal.proposalId, signer
   `invalid_argument` before a request is sent.
 
 `challenge(chainId, signerId)` returns a raw challenge for an app that drives
-the login itself.
+the login itself. It refuses, with `invalid_response`, a challenge that
+contradicts itself (a typed-data domain that is not the session domain of the
+challenge's chain, a message that does not repeat the challenge, or an expiry
+not after the issue time). It does not check that the challenge names the
+requested chain and wallet or the expected deployment: an app driving the login
+itself must check those, as `login` does.
 
 ## Errors
 

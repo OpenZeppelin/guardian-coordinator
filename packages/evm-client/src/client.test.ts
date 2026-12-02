@@ -77,6 +77,54 @@ describe('login', () => {
     expect(wallet.calls).toBe(0);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['another signer kind', { signer_kind: 'eip1271' }],
+    ['the signer listed with another kind', { signers: [{ signer_id: WALLET, signer_kind: 'eip1271' }] }],
+    ['a signer list without the signer', { signers: [{ signer_id: `0x${'22'.repeat(20)}`, signer_kind: 'ecdsa' }] }],
+  ])('refuses a verify answer naming %s', async (_, override) => {
+    const verified = { network: '31337', signer_id: WALLET, signer_kind: 'ecdsa', signers: [{ signer_id: WALLET, signer_kind: 'ecdsa' }], expires_at: 500 };
+    const replies = [respond(200, challengeBody()), respond(200, { ...verified, ...override })];
+    const fetch = vi.fn(async () => replies.shift()!);
+    const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
+    await expect(client.login(signer(), 31337)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('challenge', () => {
+  it('returns a consistent challenge and refuses one that contradicts itself', async () => {
+    const answer = (body: unknown) =>
+      new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch: vi.fn(async () => respond(200, body)) }).challenge(31337, WALLET);
+    expect((await answer(challengeBody())).nonce).toBe(NONCE);
+    const changed = (edit: (body: ReturnType<typeof challengeBody>) => void) => {
+      const body = challengeBody();
+      edit(body);
+      return body;
+    };
+    const contradictions = [
+      changed((b) => {
+        b.expires_at = 100;
+        b.typed_data.message.expiresAt = 100;
+      }),
+      challengeBody({ chainId: 1 }),
+      challengeBody({ wallet: `0x${'22'.repeat(20)}` }),
+      challengeBody({ deployment: 'evil.example' }),
+      changed((b) => (b.typed_data.domain.name = 'Other Session')),
+      changed((b) => (b.typed_data.domain.version = '2')),
+      changed((b) => (b.typed_data.message.nonce = `0x${'00'.repeat(32)}`)),
+      changed((b) => (b.typed_data.message.issuedAt = 101)),
+    ];
+    for (const body of contradictions) {
+      await expect(answer(body)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+    // Self-consistent but for another chain, wallet or deployment: challenge()
+    // returns it; login is what refuses it (challenge_mismatch, above).
+    const elsewhere = changed((b) => {
+      b.deployment_id = 'other.example';
+      b.typed_data.message.deployment = 'other.example';
+    });
+    expect((await answer(elsewhere)).deploymentId).toBe('other.example');
+  });
 });
 
 describe('typed data types', () => {
@@ -136,7 +184,17 @@ describe('status and success answers', () => {
             deployment_id: 'coordinator.local',
             session_ttl_seconds: 28800,
             networks: [{ name: '31337', chain_id: 31337 }],
-            health: [{ network: '31337', status: 'healthy', observed_at: null, last_success_at: null, observation_age_ms: null }],
+            health: [
+              {
+                network: '31337',
+                status: 'healthy',
+                observed_at: '2026-11-09T00:00:01+00:00',
+                last_success_at: '2026-11-09T00:00:01+00:00',
+                observation_age_ms: 120,
+                rpc_urls_usable: 1,
+                rpc_urls_total: 1,
+              },
+            ],
           },
           stellar: { deployment_id: 'coordinator.local' },
         },
@@ -145,7 +203,7 @@ describe('status and success answers', () => {
     const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: null, fetch });
     const status = await client.status();
     expect(status.domains.evm?.networks).toEqual([{ name: '31337', chainId: 31337 }]);
-    expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'healthy', rpcUrlsUsable: null });
+    expect(status.domains.evm?.health?.[0]).toMatchObject({ status: 'healthy', rpcUrlsUsable: 1, rpcUrlsTotal: 1 });
   });
 
   it('reads a null rpc_urls_usable, as the server sends for a network not yet observed', async () => {
@@ -226,8 +284,8 @@ describe('status and success answers', () => {
   });
 
   it('drops every trailing slash of the base URL', async () => {
-    const fetch = vi.fn(async (url: string) => {
-      expect(url).toBe('http://x/api/status');
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      expect(String(url)).toBe('http://x/api/status');
       return respond(200, { status: 'ok', version: '1', git_commit: 'a', started_at: 's', uptime_seconds: 1, domains: {} });
     });
     await new GuardianEvmClient({ guardianUrl: 'http://x/api///', expectedDeploymentId: null, fetch }).status();
@@ -252,8 +310,8 @@ describe('session recovery', () => {
       respond(200, verified, { 'set-cookie': 'guardian_evm_session_31337=fresh; HttpOnly; Path=/' }),
     ];
     const paths: string[] = [];
-    const fetch = vi.fn(async (url: string) => {
-      paths.push(new URL(url).pathname);
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      paths.push(new URL(String(url)).pathname);
       return replies.shift()!;
     });
     const client = new GuardianEvmClient({ guardianUrl: 'http://x', expectedDeploymentId: 'coordinator.local', fetch });
@@ -383,7 +441,7 @@ describe('cookies', () => {
       respond(200, { success: true }, { 'set-cookie': 'guardian_evm_session_31337=; Max-Age=0; Path=/' }),
       respond(200, { success: true }),
     ];
-    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       seen.push((init?.headers as Record<string, string>).cookie);
       return replies.shift()!;
     });

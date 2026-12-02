@@ -10,6 +10,7 @@ const CLIENT_2 = [
   'GuardianStellarClientError',
   'GuardianStellarHttpError',
   'buildStellarSessionMessage',
+  'normalizeStellarErrorCode',
   'compactP256Signature',
   'computeStellarProposalId',
   'encodeWebAuthnSigData',
@@ -26,7 +27,7 @@ const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.
 };
 
 describe('the package surface', () => {
-  it('exports exactly the CLIENT-2 values and the passkey helpers', () => {
+  it('exports exactly the CLIENT-2 values, the passkey helpers and the code normalizer', () => {
     expect(Object.keys(api).sort()).toEqual([...CLIENT_2].sort());
   });
 

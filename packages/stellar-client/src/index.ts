@@ -4,6 +4,7 @@ export {
   GUARDIAN_STELLAR_ERROR_CODES,
   GuardianStellarClientError,
   GuardianStellarHttpError,
+  normalizeStellarErrorCode,
 } from './errors.js';
 export type { GuardianStellarClientErrorCode, GuardianStellarErrorCode } from './errors.js';
 export { computeStellarProposalId, stellarAccountId, stellarSignerId } from './ids.js';

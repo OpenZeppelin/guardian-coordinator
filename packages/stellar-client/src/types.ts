@@ -65,7 +65,7 @@ export interface GuardianNetworkHealth {
   observationAgeMs: number | null;
   /** Null until the network has been observed. */
   rpcUrlsUsable: number | null;
-  rpcUrlsTotal: number | null;
+  rpcUrlsTotal: number;
 }
 
 /** Per-call options every method takes last. */

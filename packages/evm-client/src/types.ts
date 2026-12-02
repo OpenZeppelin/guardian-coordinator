@@ -10,7 +10,7 @@ export interface GuardianNetworkHealth {
   observationAgeMs: number | null;
   /** Null until the network has been observed. */
   rpcUrlsUsable: number | null;
-  rpcUrlsTotal: number | null;
+  rpcUrlsTotal: number;
 }
 
 /** Per-call options every method takes last. */
@@ -21,10 +21,16 @@ export interface RequestOptions {
   timeoutMs?: number;
 }
 
+/** One chain the EVM family serves, as `/status` lists it. */
+export interface GuardianEvmNetworkStatus {
+  name: string;
+  chainId: number;
+}
+
 export interface GuardianEvmDomainStatus {
   deploymentId: string;
   sessionTtlSeconds: number;
-  networks: { name: string; chainId: number }[];
+  networks: GuardianEvmNetworkStatus[];
   health?: GuardianNetworkHealth[];
 }
 
@@ -66,11 +72,17 @@ export interface EvmSessionChallenge {
   typedData: EvmTypedData;
 }
 
+/** One signer of a session. */
+export interface EvmSessionSignerInfo {
+  signerId: Address;
+  signerKind: string;
+}
+
 export interface EvmSession {
   network: string;
   signerId: Address;
   signerKind: string;
-  signers: { signerId: Address; signerKind: string }[];
+  signers: EvmSessionSignerInfo[];
   expiresAt: number;
 }
 
@@ -91,10 +103,16 @@ export interface EvmProposalSignature {
   signedAt: number;
 }
 
+/** One signer of a proposal's frozen signer set. */
+export interface EvmSnapshotSigner {
+  signerId: Address;
+  kind: string;
+}
+
 export interface EvmSignerSnapshot {
   multisigValidatorAddress: Address;
   threshold: number;
-  signers: { signerId: Address; kind: string }[];
+  signers: EvmSnapshotSigner[];
 }
 
 export interface EvmProposal {
@@ -120,7 +138,14 @@ export interface ExecutableEvmProposal {
   userOpHash: Hex;
   nonce: string;
   payload: string;
-  signatures: { signerId: Address; kind: string; value: Hex }[];
+  signatures: ExecutableEvmSignature[];
+}
+
+/** One signature of an executable bundle. */
+export interface ExecutableEvmSignature {
+  signerId: Address;
+  kind: string;
+  value: Hex;
 }
 
 export interface CreateEvmProposalRequest {

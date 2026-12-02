@@ -25,11 +25,12 @@
   ],
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run"
   },
   "devDependencies": {
     "@openzeppelin/guardian-coordinator-client-core": "0.1.0",
+    "@types/node": "20.19.43",
     "tsup": "^8.5.0",
     "typescript": "^5.7.2",
     "viem": "^2.47.5",

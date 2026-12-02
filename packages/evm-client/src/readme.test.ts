@@ -29,7 +29,7 @@ describe('README', () => {
 
   it('names only exported helpers and fields that exist', () => {
     for (const [, name] of readme.matchAll(/`(\w+)\(/g)) expect(name in api || name in prototype, name).toBe(true);
-    for (const name of ['GUARDIAN_EVM_ERROR_CODES', 'DOMAIN_NAME', 'DOMAIN_VERSION', 'GuardianEvmHttpError', 'GuardianEvmClientError']) {
+    for (const name of ['GUARDIAN_EVM_ERROR_CODES', 'EVM_SESSION_DOMAIN_NAME', 'EVM_SESSION_DOMAIN_VERSION', 'GuardianEvmHttpError', 'GuardianEvmClientError']) {
       expect(readme.includes(`\`${name}\``) && name in api, name).toBe(true);
     }
     const error = new api.GuardianEvmHttpError(400, 'Bad Request', '{"code":"invalid_evm_proposal","message":"m","meta":{"reason":"ttl_seconds"}}');

@@ -1,12 +1,11 @@
 # Guardian Coordinator
 
 Collects and verifies signatures for smart-account proposals on several chain
-families (Stellar first, EVM later), reads chain state, and never writes to a
-chain. Design: [RFC 0003](docs/rfcs/0003-guardian-coordinator.md). The Gate 0
-prototype is complete
-([results](docs/rfcs/0003-guardian-coordinator.md#105-gate-0-results)); the
-service is now being prepared for production, and what still needs agreement
-or access is listed in
+families (Stellar and EVM today), reads chain state, and never writes to a
+chain. Design: [RFC 0003](docs/rfcs/0003-guardian-coordinator.md). Both
+families have a server, a TypeScript client, qualification against the
+released image, and Docker Compose examples ([examples/](examples/README.md)).
+What still needs agreement or access before the first release is listed in
 [docs/AGREEMENTS.md](docs/AGREEMENTS.md).
 
 ## Run
