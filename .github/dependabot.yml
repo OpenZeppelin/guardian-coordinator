@@ -2,7 +2,7 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directories: ["/", "/.github/actions/*"]
+    directory: /
     schedule:
       interval: monthly
     groups:
@@ -21,9 +21,8 @@ updates:
     commit-message:
       prefix: "chore(deps): "
 
-  # The workspace depends on guardian-commons by path (../guardian-commons),
-  # which Dependabot cannot see, so its cargo update jobs may fail; the
-  # commons crates are updated by bumping COMMONS_REF (CONTRIBUTING.md).
+  # The guardian-commons crates are git dependencies pinned to COMMONS_REF;
+  # they move with scripts/bump-commons.sh (CONTRIBUTING.md).
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -31,13 +30,16 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Moved only by scripts/bump-commons.sh, with COMMONS_REF and infra/.
+      - dependency-name: "guardian-*"
     commit-message:
       prefix: "chore(deps): "
     labels: [dependabot, dependencies]
     open-pull-requests-limit: 5
 
-  # The same holds for npm: qualification/driver depends on
-  # file:../../../guardian-commons/packages/qualification.
+  # The root workspace: the clients. The qualification driver
+  # (qualification/driver) depends on a guardian-commons checkout and is not
+  # covered.
   - package-ecosystem: npm
     directory: /
     schedule:

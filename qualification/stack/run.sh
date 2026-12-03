@@ -57,6 +57,13 @@ case "${profile}" in
   *) usage ;;
 esac
 
+# The harness comes from the commons checkout: warn when it is not the pinned commit.
+"${root}/scripts/check-commons.sh"
+[[ -d "${root}/qualification/driver/node_modules" ]] || {
+  echo "the qualification driver is not installed: npm ci --prefix qualification/driver" >&2
+  exit 2
+}
+
 manifest="${root}/qualification/manifest"
 cli=(node "${commons}/packages/qualification/bin/guardian-qualification.ts")
 "${cli[@]}" validate --manifest "${manifest}" >/dev/null || exit 2
@@ -93,7 +100,7 @@ else
   # Untracked files count: a new source file changes the image as much as an edit.
   [[ -z "$(git -C "${root}" status --porcelain --untracked-files=normal)" ]] || commit="${commit}-dirty"
   qual_log "building the image at ${commit}"
-  docker build -q --build-context "commons=${commons}" --build-arg "GUARDIAN_GIT_COMMIT=${commit}" \
+  docker build -q --build-arg "GUARDIAN_GIT_COMMIT=${commit}" \
     -t "${image}" "${root}" >/dev/null || qual_die 2 "the image did not build"
   pairing=branch
 fi

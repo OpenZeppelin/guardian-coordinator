@@ -55,7 +55,7 @@ while IFS=$'\t' read -r name scenario network reason rule; do
   fi
   image="guardian-coordinator:control-${name}"
   build() {
-    docker build --progress=plain --build-context "commons=${commons}" --build-arg "GUARDIAN_GIT_COMMIT=control-${name}" \
+    docker build --progress=plain --build-arg "GUARDIAN_GIT_COMMIT=control-${name}" \
       -t "${image}" "${copy}" >"${out_root}/${name}.build.log" 2>&1
   }
   # One retry: Docker Desktop occasionally fails a build under load.

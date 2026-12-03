@@ -12,11 +12,9 @@ ENV SOURCE_DATE_EPOCH=0
 ENV RUSTFLAGS="--remap-path-prefix /app=. --remap-path-prefix /usr/local/cargo=cargo"
 ARG GUARDIAN_GIT_COMMIT=unknown
 ENV GUARDIAN_GIT_COMMIT=${GUARDIAN_GIT_COMMIT}
+# The guardian-commons crates are git dependencies pinned to one commit in
+# Cargo.toml and Cargo.lock; cargo fetches them during the build.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-# The shared crates resolve as ../guardian-commons from /app. Pass them as a
-# named build context: docker build --build-context commons=../guardian-commons .
-COPY --from=commons Cargo.toml /guardian-commons/Cargo.toml
-COPY --from=commons crates /guardian-commons/crates
 COPY crates ./crates
 # Network families compiled in (Cargo features of coordinator-server). The
 # released image has all of them; scripts/image-families.sh normalizes a

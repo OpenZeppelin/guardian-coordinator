@@ -16,6 +16,7 @@ on:
       - deny.toml
       - COMMONS_REF
       - package-lock.json
+      - qualification/driver/package-lock.json
       - "**/package.json"
       - .github/workflows/dependency-scan.yml
   schedule:
@@ -49,11 +50,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      # The workspace's path dependencies resolve there; cargo metadata needs
-      # them to build the dependency graph.
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
@@ -104,3 +100,8 @@ jobs:
       # the clients: moderate and above fail.
       - name: All dependencies, build and test tooling included
         run: npm audit --audit-level=moderate
+
+      # The qualification driver has its own lockfile (it links the clients
+      # and a guardian-commons checkout, so it is outside the root workspace).
+      - name: Qualification driver
+        run: npm audit --prefix qualification/driver --audit-level=moderate

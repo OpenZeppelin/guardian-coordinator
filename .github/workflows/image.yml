@@ -61,9 +61,6 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
-
       - name: Families
         id: families
         env:
@@ -79,7 +76,6 @@ jobs:
         uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
         with:
           context: .
-          build-contexts: commons=../guardian-commons
           platforms: linux/amd64
           load: true
           tags: guardian-coordinator:test
@@ -132,9 +128,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Families
         id: families
@@ -193,7 +186,6 @@ jobs:
         uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
         with:
           context: .
-          build-contexts: commons=../guardian-commons
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

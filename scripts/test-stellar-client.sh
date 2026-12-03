@@ -4,7 +4,6 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "${root}/scripts/lib.sh"
-"${root}/scripts/check-commons.sh"
 pg="coordinator-stellar-client-pg-$$"
 pg_port="${TEST_PG_PORT:-55436}"
 http_port="${TEST_HTTP_PORT:-3198}"

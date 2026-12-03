@@ -93,6 +93,12 @@ jobs:
         run: |
           npm ci --prefix ../guardian-commons/packages/qualification
           npm ci
+          npm ci --prefix qualification/driver
+
+      - name: Typecheck the driver against the built clients
+        run: |
+          npm run build --workspace packages/stellar-client --workspace packages/evm-client
+          npm run typecheck --prefix qualification/driver
 
       - name: Qualify
         env:
@@ -174,6 +180,12 @@ jobs:
         run: |
           npm ci --prefix ../guardian-commons/packages/qualification
           npm ci
+          npm ci --prefix qualification/driver
+
+      - name: Typecheck the driver against the built clients
+        run: |
+          npm run build --workspace packages/stellar-client --workspace packages/evm-client
+          npm run typecheck --prefix qualification/driver
 
       - name: Fund a throwaway testnet source key
         if: env.NETWORK == 'stellar-testnet'
@@ -259,6 +271,12 @@ jobs:
         run: |
           npm ci --prefix ../guardian-commons/packages/qualification
           npm ci
+          npm ci --prefix qualification/driver
+
+      - name: Typecheck the driver against the built clients
+        run: |
+          npm run build --workspace packages/stellar-client --workspace packages/evm-client
+          npm run typecheck --prefix qualification/driver
 
       - name: Run the negative controls
         run: qualification/controls/run.sh

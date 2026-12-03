@@ -4,7 +4,6 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "${root}/scripts/lib.sh"
-"${root}/scripts/check-commons.sh"
 image="${COORDINATOR_IMAGE:-guardian-coordinator:test}"
 net="coordinator-image-$$"
 pg="coordinator-image-pg-$$"
@@ -19,8 +18,7 @@ migration_lock=5135035202233716308
 
 if [[ "${SKIP_BUILD:-}" != "1" ]]; then
   commit="$(git -C "${root}" rev-parse --short HEAD)"
-  docker build --build-context "commons=${GUARDIAN_COMMONS_DIR:-${root}/../guardian-commons}" \
-    --build-arg "GUARDIAN_GIT_COMMIT=${commit}" --build-arg "FAMILIES=${families}" \
+  docker build --build-arg "GUARDIAN_GIT_COMMIT=${commit}" --build-arg "FAMILIES=${families}" \
     -t "${image}" "${root}"
 fi
 

@@ -9,8 +9,8 @@
     "qualify": "vitest run --config vitest.config.ts"
   },
   "devDependencies": {
-    "@openzeppelin/guardian-coordinator-evm-client": "0.1.0",
-    "@openzeppelin/guardian-coordinator-stellar-client": "0.1.0",
+    "@openzeppelin/guardian-coordinator-evm-client": "file:../../packages/evm-client",
+    "@openzeppelin/guardian-coordinator-stellar-client": "file:../../packages/stellar-client",
     "@openzeppelin/guardian-qualification": "file:../../../guardian-commons/packages/qualification",
     "@stellar/stellar-sdk": "17.4.0",
     "@types/node": "20.19.43",

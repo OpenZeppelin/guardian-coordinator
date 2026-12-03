@@ -4,7 +4,6 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "${root}/scripts/lib.sh"
-"${root}/scripts/check-commons.sh"
 dir="${root}/target/pg-tls"
 name="coordinator-pg-tls-$$"
 port="${TLS_PG_PORT:-55437}"

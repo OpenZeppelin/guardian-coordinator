@@ -1,6 +1,5 @@
 # cargo-deny: run in CI (`dependency-scan.yml`) and locally with
-# `cargo deny check`. guardian-commons must be checked out next to this
-# repository, as for a build.
+# `cargo deny check`.
 
 [graph]
 all-features = true
@@ -53,9 +52,12 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
-# Path dependencies (the workspace and guardian-commons) carry no version.
+# The workspace's own path dependencies carry no version.
 allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# guardian-commons crates are git dependencies pinned to COMMONS_REF.
+allow-git = ["https://github.com/OpenZeppelin/guardian-commons"]
+required-git-spec = "rev"

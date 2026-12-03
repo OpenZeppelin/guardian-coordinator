@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Checks that ../guardian-commons (or GUARDIAN_COMMONS_DIR, as the other
 # scripts read it) is the commit COMMONS_REF pins, with no uncommitted
-# changes to tracked files. CI and images build
-# against that commit; a local build uses whatever the checkout holds, so a
-# mismatch means testing something other than what ships.
+# changes to tracked files. Qualification and the local observability stack
+# run from that checkout, so a mismatch means testing a harness other than
+# the pinned one.
 #
 #   scripts/check-commons.sh                    # warn on a mismatch, exit 0
 #   COMMONS_STRICT=1 scripts/check-commons.sh   # exit 1 on a mismatch
 #
-# The test, smoke and image scripts run it before building.
+# qualification/stack/run.sh and scripts/observability-local.sh run it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,9 +29,9 @@ else
 fi
 
 if [[ -n "${problem}" ]]; then
-  echo "warning: ${problem}. CI builds against ${want:0:9}; to match it:" >&2
+  echo "warning: ${problem}. COMMONS_REF pins ${want:0:9}; to match it:" >&2
   echo "  git -C ${commons} checkout ${want}" >&2
-  echo "(a guardian-commons change under way is fine; bump COMMONS_REF once it is pushed, see CONTRIBUTING.md)" >&2
+  echo "(a guardian-commons change under way is fine; bump it with scripts/bump-commons.sh once it is pushed, see CONTRIBUTING.md)" >&2
   if [[ "${COMMONS_STRICT:-}" == "1" ]]; then
     exit 1
   fi
