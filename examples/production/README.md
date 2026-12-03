@@ -72,4 +72,5 @@ Real production also needs:
   readable by the container's user 10001) keeps it out of the environment.
   Keep a copy offline: losing it loses the stored proposals.
 
-The AWS reference stack in [`infra/`](../../infra) builds all of these.
+OpenZeppelin's AWS stack ([`docs/DEPLOY.md`](../../docs/DEPLOY.md)) builds all
+of these.

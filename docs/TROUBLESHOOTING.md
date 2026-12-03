@@ -15,7 +15,7 @@ Startup errors name the setting. The common ones:
 | `... must be set` | `GUARDIAN_DATABASE_URL` or `GUARDIAN_DEPLOYMENT_ID` missing |
 | `deployment id ... is not valid` | Lowercase letters, digits, dots and dashes only, 1 to 64 characters |
 | `cannot read GUARDIAN_STELLAR_CONFIG` / `_EVM_CONFIG` | The path does not exist or is unreadable (in ECS: the `files-init` container failed, see its log stream) |
-| `... is set, but this build has no ... family` | The image was built without that family (a variant; see its `io.openzeppelin.guardian-coordinator.families` label). Deploy an image with it, or unset the variable (remove the family from `families` in Terraform) |
+| `... is set, but this build has no ... family` | The image was built without that family (a variant; see its `io.openzeppelin.guardian-coordinator.families` label). Deploy an image with it, or unset the variable (stop serving the family) |
 | `... names no network; leave it unset to turn the ... family off` | The family's configuration file lists no network. Earlier versions accepted such a file and served nothing; now the variable must be unset instead |
 | maximum proposal lifetime exceeds `maxEntryTTL` | A Stellar network's configured lifetime is longer than the network keeps entries; lower it |
 | `sslmode` or `sslrootcert` refused, or a libpq variable named | The database URL uses a form the server refuses (CONFIGURATION.md, `GUARDIAN_DATABASE_URL`); unset the named `PG*` variable |

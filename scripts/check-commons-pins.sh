@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Checks that everything taken from guardian-commons comes from
 # OpenZeppelin/guardian-commons at the one commit in COMMONS_REF: the git
-# dependencies in Cargo.toml, every commons package in Cargo.lock, and the
-# Terraform module sources in infra/. CI runs it; scripts/bump-commons.sh
-# moves them together (CONTRIBUTING.md, Changing shared code).
+# dependencies in Cargo.toml and every commons package in Cargo.lock (the AWS
+# stack, with its module pins, is in guardian-workflows). CI runs it;
+# scripts/bump-commons.sh moves them together (CONTRIBUTING.md, Changing
+# shared code).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,21 +46,6 @@ while read -r name source; do
   [[ "${source}" == "git+${repo}?rev=${want}#${want}" ]] ||
     complain "Cargo.lock: ${name} comes from '${source}', not ${repo} at COMMONS_REF (a local [patch]? run cargo fetch)"
 done <<< "${lock}"
-
-# infra/: every module that is not in this directory is a guardian-commons
-# module at COMMONS_REF (provider sources sit in required_providers blocks as
-# `source = "hashicorp/aws"` and are not module sources).
-prefix="\"git::${repo}.git//terraform/modules/"
-while read -r source; do
-  [[ -z "${source}" ]] && continue
-  # A module in this directory; a path that leaves it (..) is checked below.
-  case "${source}" in *..*) ;; \"./*) continue ;; esac
-  # The repository is compared literally (a regex would let '.' match any
-  # character); only the module name and the commit are matched by pattern.
-  rest="${source#"${prefix}"}"
-  [[ "${source}" == "${prefix}"* && "${rest}" =~ ^[a-z-]+\?ref=${want}\"$ ]] ||
-    complain "infra/: module ${source} is not git::${repo}.git//terraform/modules/<name>?ref=COMMONS_REF"
-done < <(awk '/^module "/ { inmod = 1 } inmod && /^ *source *=/ { sub(/^ *source *= */, ""); print; inmod = 0 }' "${root}"/infra/*.tf)
 
 if [[ "${status}" -eq 0 ]]; then
   echo "guardian-commons pins agree: ${want:0:9}"

@@ -42,7 +42,7 @@ is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `cargo test --workspace` | Unit and in-process tests | |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lints | |
 | `cargo fmt --all -- --check` | Formatting | |
-| `scripts/check-commons-pins.sh` | `COMMONS_REF`, `Cargo.toml`, `Cargo.lock` and `infra/` name the same guardian-commons commit | |
+| `scripts/check-commons-pins.sh` | `COMMONS_REF`, `Cargo.toml` and `Cargo.lock` name the same guardian-commons commit | |
 | `npm ci && npm run typecheck && npm run build && npm test` | TypeScript packages (npm workspace at the root) | Node |
 | `scripts/check-schema.sh` | Schema constraints | Docker, psql |
 | `scripts/test-postgres.sh` | Storage against Postgres | Docker, psql |
@@ -119,7 +119,7 @@ tag and `main`, each with a signed build-provenance attestation
 |---|---|
 | [DESIGN.md](docs/DESIGN.md) | What the coordinator is, its principles, architecture and threat model |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | Every setting: production checks, rate limits, operators, encryption, metrics |
-| [DEPLOY.md](docs/DEPLOY.md) | The AWS stack ([infra/](infra/README.md)) and deploys |
+| [DEPLOY.md](docs/DEPLOY.md) | Image releases, rollouts to AWS, what a deployment needs |
 | [RUNBOOK.md](docs/RUNBOOK.md) | Alarms, secrets, backups, restore, code hashes |
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Startup and request errors |
 | [QUALIFICATION.md](docs/QUALIFICATION.md) | Qualifying an image |
@@ -139,7 +139,6 @@ tag and `main`, each with a signed build-provenance attestation
 | `packages/client-core` | Request, cookie, error and lock code shared by the TypeScript clients; bundled into each, never published |
 | `packages/evm-client` | TypeScript client for the EVM family |
 | `packages/stellar-client` | TypeScript client for the Stellar family |
-| `infra/` | The AWS stack (Terraform); see [infra/README.md](infra/README.md) |
 | `examples/` | Docker Compose stacks; see [examples/README.md](examples/README.md) |
 | `qualification/` | Scenarios that qualify the image |
 | `loadtest/` | The load test |
