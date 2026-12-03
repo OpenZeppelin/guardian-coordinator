@@ -738,7 +738,13 @@ async fn rule_changes_after_create_do_not_change_the_proposal() {
         .simulation_error(std::slice::from_ref(&with_b))
         .await
         .expect("the chain refuses the removed signer");
-    assert!(error.contains("#3016"), "{error}");
+    // A local quickstart RPC reports the account contract's error (#3016, no
+    // such signer); testnet's RPC reports only the host's auth failure. The
+    // submission below proves the refusal on chain either way.
+    assert!(
+        error.contains("#3016") || error.contains("Error(Auth, InvalidAction)"),
+        "{error}"
+    );
     let resources = prepared
         .resources(&[signed_outside(&prepared, &[&a, &c])])
         .await;
