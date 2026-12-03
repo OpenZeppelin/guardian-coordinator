@@ -283,15 +283,24 @@ jobs:
       # in this run is instrumented: the unit tests, the end-to-end suite, and
       # the servers the client scripts and the smoke page start. Codecov
       # reports it; it never fails a check (codecov.yml).
+      # The version is pinned: `show-env --sh` below needs 0.7 or newer, and
+      # an unpinned install took whatever the action's commit called latest.
       - name: Install cargo-llvm-cov
         if: matrix.coverage
-        uses: taiki-e/install-action@4a44d353abec8bd780e47de38e5bc5ea77053391 # cargo-llvm-cov
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
 
       - name: Instrument this job's builds for coverage
         if: matrix.coverage
         run: |
           set -euo pipefail
           cargo llvm-cov clean --workspace
+          # Read show-env first, so its failure fails this step (a failure
+          # inside `< <(...)` is ignored, and the tests then run uninstrumented).
+          env_lines="$(cargo llvm-cov show-env --sh)"
+          grep -q '^export LLVM_PROFILE_FILE=' <<< "${env_lines}" ||
+            { echo "::error::cargo llvm-cov show-env set no LLVM_PROFILE_FILE"; exit 1; }
           # show-env quotes some values; GITHUB_ENV takes them literally, so
           # evaluate each and write the plain value.
           while IFS= read -r line; do
@@ -299,7 +308,7 @@ jobs:
             name=${line#export }
             name=${name%%=*}
             echo "${name}=${!name}" >> "${GITHUB_ENV}"
-          done < <(cargo llvm-cov show-env --sh)
+          done <<< "${env_lines}"
 
       - name: Run the unit tests under coverage
         if: matrix.coverage

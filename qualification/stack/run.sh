@@ -247,7 +247,7 @@ export QUAL_PG_PASSWORD="${pg_password}"
 
 docker run -d --name "${pg}" -e POSTGRES_PASSWORD="${pg_password}" -p "127.0.0.1:${pg_port}:5432" "${POSTGRES_IMAGE}" >/dev/null
 qual_on_exit "docker rm -f '${pg}'"
-qual_wait_cmd 60 docker exec "${pg}" pg_isready -U postgres || qual_die 2 "Postgres did not start"
+qual_wait_cmd 60 docker exec "${pg}" pg_isready -h 127.0.0.1 -U postgres || qual_die 2 "Postgres did not start"
 qual_wait_cmd 30 docker exec "${pg}" psql -U postgres -c 'select 1' || qual_die 2 "Postgres does not accept queries"
 
 join_json() { local IFS=,; echo "$*"; }
