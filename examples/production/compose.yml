@@ -12,8 +12,7 @@
 # lists every problem at once. The bundled Postgres has TLS but no backups or
 # replication: for real production use a managed database and start only the
 # coordinator and the proxy (docker compose up -d coordinator proxy, after
-# removing depends_on). On AWS, use the reference stack in ../../infra
-# instead (docs/DEPLOY.md).
+# removing depends_on). Deploying to AWS: docs/DEPLOY.md.
 #
 # Walkthrough: README.md. Every variable: ../../docs/CONFIGURATION.md.
 name: coordinator-production

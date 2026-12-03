@@ -2,8 +2,8 @@
 
 Ready-to-run Docker Compose stacks for the coordinator image, one directory
 each. Copy one, fill in its `.env`, and adapt it. What every variable means is
-in [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md); the AWS reference
-deployment is [`infra/`](../infra) with [`docs/DEPLOY.md`](../docs/DEPLOY.md).
+in [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md); deploying to AWS is
+[`docs/DEPLOY.md`](../docs/DEPLOY.md).
 
 | Directory | Serves | Use it for |
 |---|---|---|

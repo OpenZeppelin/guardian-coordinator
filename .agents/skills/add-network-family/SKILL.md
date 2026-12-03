@@ -1,6 +1,6 @@
 ---
 name: add-network-family
-description: Add a new chain family (for example Solana) to the coordinator, or check how far such work has got - the family crate, the Cargo feature, server wiring, every hand-kept family list, Terraform, the image, CI, clients and qualification. Use when asked to add or prototype a network family, to assess whether a chain fits the coordinator, or to review a diff that adds one.
+description: Add a new chain family (for example Solana) to the coordinator, or check how far such work has got - the family crate, the Cargo feature, server wiring, every hand-kept family list, the AWS stack, the image, CI, clients and qualification. Use when asked to add or prototype a network family, to assess whether a chain fits the coordinator, or to review a diff that adds one.
 ---
 
 # Add a network family
@@ -32,8 +32,8 @@ most limits.
 2. Server wiring and the feature (checklist steps 2 to 4).
 3. Run `cargo test -p coordinator-server --test family_lists --test
    family_dependencies`: the failures name every hand-kept list still missing
-   the family (image script, Dockerfile, smoke test loop, CI matrix,
-   Terraform, `compile_error!`). Fix until both pass.
+   the family (image script, Dockerfile, smoke test loop, CI matrix, npm
+   publish workflow, `compile_error!`). Fix until both pass.
 4. The rest of checklist steps 5 to 14 (operations, tests, clients and
    qualification) that step 3 did not already cover.
 
@@ -46,7 +46,8 @@ Use `coordinator-validation-matrix`, plus:
   and `cargo test` with the same flags;
 - `FAMILIES=<family> scripts/test-image.sh` and the default
   `scripts/test-image.sh`;
-- `terraform -chdir=infra test`.
+- the AWS stack in guardian-workflows (`guardian-coordinator/infra`): its
+  `terraform test` and `scripts/check-coordinator.sh main` once this lands.
 
 ## Guardrails
 
@@ -54,5 +55,5 @@ Use `coordinator-validation-matrix`, plus:
   `family_dependencies.rs` enforces it.
 - A family is served only when its config variable names a file with at
   least one network; keep that behavior.
-- Prod deploys only the image with every known family. Adding a family to
-  `known_families` in `infra/main.tf` means prod needs an image with it.
+- Mainnet deploys only the image with every family in `KNOWN_FAMILIES`
+  (`aws-deploy.yml`). Adding one means mainnet needs an image with it.

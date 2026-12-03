@@ -10,8 +10,8 @@ is off. Boolean variables take `true`, `false`, `1`, `0`, `yes`, `no`, `on` or
 `off`, in any case.
 `crates/server/tests/configuration_doc.rs` fails when the code reads a
 `GUARDIAN_*` variable this page does not list, or this page lists one the code
-no longer reads. The AWS stack (`infra/`) sets most of these itself; see
-`DEPLOY.md`, What the stack sets.
+no longer reads. OpenZeppelin's AWS stack sets most of these itself
+(`DEPLOY.md`).
 
 ## Dev and prod
 

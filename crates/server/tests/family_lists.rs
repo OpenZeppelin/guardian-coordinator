@@ -1,7 +1,7 @@
 //! Families are listed by hand outside `KNOWN_FAMILIES`: in the server's
 //! `compile_error!`, the image build script, the Dockerfile, the image smoke
-//! test, the CI matrix, the npm publish workflow and Terraform. Each list must name the same families,
-//! in the same order, so a new family cannot be left out of one of them
+//! test, the CI matrix and the npm publish workflow. Each list must name the
+//! same families, in the same order, so a new family cannot be left out of one of them
 //! (docs/ADDING_A_NETWORK.md).
 
 use std::path::Path;
@@ -107,16 +107,4 @@ fn the_npm_release_publishes_every_family_client() {
         assert_contains(workflow, &format!("\n      {client}:\n"));
         assert_contains(workflow, &format!("packages+=({client})"));
     }
-}
-
-#[test]
-fn terraform_knows_the_same_families() {
-    assert_contains(
-        "infra/variables.tf",
-        &format!("contains([{}], f)", joined(", ", true)),
-    );
-    assert_contains(
-        "infra/main.tf",
-        &format!("known_families = [{}]", joined(", ", true)),
-    );
 }

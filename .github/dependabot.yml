@@ -30,7 +30,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # Moved only by scripts/bump-commons.sh, with COMMONS_REF and infra/.
+      # Moved only by scripts/bump-commons.sh, with COMMONS_REF.
       - dependency-name: "guardian-*"
     commit-message:
       prefix: "chore(deps): "
@@ -50,12 +50,5 @@ updates:
     groups:
       npm-deps:
         patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps): "
-
-  - package-ecosystem: terraform
-    directory: /infra
-    schedule:
-      interval: monthly
     commit-message:
       prefix: "chore(deps): "

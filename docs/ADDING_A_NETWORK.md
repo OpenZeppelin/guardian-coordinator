@@ -19,8 +19,8 @@ file chosen at run time. This page is the checklist for adding one.
   qualification cover that one image. A variant with fewer families can be
   built by hand (`docs/DEPLOY.md`, Images and families) for dev and staging;
   it is labelled with its families, a deploy refuses a stack serving a family
-  it lacks, and prod accepts only the image with every family. A stack chooses its families with
-  `families` in Terraform. For isolation between families, run one stack per
+  it lacks, and prod accepts only the image with every family. A stack
+  chooses its families by the configuration files it sets. For isolation between families, run one stack per
   family from the same image: they then share no process, pool, rate limits or
   secrets. Features are for packaging, not a security boundary: leaving a
   family out removes only a few dependencies.
@@ -66,15 +66,17 @@ Code:
 
 Operations:
 
-5. `infra/variables.tf`: allow the family in the `families` validation;
-   `infra/main.tf`: add it to `known_families` (prod deploys only images
-   with every known family).
-6. `infra/main.tf`: set the family's configuration variable when it is ready,
-   like `GUARDIAN_STELLAR_CONFIG`; `infra/secrets.tf` creates its secret from
-   `families`. Add a case to `infra/tests`.
+5. The AWS stack, in guardian-workflows (`guardian-coordinator/infra`): allow
+   the family in `families`, add it to `known_families`, set its
+   configuration variable and create its secret, with a test case. Its CI
+   (`scripts/check-coordinator.sh`) fails until its families match
+   `KNOWN_FAMILIES` on this repository's `main`.
+6. `.github/workflows/aws-deploy.yml` needs no change: mainnet's check reads
+   `KNOWN_FAMILIES`.
 7. `docs/CONFIGURATION.md`: document the variable and its file format
    (`crates/server/tests/configuration_doc.rs` fails until you do).
-8. `docs/DEPLOY.md`: the secret name and the file's contents.
+8. The stack's first-deployment guide (guardian-workflows): the secret name
+   and the file's contents.
 9. `scripts/image-families.sh`: add the family to `KNOWN`; `Dockerfile`: add
    it to both `ARG FAMILIES` defaults; `scripts/test-image.sh`: configure the
    family when the image has it, check its `/status` block and one challenge,
@@ -83,8 +85,8 @@ Operations:
 
 `crates/server/tests/family_lists.rs` fails until every hand-kept list names
 the family: `KNOWN_FAMILIES`, the `compile_error!` condition, the image script,
-the Dockerfile defaults, the smoke test's loop, the CI matrix, and the
-Terraform validation and `known_families`.
+the Dockerfile defaults, the smoke test's loop, the CI matrix and the npm
+publish workflow.
 
 Tests and clients:
 

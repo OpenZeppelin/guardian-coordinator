@@ -20,9 +20,8 @@ Tools:
 | Node 22.18 or newer, then `npm ci` at the root | TypeScript clients, smoke page |
 | Docker | Postgres, local Stellar and Anvil in the integration scripts, the image |
 | Stellar CLI and Foundry (`anvil`) | `scripts/test-e2e.sh`, `scripts/smoke-web.sh` and the client scripts |
-| Terraform 1.12 or newer | `infra/` |
 | Java | only the TLA+ models (`models/*/check.sh`) |
-| [guardian-commons](https://github.com/OpenZeppelin/guardian-commons) cloned next to this repository at `COMMONS_REF` | only qualification (`docs/QUALIFICATION.md`), `scripts/observability-local.sh` and commons' Terraform helpers (`terraform/bin/tf`) |
+| [guardian-commons](https://github.com/OpenZeppelin/guardian-commons) cloned next to this repository at `COMMONS_REF` | only qualification (`docs/QUALIFICATION.md`) and `scripts/observability-local.sh` |
 
 Then:
 
@@ -37,21 +36,20 @@ complete local stack with a browser page for trying flows by hand.
 ## guardian-commons and `COMMONS_REF`
 
 [guardian-commons](https://github.com/OpenZeppelin/guardian-commons) holds the
-code shared with Guardian: Rust crates, Terraform modules, the qualification
+code shared with Guardian: Rust crates, Terraform modules (used by the AWS
+stack in guardian-workflows, which pins them itself), the qualification
 harness and the local observability stack. `COMMONS_REF` holds one full
 commit SHA of it, and everything taken from guardian-commons uses that commit:
 
 - `Cargo.toml`: the commons crates are git dependencies with `rev` set to it,
   and `Cargo.lock` records it;
-- `infra/`: the module sources are `git::` sources with `?ref=` set to it, so a
-  deploy applies this commit's `infra/` with exactly those modules;
 - qualification and `scripts/observability-local.sh` run from a guardian-commons
   checkout next to this repository; `scripts/check-commons.sh` warns when that
   checkout is at another commit or has uncommitted changes
   (`COMMONS_STRICT=1` makes it fail).
 
-`scripts/check-commons-pins.sh` fails when `COMMONS_REF`, `Cargo.toml`,
-`Cargo.lock` and `infra/` name different commits; CI runs it.
+`scripts/check-commons-pins.sh` fails when `COMMONS_REF`, `Cargo.toml` and
+`Cargo.lock` name different commits; CI runs it.
 
 ### Changing shared code
 
@@ -72,18 +70,14 @@ commit SHA of it, and everything taken from guardian-commons uses that commit:
    The patch rewrites `Cargo.lock`; delete the file and restore the lock
    (`git checkout Cargo.lock`) before committing. `check-commons-pins.sh`
    fails while the lock points at the local checkout, and image builds
-   (`--locked`) refuse the rewritten lock. To try an unpushed
-   Terraform module change, point that module's `source` in `infra/main.tf`
-   at `../../guardian-commons/terraform/modules/<name>` and run `terraform init`
-   again; the pin check fails until the source is restored.
+   (`--locked`) refuse the rewritten lock.
 3. Bump in its own commit with `scripts/bump-commons.sh <full sha>`, which
-   updates `COMMONS_REF`, `Cargo.toml`, `Cargo.lock` and `infra/` together.
+   updates `COMMONS_REF`, `Cargo.toml` and `Cargo.lock` together.
    Use the subject `chore: bump guardian-commons to <short sha>` and list the
    commons commits it brings in the body (the script prints the compare link).
-4. Run the checks the commons change touches (crates: the Rust suites;
-   Terraform modules: `terraform validate` and `terraform test` in `infra/`;
-   the qualification harness: a qualification run). The full CI runs on the
-   bump, since it changes the image and what a deploy applies.
+4. Run the checks the commons change touches (crates: the Rust suites; the
+   qualification harness: a qualification run). The full CI runs on the bump,
+   since it changes the image.
 
 ## Where things are
 
@@ -95,7 +89,6 @@ commit SHA of it, and everything taken from guardian-commons uses that commit:
 | `crates/server` | the binary, and the end-to-end tests in `crates/server/tests` |
 | `packages/` | TypeScript clients |
 | `qualification/` | qualification of the built image through the clients |
-| `infra/` | the service's Terraform stack (environments live elsewhere) |
 | `docs/` | design (`DESIGN.md`), configuration, OpenAPI, runbook |
 
 Adding a chain family: `docs/ADDING_A_NETWORK.md`.
@@ -141,7 +134,7 @@ Add the rows that match your change:
 | request or response shapes, error codes | `cargo run -q -p coordinator-server --bin gen-openapi` to regenerate `docs/openapi/`, the TypeScript checks below, and an entry in `CHANGELOG.md` |
 | `packages/` | `npm run typecheck && npm run build && npm test`; against a server: `scripts/test-evm-client.sh`, `scripts/test-stellar-client.sh` |
 | `examples/smoke-web/` | `scripts/smoke-web.sh --check` |
-| `infra/` | `terraform -chdir=infra fmt -check -recursive`, `init -backend=false`, `validate`, `test` |
+| `.github/workflows/aws-deploy.yml` | `actionlint`; a run on testnet |
 | `Dockerfile`, startup, shutdown | `scripts/test-image.sh` |
 | login, join, logout rules | `models/session-auth/check.sh` |
 | proposal create, approve, cancel, deletion, sweep or pause | `models/proposal-lifecycle/check.sh` (the `verify-proposal-lifecycle` skill) |
