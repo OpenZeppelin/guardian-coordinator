@@ -98,10 +98,13 @@ jobs:
 
       # Build and test tooling runs in CI and on developers' machines, not in
       # the clients: moderate and above fail.
+      # Each audit runs even when an earlier one fails; any failure fails the job.
       - name: All dependencies, build and test tooling included
+        if: ${{ !cancelled() }}
         run: npm audit --audit-level=moderate
 
       # The qualification driver has its own lockfile (it links the clients
       # and a guardian-commons checkout, so it is outside the root workspace).
       - name: Qualification driver
+        if: ${{ !cancelled() }}
         run: npm audit --prefix qualification/driver --audit-level=moderate

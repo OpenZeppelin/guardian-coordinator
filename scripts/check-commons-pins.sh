@@ -49,10 +49,15 @@ done <<< "${lock}"
 # infra/: every module that is not in this directory is a guardian-commons
 # module at COMMONS_REF (provider sources sit in required_providers blocks as
 # `source = "hashicorp/aws"` and are not module sources).
+prefix="\"git::${repo}.git//terraform/modules/"
 while read -r source; do
   [[ -z "${source}" ]] && continue
-  case "${source}" in \"./*) continue ;; esac
-  [[ "${source}" =~ ^\"git::${repo}\.git//terraform/modules/[a-z-]+\?ref=${want}\"$ ]] ||
+  # A module in this directory; a path that leaves it (..) is checked below.
+  case "${source}" in *..*) ;; \"./*) continue ;; esac
+  # The repository is compared literally (a regex would let '.' match any
+  # character); only the module name and the commit are matched by pattern.
+  rest="${source#"${prefix}"}"
+  [[ "${source}" == "${prefix}"* && "${rest}" =~ ^[a-z-]+\?ref=${want}\"$ ]] ||
     complain "infra/: module ${source} is not git::${repo}.git//terraform/modules/<name>?ref=COMMONS_REF"
 done < <(awk '/^module "/ { inmod = 1 } inmod && /^ *source *=/ { sub(/^ *source *= */, ""); print; inmod = 0 }' "${root}"/infra/*.tf)
 
