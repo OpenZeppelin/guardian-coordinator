@@ -56,4 +56,5 @@ Use `coordinator-validation-matrix`, plus:
 - A family is served only when its config variable names a file with at
   least one network; keep that behavior.
 - Mainnet deploys only the image with every family in `KNOWN_FAMILIES`
-  (`aws-deploy.yml`). Adding one means mainnet needs an image with it.
+  (the deploy in guardian-workflows). Adding one means mainnet needs an
+  image with it.

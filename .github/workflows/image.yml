@@ -97,7 +97,7 @@ jobs:
     name: Publish the image to GHCR
     needs: build
     # Every push to main or a tag; by hand only from main or a release tag,
-    # the refs aws-deploy.yml accepts provenance from.
+    # the refs the deploy (guardian-workflows) accepts provenance from.
     if: >-
       github.repository_owner == 'OpenZeppelin' && (github.event_name == 'push'
       || (github.event_name == 'workflow_dispatch'
@@ -107,12 +107,12 @@ jobs:
     timeout-minutes: 45
     # A release image (a v* tag, or a variant built by hand from one) waits for
     # approval in the `release` environment, as Guardian's releases do. Images
-    # from main are not gated; aws-deploy.yml can deploy them to testnet.
+    # from main are not gated; the deploy takes them on testnet.
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read
       packages: write
-      # Signed build provenance: aws-deploy.yml verifies it instead of
+      # Signed build provenance: the deploy (guardian-workflows) verifies it instead of
       # trusting the image's own revision label.
       id-token: write
       attestations: write
@@ -228,7 +228,7 @@ jobs:
           {
             echo "## Image ($FAMILIES)"
             echo
-            echo "Digest: \`$DIGEST\` (aws-deploy.yml deploys it by version)"
+            echo "Digest: \`$DIGEST\` (the deploy takes it by version)"
             echo
             echo "Tags:"
             echo "$TAGS" | sed 's/^/- /'

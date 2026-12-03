@@ -134,7 +134,6 @@ Add the rows that match your change:
 | request or response shapes, error codes | `cargo run -q -p coordinator-server --bin gen-openapi` to regenerate `docs/openapi/`, the TypeScript checks below, and an entry in `CHANGELOG.md` |
 | `packages/` | `npm run typecheck && npm run build && npm test`; against a server: `scripts/test-evm-client.sh`, `scripts/test-stellar-client.sh` |
 | `examples/smoke-web/` | `scripts/smoke-web.sh --check` |
-| `.github/workflows/aws-deploy.yml` | `actionlint`; a run on testnet |
 | `Dockerfile`, startup, shutdown | `scripts/test-image.sh` |
 | login, join, logout rules | `models/session-auth/check.sh` |
 | proposal create, approve, cancel, deletion, sweep or pause | `models/proposal-lifecycle/check.sh` (the `verify-proposal-lifecycle` skill) |

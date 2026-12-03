@@ -37,7 +37,8 @@ No task (or not every task) passes `/ready`, which checks the database pool.
    events.
 
 A bad deployment rolls back by itself (circuit breaker). To go back to an
-earlier image deliberately, run `aws-deploy.yml` with that version, or the
+earlier image deliberately, run the deploy (guardian-workflows,
+`guardian-coordinator-deploy.yml`) with that version, or the
 `aws ecs update-service` command a deploy's summary prints (DEPLOY.md,
 Rolling out an image).
 
