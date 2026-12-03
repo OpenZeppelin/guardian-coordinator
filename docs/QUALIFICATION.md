@@ -137,5 +137,5 @@ paths in `qualification/controls/<name>.patch`, and add a `[[control]]` entry.
 
 `.github/workflows/qualification.yml` runs the deterministic profile on pull
 requests and pushes to `main`, the live profile nightly, and the negative
-controls weekly; each can also be dispatched by hand. Both check out guardian-commons next to this repository, which needs
-the `GUARDIAN_COMMONS_TOKEN` secret (read access to the private repository).
+controls weekly; each can also be dispatched by hand. Each checks out
+guardian-commons next to this repository at `COMMONS_REF`.

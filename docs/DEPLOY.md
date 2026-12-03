@@ -110,9 +110,6 @@ publishing with provenance; clients keep their own versions, so bump a
 client's version to release it). A manual run publishes selected clients and
 is a dry run by default.
 
-Artifact attestations for a private repository need GitHub Enterprise Cloud;
-without it the `Image` workflow's attest step fails, and so does every deploy.
-
 ## Images and families
 
 Pushes and tags build the image with every family. A variant with only some

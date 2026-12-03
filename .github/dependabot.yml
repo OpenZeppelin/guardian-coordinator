@@ -22,9 +22,8 @@ updates:
       prefix: "chore(deps): "
 
   # The workspace depends on guardian-commons by path (../guardian-commons),
-  # which Dependabot cannot see, so its cargo update jobs may fail until
-  # those become git dependencies. Its pull requests also need the
-  # GUARDIAN_COMMONS_TOKEN Dependabot secret for CI.
+  # which Dependabot cannot see, so its cargo update jobs may fail; the
+  # commons crates are updated by bumping COMMONS_REF (CONTRIBUTING.md).
   - package-ecosystem: cargo
     directory: /
     schedule:

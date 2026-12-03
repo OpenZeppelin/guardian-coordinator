@@ -2,7 +2,7 @@ name: Qualification
 
 # Qualifies the shipped image through the TypeScript clients (docs/QUALIFICATION.md).
 # The shared mechanism comes from guardian-commons, checked out next to this
-# repository; GUARDIAN_COMMONS_TOKEN needs read access to it while it is private.
+# repository at COMMONS_REF.
 
 on:
   pull_request:
@@ -68,7 +68,6 @@ jobs:
           repository: OpenZeppelin/guardian-commons
           ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false
 
       - name: Install the Stellar CLI
@@ -150,7 +149,6 @@ jobs:
           repository: OpenZeppelin/guardian-commons
           ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false
 
       - name: Install the Stellar CLI
@@ -236,7 +234,6 @@ jobs:
           repository: OpenZeppelin/guardian-commons
           ref: ${{ steps.commons.outputs.ref }}
           path: guardian-commons
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
           persist-credentials: false
 
       - name: Install the Stellar CLI
