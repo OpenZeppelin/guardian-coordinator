@@ -57,11 +57,14 @@ cleanup() {
 trap cleanup EXIT
 
 docker run -d --name "${pg}" --network "${net}" -e POSTGRES_PASSWORD=image-test "${POSTGRES_IMAGE}" >/dev/null
+# Over TCP: on first start the image runs a temporary server on the Unix
+# socket only (to initialise the database), stops it and starts the real one;
+# a socket check can pass on the temporary server and fail right after.
 for _ in $(seq 1 60); do
-  docker exec "${pg}" pg_isready -U postgres >/dev/null 2>&1 && break
+  docker exec "${pg}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break
   sleep 0.5
 done
-docker exec "${pg}" pg_isready -U postgres >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
+docker exec "${pg}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 || waited_in_vain "Postgres did not become ready"
 
 test "$(docker run --rm --entrypoint id "${image}" -u)" = "10001"
 
