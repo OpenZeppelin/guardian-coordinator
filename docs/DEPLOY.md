@@ -271,9 +271,10 @@ let only the CDN reach the load balancer: `ingress_cidrs` with its ranges, or
 bypassed. Rate limits key on the client address, which the server takes from
 the rightmost `X-Forwarded-For` entry, the one the load balancer adds. Behind
 a CDN that entry is the CDN's edge address, so every user shares a handful of
-addresses and limits; until the CDN's client address is forwarded and
-trusted, raise the per-address limits or keep the CDN out of the API path
-(CONFIGURATION.md, Rate limits).
+addresses and limits. Behind Cloudflare, `GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip`
+takes the client from `CF-Connecting-IP`; with any other CDN, raise the
+per-address limits or keep the CDN out of the API path (CONFIGURATION.md,
+Rate limits).
 
 ## What the stack sets
 

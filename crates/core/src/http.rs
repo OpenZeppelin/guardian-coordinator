@@ -3,13 +3,15 @@ use axum::response::IntoResponse;
 use axum::{Extension, Router};
 
 use crate::error::{ApiError, CommonError};
-use crate::middleware::{BodyLimitConfig, CorsConfig};
+use crate::middleware::{BodyLimitConfig, ClientIpSource, CorsConfig};
 
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
     pub body_limit: BodyLimitConfig,
     pub cors: CorsConfig,
     pub request_timeout: std::time::Duration,
+    /// Where rate limits and challenge bounds take the client address from.
+    pub client_ip: ClientIpSource,
 }
 
 pub const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -78,6 +80,7 @@ impl HttpConfig {
         Ok(Self {
             body_limit: BodyLimitConfig::from_env()?,
             cors: CorsConfig::from_env()?,
+            client_ip: ClientIpSource::from_env()?,
             request_timeout: match std::env::var("GUARDIAN_REQUEST_TIMEOUT_SECS") {
                 Ok(raw) => raw
                     .trim()
@@ -123,6 +126,7 @@ pub fn finish_with(public: Router, operator: Option<Router>, config: &HttpConfig
         .layer(axum::middleware::from_fn(crate::metrics::http_layer))
         .layer(DefaultBodyLimit::max(config.body_limit.max_bytes))
         .layer(Extension(config.body_limit))
+        .layer(Extension(config.client_ip))
 }
 
 #[cfg(test)]
@@ -162,6 +166,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::new(64),
             cors: CorsConfig::new(Vec::new()),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         finish(
@@ -200,6 +205,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: std::time::Duration::from_millis(50),
         };
         let slow = Router::new().route(
@@ -226,6 +232,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(vec![HeaderValue::from_static("https://app.example.org")]),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: std::time::Duration::from_millis(50),
         };
         let slow = Router::new().route(
@@ -259,6 +266,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         let routes = Router::new().route(
@@ -281,6 +289,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         async fn broken() -> &'static str {
@@ -304,6 +313,7 @@ mod tests {
         let config = HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(vec![HeaderValue::from_static("https://app.example.org")]),
+            client_ip: ClientIpSource::Forwarded,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
         };
         let public = Router::new().route("/stellar/auth/challenge", post(|| async { "ok" }));

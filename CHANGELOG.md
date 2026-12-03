@@ -13,11 +13,16 @@ version (`docs/DEPLOY.md`, Releases).
 
 ## Unreleased
 
-Nothing yet: the first release (server 0.1.0, both clients 0.1.0) is the
+The first release (server 0.1.0, both clients 0.1.0) is the
 baseline. Its API is `docs/openapi/`, and the client READMEs describe how to
 use it.
 
 ### Server
+
+- `GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip` takes the client address for
+  rate limits from Cloudflare's `CF-Connecting-IP`, for a server behind
+  Cloudflare whose load balancer admits only Cloudflare's ranges. Unset, the
+  rightmost `X-Forwarded-For` entry is used, as before.
 
 ### Stellar client
 
