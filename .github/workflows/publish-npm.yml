@@ -14,6 +14,13 @@ name: Publish npm packages
 # images in the Image workflow; a dry run runs outside it, so it needs no
 # approval and works from any branch.
 #
+# A trusted publisher can be added only to a package that exists. For the
+# first publish of a package, an account allowed to publish under the
+# @openzeppelin scope creates a granular token and stores it as the `release`
+# environment secret NPM_TOKEN; npm uses it where no trusted publisher
+# answers. Once every package has its trusted publisher, delete the secret
+# and revoke the token.
+#
 # client-core is bundled into each client and never published.
 
 on:
@@ -128,6 +135,8 @@ jobs:
         env:
           PACKAGES: ${{ steps.select.outputs.packages }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+          # First publish only (see the header); empty once trusted publishing is set up.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           {
@@ -136,6 +145,15 @@ jobs:
             echo "| Package | Version | Result |"
             echo "| --- | --- | --- |"
           } >> "${GITHUB_STEP_SUMMARY}"
+          # With NPM_TOKEN, npm tries trusted publishing first and falls back
+          # to the token; without it, trusted publishing alone, as before.
+          publish() {
+            if [[ -n "${NPM_TOKEN}" ]]; then
+              NODE_AUTH_TOKEN="${NPM_TOKEN}" npm publish "$@"
+            else
+              npm publish "$@"
+            fi
+          }
           failed=0
           for package in ${PACKAGES}; do
             dir="packages/${package}"
@@ -154,7 +172,8 @@ jobs:
             if grep -q 'guardian-coordinator-client-core' "${dir}/dist/index.js" "${dir}/dist/index.d.ts"; then
               row "refused: the bundle imports client-core"; failed=1; continue
             fi
-            if ! npm test -w "${name}"; then
+            # The tests run third-party code; they never see the token.
+            if ! env -u NPM_TOKEN npm test -w "${name}"; then
               row "tests failed"; failed=1; continue
             fi
             if npm view "${name}@${version}" version >/dev/null 2>&1; then
@@ -169,7 +188,7 @@ jobs:
               else
                 row "dry run failed"; failed=1
               fi
-            elif npm publish -w "${name}" --access public --provenance --tag "${tag}"; then
+            elif publish -w "${name}" --access public --provenance --tag "${tag}"; then
               row "published (tag ${tag})"
             else
               row "publish failed"; failed=1
