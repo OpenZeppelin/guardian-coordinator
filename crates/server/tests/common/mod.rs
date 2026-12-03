@@ -58,6 +58,7 @@ pub struct StartOptions<'a> {
     pub sweep: Option<coordinator_core::sweep::SweepConfig>,
     /// No cap unless set: the e2e database is shared by the whole run.
     pub max_active_per_account: Option<i64>,
+    pub client_ip: coordinator_core::middleware::ClientIpSource,
 }
 
 impl Default for StartOptions<'_> {
@@ -80,6 +81,7 @@ impl Default for StartOptions<'_> {
             metrics: None,
             sweep: None,
             max_active_per_account: None,
+            client_ip: coordinator_core::middleware::ClientIpSource::Forwarded,
         }
     }
 }
@@ -148,6 +150,7 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),
             request_timeout: coordinator_core::http::DEFAULT_REQUEST_TIMEOUT,
+            client_ip: options.client_ip,
         },
         stellar,
         evm,

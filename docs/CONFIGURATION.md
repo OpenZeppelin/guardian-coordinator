@@ -55,6 +55,7 @@ with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
 | `GUARDIAN_REQUEST_TIMEOUT_SECS` | 30 (5 to 300) | A request still running is answered `504 request_timeout`; the database statement timeout and the pool wait are 2 seconds less |
 | `GUARDIAN_MAX_REQUEST_BYTES` | 1048576 (1024 to 16777216) | Largest request body; any other value stops startup |
 | `GUARDIAN_CORS_ALLOWED_ORIGINS` | unset: any origin, without credentials | Comma-separated browser origins allowed to call the API with credentials (cookies); when unset, browsers may call from any origin but send no cookies. Each origin is scheme, host and optional port (`https://app.example.com`; a trailing `/` is dropped); `*`, `null`, paths, queries and userinfo are refused, and so is a value that names no origin. https only under `GUARDIAN_ENV=prod`. Session cookies are `SameSite=Strict`, so a listed origin keeps a session only when it is on the same site (registrable domain) as the coordinator; an app on another site can call the API but cannot log in |
+| `GUARDIAN_CLIENT_IP_HEADER` | unset | Where rate limits and login-challenge bounds take the client address from. Unset: the rightmost `X-Forwarded-For` entry ([Rate limits](#rate-limits)). `cf-connecting-ip`: Cloudflare's `CF-Connecting-IP`, falling back to unset when it is missing or not an address. Only behind Cloudflare, with the load balancer admitting Cloudflare's ranges alone: a client reaching it directly could set the header to any address |
 | `GUARDIAN_INSECURE_COOKIES` | `false` | Boolean; `true` drops `Secure` from cookies, for local HTTP only, and is refused under `GUARDIAN_ENV=prod` |
 
 A request answered `504 request_timeout` has an unknown outcome: its handler
@@ -167,8 +168,9 @@ The client address is the rightmost `X-Forwarded-For` entry; with no
 rightmost entry that is not an address is ignored, together with
 `X-Real-IP`. So the server must be reachable only through a load balancer
 that sets these headers. Behind a CDN the rightmost entry is the CDN's
-address and every user shares the CDN's few addresses: configure the CDN to
-forward the client address (`DEPLOY.md`).
+address and every user shares the CDN's few addresses. Behind Cloudflare, set
+`GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip` and let the load balancer admit
+only Cloudflare's ranges (`DEPLOY.md`, Behind a CDN or a WAF).
 
 ## Operators
 

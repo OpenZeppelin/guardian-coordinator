@@ -293,3 +293,46 @@ async fn the_sustained_limit_is_per_address_and_status_is_never_limited() {
         );
     }
 }
+
+/// Behind Cloudflare every request reaches the server from Cloudflare's edge,
+/// so the rightmost X-Forwarded-For entry is the same for different users;
+/// GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip keys the limits on the client
+/// Cloudflare served.
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn behind_cloudflare_the_limits_key_on_the_cloudflare_client_header() {
+    let base = start_with(StartOptions {
+        rate_limits: limits(|l| l.per_min = 3),
+        client_ip: coordinator_core::middleware::ClientIpSource::CfConnectingIp,
+        ..StartOptions::default()
+    })
+    .await;
+    let body = json!({"network": NETWORK, "signer_id": key(0x44).signer_id});
+    let from = |client: &'static str| {
+        let (base, body) = (base.clone(), body.clone());
+        async move {
+            let response = reqwest::Client::new()
+                .post(format!("{base}/stellar/auth/challenge"))
+                .header("x-forwarded-for", "172.64.0.9")
+                .header("cf-connecting-ip", client)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            Reply {
+                status,
+                set_cookie: None,
+                body: response.json().await.unwrap_or(Value::Null),
+            }
+        }
+    };
+    for _ in 0..3 {
+        let reply = from("198.51.100.4").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+    assert_limited(&from("198.51.100.4").await);
+    // Another client through the same Cloudflare edge address is not limited.
+    let other = from("198.51.100.5").await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+}
