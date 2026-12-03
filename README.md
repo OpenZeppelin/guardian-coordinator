@@ -111,8 +111,8 @@ uid 10001, listens on `0.0.0.0:3100`, and serves metrics on `0.0.0.0:9464`
 when they are enabled (which then needs a bearer token). The `Image` workflow
 builds it on every pull request and, on pushes, publishes
 `ghcr.io/openzeppelin/guardian-coordinator` tagged with the commit, the git
-tag and `main`. The package is private for now, so pulls need a GitHub token
-with `read:packages`.
+tag and `main`, each with a signed build-provenance attestation
+(`gh attestation verify oci://ghcr.io/openzeppelin/guardian-coordinator:<tag> -R OpenZeppelin/guardian-coordinator`).
 
 ## Documentation
 

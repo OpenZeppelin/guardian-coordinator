@@ -54,8 +54,6 @@ jobs:
       # them to build the dependency graph.
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
-        with:
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0

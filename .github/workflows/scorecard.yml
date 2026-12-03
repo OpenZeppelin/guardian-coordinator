@@ -1,11 +1,9 @@
 name: Scorecard supply-chain security
 
 # OpenSSF Scorecard, as in Guardian: results go to code scanning and to the
-# public Scorecard API (badge). Both need a public repository (code scanning
-# on a private one needs GitHub Advanced Security), so the analysis runs only
-# when the repository variable SCORECARD_ENABLED is `true`, set at the public
-# switch. It stays a single job of approved actions: publish_results makes the
-# Scorecard API check the workflow's shape.
+# public Scorecard API (badge). It runs when the repository variable
+# SCORECARD_ENABLED is `true`, and stays a single job of approved actions:
+# publish_results makes the Scorecard API check the workflow's shape.
 
 on:
   # For the Branch-Protection check; only the default branch is supported.
@@ -22,8 +20,6 @@ permissions: read-all
 jobs:
   analysis:
     name: Scorecard analysis
-    # Set the repository variable SCORECARD_ENABLED to `true` when the
-    # repository goes public.
     if: github.repository_owner == 'OpenZeppelin' && vars.SCORECARD_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

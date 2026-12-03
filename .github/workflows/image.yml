@@ -63,8 +63,6 @@ jobs:
 
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
-        with:
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
 
       - name: Families
         id: families
@@ -137,8 +135,6 @@ jobs:
 
       - name: Checkout guardian-commons
         uses: ./.github/actions/checkout-commons
-        with:
-          token: ${{ secrets.GUARDIAN_COMMONS_TOKEN }}
 
       - name: Families
         id: families

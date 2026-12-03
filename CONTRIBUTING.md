@@ -76,15 +76,6 @@ plain `cargo test`.
 Dependabot cannot see the commons crates while they are path dependencies, so
 their dependency updates arrive only through a bump.
 
-### When guardian-commons is public
-
-Cargo moves to git dependencies with `rev = "<sha>"` (then `Cargo.lock`
-records the commit and Dependabot sees the crates) and `infra/` to module
-sources with `?ref=<sha>`. `COMMONS_REF` then stays only for what still needs
-a checkout (the qualification harness and the local observability stack),
-with a CI check that it, `Cargo.toml` and `infra/` name the same commit; if
-nothing needs a checkout any more, it goes.
-
 ## Where things are
 
 | Path | What |

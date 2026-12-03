@@ -149,7 +149,7 @@ passes a value on a command line; write each value to a file first and pass
 | Storage key document | `<name>/storage-encryption-key` | Two task replacements (`aws ecs update-service --force-new-deployment`; a Terraform deploy does not restart the tasks), add then activate (DEPLOY.md, Rotating the storage key). Keep every key id ever active, offline |
 | Network configurations (RPC URLs with API keys) | `<name>/stellar`, `<name>/evm` | Put the new document, deploy (DEPLOY.md, Changing a configuration secret). Revoke the old API key at the provider after the deploy completes |
 | Operator allowlist | `<name>/operators` | Put the new document, deploy. A removed operator keeps access until the deploy replaces every task; for an urgent removal, deploy at once and watch it complete |
-| `GUARDIAN_COMMONS_TOKEN` | GitHub repository secret (and a Dependabot secret) | A fine-grained token with read access to guardian-commons only; replace it before it expires |
+| `STELLAR_TESTNET_SOURCE_SECRET` | GitHub repository secret | A funded Stellar testnet key for the live qualification and the testnet workflow: `stellar keys generate <name> --network testnet --fund`, then `stellar keys secret <name> \| gh secret set STELLAR_TESTNET_SOURCE_SECRET`. Refund it with `stellar keys fund <name> --network testnet` |
 
 There is no metrics token in the stack (the endpoint is loopback-only) and no
 AWS key anywhere: tasks use their roles, deploys use GitHub OIDC.
