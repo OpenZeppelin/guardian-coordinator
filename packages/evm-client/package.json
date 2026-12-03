@@ -31,7 +31,7 @@
   "devDependencies": {
     "@openzeppelin/guardian-coordinator-client-core": "0.1.0",
     "@types/node": "20.19.43",
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "^5.7.2",
     "viem": "^2.47.5",
     "vitest": "^4.1.12"

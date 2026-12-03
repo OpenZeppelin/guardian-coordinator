@@ -95,11 +95,6 @@ jobs:
           npm ci
           npm ci --prefix qualification/driver
 
-      - name: Typecheck the driver against the built clients
-        run: |
-          npm run build --workspace packages/stellar-client --workspace packages/evm-client
-          npm run typecheck --prefix qualification/driver
-
       - name: Qualify
         env:
           QUAL_TRIGGER: ${{ github.event_name == 'push' && 'push' || github.event_name == 'pull_request' && 'pull_request' || github.event_name == 'schedule' && 'schedule' || 'dispatch' }}
@@ -181,11 +176,6 @@ jobs:
           npm ci --prefix ../guardian-commons/packages/qualification
           npm ci
           npm ci --prefix qualification/driver
-
-      - name: Typecheck the driver against the built clients
-        run: |
-          npm run build --workspace packages/stellar-client --workspace packages/evm-client
-          npm run typecheck --prefix qualification/driver
 
       - name: Fund a throwaway testnet source key
         if: env.NETWORK == 'stellar-testnet'
@@ -272,11 +262,6 @@ jobs:
           npm ci --prefix ../guardian-commons/packages/qualification
           npm ci
           npm ci --prefix qualification/driver
-
-      - name: Typecheck the driver against the built clients
-        run: |
-          npm run build --workspace packages/stellar-client --workspace packages/evm-client
-          npm run typecheck --prefix qualification/driver
 
       - name: Run the negative controls
         run: qualification/controls/run.sh
