@@ -71,8 +71,8 @@ Operations:
    configuration variable and create its secret, with a test case. Its CI
    (`scripts/check-coordinator.sh`) fails until its families match
    `KNOWN_FAMILIES` on this repository's `main`.
-6. `.github/workflows/aws-deploy.yml` needs no change: mainnet's check reads
-   `KNOWN_FAMILIES`.
+6. The deploy workflow (guardian-workflows) needs no change: mainnet's check
+   reads `KNOWN_FAMILIES` at the deployed commit.
 7. `docs/CONFIGURATION.md`: document the variable and its file format
    (`crates/server/tests/configuration_doc.rs` fails until you do).
 8. The stack's first-deployment guide (guardian-workflows): the secret name

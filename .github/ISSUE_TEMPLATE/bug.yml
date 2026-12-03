@@ -35,7 +35,6 @@ body:
         - Stellar TypeScript client
         - EVM TypeScript client
         - Docker Compose examples
-        - AWS image deploy (aws-deploy.yml)
         - Documentation
     validations:
       required: true
