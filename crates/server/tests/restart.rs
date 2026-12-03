@@ -39,7 +39,25 @@ impl Rng {
     }
 }
 
+/// Where every coordinator this test starts writes its output, appended
+/// across restarts; CI prints it when the job fails (ci.yml, Show server and
+/// chain logs).
+fn server_log() -> std::fs::File {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("restart-server.log"))
+        .unwrap()
+}
+
+/// A chain read that failed: retryable (the API marks it so), and not what
+/// this test measures, so a writer tries again instead of stopping.
+fn rpc_unavailable(reply: &common::Reply) -> bool {
+    reply.status == StatusCode::BAD_GATEWAY && reply.body["code"] == "rpc_unavailable"
+}
+
 fn spawn(port: u16, config: &std::path::Path) -> Child {
+    let log = server_log();
     Command::new(env!("CARGO_BIN_EXE_guardian-coordinator"))
         .env(
             "GUARDIAN_DATABASE_URL",
@@ -55,9 +73,9 @@ fn spawn(port: u16, config: &std::path::Path) -> Child {
         .env("GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT", "10000")
         .env("GUARDIAN_SHUTDOWN_GRACE_SECS", "10")
         .env("GUARDIAN_SHUTDOWN_READY_DELAY_SECS", "1")
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
         .spawn()
         .unwrap()
 }
@@ -183,6 +201,9 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
                                 .lock()
                                 .unwrap()
                                 .push(token_of(&reply.set_cookie.unwrap())),
+                            Ok(reply) if rpc_unavailable(&reply) => {
+                                tokio::time::sleep(Duration::from_millis(50)).await
+                            }
                             _ => return,
                         }
                     },
@@ -202,6 +223,10 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
                             match reply {
                                 Ok(reply) if reply.status == StatusCode::OK => {
                                     approved.lock().unwrap().push(id)
+                                }
+                                Ok(reply) if rpc_unavailable(&reply) => {
+                                    unapproved.lock().unwrap().push((id, digest));
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
                                 }
                                 _ => return,
                             }
@@ -229,6 +254,9 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
                                         .push((id.clone(), created.digest));
                                 }
                                 acknowledged.lock().unwrap().push(id);
+                            }
+                            Ok(created) if rpc_unavailable(&created.reply) => {
+                                tokio::time::sleep(Duration::from_millis(50)).await
                             }
                             _ => return,
                         }

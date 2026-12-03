@@ -375,7 +375,7 @@ jobs:
       - name: Show server and chain logs
         if: failure()
         run: |
-          tail -n 200 target/evm-client-server.log target/stellar-client-server.log target/smoke-web/server.log target/anvil.log 2>/dev/null || true
+          tail -n 200 target/evm-client-server.log target/stellar-client-server.log target/smoke-web/server.log target/anvil.log target/tmp/restart-server.log 2>/dev/null || true
           docker logs --tail 200 coordinator-stellar-local 2>/dev/null || true
 
       - name: Upload Playwright traces
