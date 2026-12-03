@@ -90,18 +90,36 @@ pub fn in_host_order(map: &ScMap) -> bool {
     map.0.windows(2).all(|pair| pair[0].key < pair[1].key)
 }
 
+/// Stellar RPC reads ledger entries from its captive Stellar Core, which
+/// answers 404 while it has no snapshot of the ledger asked about: a local
+/// network closing ledgers hits that now and then. The read is retried; any
+/// other error fails at once.
+const CAPTIVE_CORE_RETRIES: usize = 5;
+
 async fn rpc(method: &str, params: Value) -> Value {
-    let reply: Value = reqwest::Client::new()
-        .post(env("STELLAR_LOCAL_RPC_URL"))
-        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(reply.get("error").is_none(), "{method}: {reply}");
-    reply["result"].clone()
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let mut attempt = 0;
+    loop {
+        let reply: Value = reqwest::Client::new()
+            .post(env("STELLAR_LOCAL_RPC_URL"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let transient = reply["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("could not query captive core"));
+        if transient && attempt < CAPTIVE_CORE_RETRIES {
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            continue;
+        }
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        return reply["result"].clone();
+    }
 }
 
 fn b64_xdr<T: stellar_xdr::ReadXdr>(value: &Value) -> T {
