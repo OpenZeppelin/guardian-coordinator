@@ -153,6 +153,7 @@ passes a value on a command line; write each value to a file first and pass
 | Network configurations (RPC URLs with API keys) | `<name>/stellar`, `<name>/evm` | Put the new document, apply (Secrets, Changing a configuration secret). Revoke the old API key at the provider after the apply's deployment completes |
 | Operator allowlist | `<name>/operators` | Put the new document, apply. A removed operator keeps access until the apply's deployment replaces every task; for an urgent removal, apply at once and watch it complete |
 | `STELLAR_TESTNET_SOURCE_SECRET` | GitHub repository secret | A funded Stellar testnet key for the live qualification and the testnet workflow: `stellar keys generate <name> --network testnet --fund`, then `stellar keys secret <name> \| gh secret set STELLAR_TESTNET_SOURCE_SECRET`. Refund it with `stellar keys fund <name> --network testnet` |
+| `NPM_TOKEN` | `release` environment secret, for a package's first npm publish only | A granular token from an account that may publish under `@openzeppelin`, with read and write access to the whole scope (a token limited to packages cannot create one) and "bypass two-factor authentication" on (otherwise CI fails with `EOTP`). Write tokens expire (at most 90 days): set one shortly before the first publish. Delete the secret and revoke the token once every package has its trusted publisher (`publish-npm.yml` header) |
 
 There is no metrics token in the stack (the endpoint is loopback-only) and no
 AWS key anywhere: tasks use their roles, image rollouts use GitHub OIDC.

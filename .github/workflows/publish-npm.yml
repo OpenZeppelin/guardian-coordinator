@@ -14,6 +14,22 @@ name: Publish npm packages
 # images in the Image workflow; a dry run runs outside it, so it needs no
 # approval and works from any branch.
 #
+# Two jobs: `build` installs, tests and packs with no secret and no OIDC
+# permission; `publish` runs none of the repository's or its dependencies'
+# code, only `npm publish` of the packed tarballs, so nothing the tests run
+# can reach a publishing credential. It publishes only the two client names,
+# reading name and version from inside each tarball. This protects the
+# credential, not the contents: a compromised build can still change `dist`.
+# A selected package that fails its checks or tests stops the whole run:
+# nothing is published.
+#
+# A trusted publisher can be added only to a package that exists. For the
+# first publish of a package, an account allowed to publish under the
+# @openzeppelin scope creates a granular token and stores it as the `release`
+# environment secret NPM_TOKEN; npm uses it where no trusted publisher
+# answers. Once every package has its trusted publisher, delete the secret
+# and revoke the token.
+#
 # client-core is bundled into each client and never published.
 
 on:
@@ -34,25 +50,25 @@ on:
         type: boolean
         default: false
 
+# GitHub keeps one pending run per group and cancels an older pending one, so
+# dry runs get a group each and cannot drop a queued release.
 concurrency:
-  group: publish-npm
+  group: publish-npm-${{ (github.event_name == 'push' || !inputs.dry-run) && 'publish' || github.run_id }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  publish:
-    name: Publish
+  build:
+    name: Build, test and pack
     runs-on: ubuntu-latest
     if: github.repository_owner == 'OpenZeppelin'
-    # Only a run that can publish waits for approval: npm's trusted publisher
-    # names the environment, so a run outside it cannot publish anyway.
-    environment: ${{ (github.event_name == 'push' || !inputs.dry-run) && 'release' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      count: ${{ steps.pack.outputs.count }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -109,33 +125,26 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Check npm supports trusted publishing
-        run: |
-          set -euo pipefail
-          version=$(npm --version)
-          if [[ "$(printf '%s\n11.5.1\n' "${version}" | sort -V | head -n1)" != "11.5.1" ]]; then
-            echo "::error::npm ${version} is older than 11.5.1, the first with trusted publishing"
-            exit 1
-          fi
-
       - name: Install, typecheck and build
         run: |
           npm ci
           npm run typecheck
           npm run build
 
-      - name: Test, check and publish
+      - name: Check and test
+        id: check
         env:
           PACKAGES: ${{ steps.select.outputs.packages }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
         run: |
           set -euo pipefail
           {
-            echo "### npm publish"
+            echo "### npm packages"
             echo
             echo "| Package | Version | Result |"
             echo "| --- | --- | --- |"
           } >> "${GITHUB_STEP_SUMMARY}"
+          to_pack=()
           failed=0
           for package in ${PACKAGES}; do
             dir="packages/${package}"
@@ -149,6 +158,9 @@ jobs:
             # npm takes a LICENSE only from the package's own directory.
             if ! cmp -s LICENSE "${dir}/LICENSE"; then
               row "refused: ${dir}/LICENSE is missing or differs from LICENSE"; failed=1; continue
+            fi
+            if [[ ! -f "${dir}/dist/index.js" || ! -f "${dir}/dist/index.d.ts" ]]; then
+              row "refused: the build left no dist/index.js or dist/index.d.ts"; failed=1; continue
             fi
             # client-core is bundled; a published client must not import it.
             if grep -q 'guardian-coordinator-client-core' "${dir}/dist/index.js" "${dir}/dist/index.d.ts"; then
@@ -169,7 +181,126 @@ jobs:
               else
                 row "dry run failed"; failed=1
               fi
-            elif npm publish -w "${name}" --access public --provenance --tag "${tag}"; then
+              continue
+            fi
+            to_pack+=("${name}")
+            row "to publish (tag ${tag})"
+          done
+          echo "packages=${to_pack[*]}" >> "${GITHUB_OUTPUT}"
+          exit "${failed}"
+
+      # After every test, in its own step: the tarballs do not exist while
+      # test code runs.
+      - name: Pack
+        id: pack
+        env:
+          NAMES: ${{ steps.check.outputs.packages }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/packed"
+          mkdir -p "${out}"
+          count=0
+          for name in ${NAMES}; do
+            npm pack -w "${name}" --pack-destination "${out}" --json >/dev/null
+            count=$((count + 1))
+          done
+          echo "count=${count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the packed packages
+        if: steps.pack.outputs.count != '0'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/packed/
+          if-no-files-found: error
+          retention-days: 1
+          # A re-run of every job uploads again under the same name.
+          overwrite: true
+
+  publish:
+    name: Publish
+    needs: build
+    if: needs.build.outputs.count != '0' && needs.build.outputs.count != ''
+    runs-on: ubuntu-latest
+    # npm's trusted publisher names this environment, and NPM_TOKEN (first
+    # publish only) is its secret.
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Check npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          version=$(npm --version)
+          if [[ "$(printf '%s\n11.5.1\n' "${version}" | sort -V | head -n1)" != "11.5.1" ]]; then
+            echo "::error::npm ${version} is older than 11.5.1, the first with trusted publishing"
+            exit 1
+          fi
+
+      - name: Download the packed packages
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/packed
+
+      - name: Publish
+        env:
+          # First publish only (see the header); empty once trusted publishing is set up.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/packed"
+          {
+            echo "### npm publish"
+            echo
+            echo "| Package | Version | Result |"
+            echo "| --- | --- | --- |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          # With NPM_TOKEN, npm tries trusted publishing first and falls back
+          # to the token; without it, trusted publishing alone.
+          if [[ -n "${NPM_TOKEN}" ]]; then
+            export NODE_AUTH_TOKEN="${NPM_TOKEN}"
+          fi
+          failed=0
+          shopt -s nullglob
+          for file in *; do
+            # Everything comes from the tarball itself, checked, never from
+            # what the build job says about it.
+            if [[ ! "${file}" =~ ^[a-z0-9.-]+\.tgz$ ]]; then
+              echo "::error::unexpected file in the artifact: ${file}"; failed=1; continue
+            fi
+            name=$(tar -xOzf "${file}" package/package.json | jq -r .name)
+            version=$(tar -xOzf "${file}" package/package.json | jq -r .version)
+            case "${name}" in
+              @openzeppelin/guardian-coordinator-stellar-client|@openzeppelin/guardian-coordinator-evm-client) ;;
+              *) echo "::error::${file} is ${name}, not a client this workflow publishes"; failed=1; continue ;;
+            esac
+            if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::${file} has version '${version}'"; failed=1; continue
+            fi
+            row() { echo "| \`${name}\` | \`${version}\` | $1 |" >> "${GITHUB_STEP_SUMMARY}"; }
+            # A re-run after a partial publish skips what is already out.
+            if npm view "${name}@${version}" version >/dev/null 2>&1 </dev/null; then
+              row "already published, skipped"; continue
+            fi
+            tag=latest
+            [[ "${version}" == *-* ]] && tag=next
+            # A tarball runs no lifecycle scripts; --ignore-scripts says so.
+            if npm publish "./${file}" --access public --provenance --ignore-scripts --tag "${tag}" </dev/null; then
               row "published (tag ${tag})"
             else
               row "publish failed"; failed=1
