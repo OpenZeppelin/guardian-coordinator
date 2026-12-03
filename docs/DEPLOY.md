@@ -12,10 +12,12 @@ Where it runs is kept elsewhere. The environments (tfvars, backends, CA
 bundles), the AWS deploy roles and the workflows that deploy a commit are in
 the private repository `OpenZeppelin/guardian-workflows`, under
 `coordinator/`; its README is the operator's guide. A deploy there checks out
-this repository at the commit being deployed, `guardian-commons` at that
-commit's `COMMONS_REF`, and runs this `infra/` with the environment's files.
-So a deploy runs only module and `bin/tf` code this repository reviewed, and
-an image is always deployed with the `infra/` of its own commit.
+this repository at the commit being deployed and `guardian-commons` at that
+commit's `COMMONS_REF` (for `bin/tf`), and runs this `infra/` with the
+environment's files; `terraform init` takes the commons modules from git at
+the same commit. So a deploy runs only module and `bin/tf` code this
+repository reviewed, and an image is always deployed with the `infra/` of its
+own commit.
 
 `infra/envs/example/` shows what an environment sets. Environments are never
 committed here; the deploy refuses a commit that has one under

@@ -42,8 +42,9 @@ an acceptance test breaks it), `family_lists.rs` and `family_dependencies.rs`.
 | Proposal create, approve, cancel, deletion, sweep, pause | `models/proposal-lifecycle/check.sh` (TLA+, needs Java; skill `verify-proposal-lifecycle`) |
 | Business rules (who may approve, cancel, create) | Qualification (the `run-coordinator-qualification` skill) and the negative controls: `qualification/controls/run.sh [control]` (`docs/QUALIFICATION.md`, Negative controls) |
 | Behavior against deployed contracts | `scripts/test-evm-real.sh` (Sepolia fork; optional `EVM_SEPOLIA_RPC_URL`, a public RPC by default), `scripts/test-testnet-stellar.sh` (needs funded testnet secrets) |
-| `.github/workflows/`, `.github/actions/` | No local runner: parse the YAML, read GitHub's semantics for any new expression or event, and say the change is untested until a real run |
-| `../guardian-commons` | Its own checks there, then the `commons-change` skill for the `COMMONS_REF` bump |
+| `.github/workflows/` | No local runner: parse the YAML, read GitHub's semantics for any new expression or event, and say the change is untested until a real run |
+| `../guardian-commons` | Its own checks there, then `scripts/bump-commons.sh <sha>` in its own commit (CONTRIBUTING.md, Changing shared code) |
+| `COMMONS_REF`, commons pins in `Cargo.toml` or `infra/` | `scripts/check-commons-pins.sh` |
 
 ## Before a release or a deploy
 

@@ -36,9 +36,7 @@ in; a stack serves the families whose network file it sets, so `stellar/` and
 variant, set `FAMILIES=stellar` (or `evm`) in `.env` before building; a
 variant refuses to start with a network file of a family it lacks.
 
-The build needs [guardian-commons](https://github.com/OpenZeppelin/guardian-commons)
-cloned next to this repository, or `GUARDIAN_COMMONS_DIR` set to its absolute
-path. `production/` takes only a pinned image.
+`production/` takes only a pinned image.
 
 ## Client addresses
 

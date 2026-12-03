@@ -40,9 +40,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
         with:
@@ -51,6 +48,9 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      - name: Check that the guardian-commons pins agree
+        run: ./scripts/check-commons-pins.sh
 
   infra:
     name: Terraform stack
@@ -70,9 +70,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Terraform (checksum-pinned)
         run: |
@@ -103,9 +100,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
@@ -144,9 +138,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
@@ -188,9 +179,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
         with:
@@ -226,9 +214,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
@@ -276,9 +261,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@351f82a4dc29e4159746a068ed925da17341219f # 1.89.0
@@ -412,9 +394,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
-
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -434,6 +413,16 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      # The qualification driver is outside the root workspace; typecheck it
+      # against the built clients, with the commons harness it imports.
+      - name: Typecheck the qualification driver
+        run: |
+          git clone --quiet https://github.com/OpenZeppelin/guardian-commons ../guardian-commons
+          git -C ../guardian-commons checkout --quiet "$(tr -d '[:space:]' < COMMONS_REF)"
+          npm ci --prefix ../guardian-commons/packages/qualification
+          npm ci --prefix qualification/driver
+          npm run typecheck --prefix qualification/driver
+
   models:
     name: TLA+ Models
     runs-on: ubuntu-latest
@@ -449,9 +438,6 @@ jobs:
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-
-      - name: Checkout guardian-commons
-        uses: ./.github/actions/checkout-commons
 
       - name: Setup Java
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0

@@ -45,10 +45,11 @@ commit it), replace every value and follow "Running the stack by hand" in
 
 ## Layout it expects
 
-Module sources are relative paths to a `guardian-commons` checkout next to
-this repository (`../../guardian-commons/terraform/modules/...`), the same
-layout the Rust workspace uses. Run Terraform through commons'
-`terraform/bin/tf`, which checks the backend key and the environment files.
+Module sources are `git::` sources of guardian-commons at the commit in
+`COMMONS_REF` (`scripts/check-commons-pins.sh` keeps them in step), so
+`terraform init` downloads them. Run Terraform through commons'
+`terraform/bin/tf` from a guardian-commons checkout next to this repository,
+which checks the backend key and the environment files.
 
 ## Checks
 

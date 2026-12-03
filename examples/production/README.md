@@ -21,7 +21,7 @@ once. It follows each production recommendation:
 ## Run
 
 The image must be pinned: pull a release, or build one from the repository
-root with `docker build --build-context commons=../guardian-commons -t guardian-coordinator:local .`
+root with `docker build -t guardian-coordinator:local .`
 and set `COORDINATOR_IMAGE=guardian-coordinator:local`.
 
 Run `gen-certs.sh` before the first `docker compose up`: started without the

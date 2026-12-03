@@ -7,14 +7,8 @@ them privately as `SECURITY.md` describes. Everyone taking part follows the
 
 ## Set up
 
-The coordinator builds against [guardian-commons](https://github.com/OpenZeppelin/guardian-commons)
-(shared crates, Terraform modules and the qualification harness), checked out
-next to this repository at the commit `COMMONS_REF` names:
-
 ```bash
 git clone https://github.com/OpenZeppelin/guardian-coordinator
-git clone https://github.com/OpenZeppelin/guardian-commons
-git -C guardian-commons checkout "$(cat guardian-coordinator/COMMONS_REF)"
 cd guardian-coordinator
 ```
 
@@ -23,11 +17,12 @@ Tools:
 | Tool | For |
 |---|---|
 | Rust (the version in `rust-toolchain.toml`; rustup installs it) | everything |
-| Node 22.18 or newer, then `npm ci` at the root | TypeScript clients, smoke page, qualification |
+| Node 22.18 or newer, then `npm ci` at the root | TypeScript clients, smoke page |
 | Docker | Postgres, local Stellar and Anvil in the integration scripts, the image |
 | Stellar CLI and Foundry (`anvil`) | `scripts/test-e2e.sh`, `scripts/smoke-web.sh` and the client scripts |
 | Terraform 1.12 or newer | `infra/` |
 | Java | only the TLA+ models (`models/*/check.sh`) |
+| [guardian-commons](https://github.com/OpenZeppelin/guardian-commons) cloned next to this repository at `COMMONS_REF` | only qualification (`docs/QUALIFICATION.md`), `scripts/observability-local.sh` and commons' Terraform helpers (`terraform/bin/tf`) |
 
 Then:
 
@@ -41,40 +36,54 @@ complete local stack with a browser page for trying flows by hand.
 
 ## guardian-commons and `COMMONS_REF`
 
-`COMMONS_REF` holds one full commit SHA of guardian-commons. Every build that
-ships uses that commit:
+[guardian-commons](https://github.com/OpenZeppelin/guardian-commons) holds the
+code shared with Guardian: Rust crates, Terraform modules, the qualification
+harness and the local observability stack. `COMMONS_REF` holds one full
+commit SHA of it, and everything taken from guardian-commons uses that commit:
 
-- the Cargo workspace takes the commons crates from `../guardian-commons` by
-  path, and `infra/` takes its Terraform modules from there;
-- CI, qualification and the image workflow check out exactly that commit
-  (`.github/actions/checkout-commons`, which refuses anything but a full SHA),
-  and the image's build summary records it;
-- a deploy (guardian-workflows) runs this commit's `infra/` with the modules at
-  the same commons commit (`docs/DEPLOY.md`).
+- `Cargo.toml`: the commons crates are git dependencies with `rev` set to it,
+  and `Cargo.lock` records it;
+- `infra/`: the module sources are `git::` sources with `?ref=` set to it, so a
+  deploy applies this commit's `infra/` with exactly those modules;
+- qualification and `scripts/observability-local.sh` run from a guardian-commons
+  checkout next to this repository; `scripts/check-commons.sh` warns when that
+  checkout is at another commit or has uncommitted changes
+  (`COMMONS_STRICT=1` makes it fail).
 
-A local `cargo` build uses whatever `../guardian-commons` holds. The test,
-smoke and image scripts run `scripts/check-commons.sh` first, which warns when
-the checkout is at another commit or has uncommitted changes
-(`COMMONS_STRICT=1` makes it fail instead). Run it by hand before trusting a
-plain `cargo test`.
+`scripts/check-commons-pins.sh` fails when `COMMONS_REF`, `Cargo.toml`,
+`Cargo.lock` and `infra/` name different commits; CI runs it.
 
 ### Changing shared code
 
 1. Change guardian-commons, run its own checks and push the commit to its
-   `main`. CI here fetches the commit by SHA from GitHub, so an unpushed or
-   branch-only commit breaks every workflow.
-2. While you work, build this repository against your commons checkout; the
-   scripts' warning is expected until the bump.
-3. Bump in its own commit: write the full SHA to `COMMONS_REF`, subject
-   `chore: bump guardian-commons to <short sha>`, and list the commons commits
-   it brings in the body (`git -C ../guardian-commons log --oneline <old>..<new>`).
-4. Run the checks the commons change touches (crates: the Rust suites;
-   Terraform modules: `terraform validate` in `infra/`; the qualification
-   harness: a qualification run). The full CI runs on the bump, since it
-   changes the image and what a deploy applies.
+   `main`. Builds here fetch the commit by SHA from GitHub, so an unpushed or
+   branch-only commit breaks them.
+2. While you work, build this repository against your local commons checkout
+   with a Cargo patch in `.cargo/config.toml` (git-ignored):
 
-Dependabot cannot see the commons crates while they are path dependencies, so
-their dependency updates arrive only through a bump.
+   ```toml
+   [patch."https://github.com/OpenZeppelin/guardian-commons"]
+   guardian-logging = { path = "../guardian-commons/crates/logging" }
+   guardian-pg-tls = { path = "../guardian-commons/crates/pg-tls" }
+   guardian-secret = { path = "../guardian-commons/crates/secret" }
+   guardian-storage-encryption = { path = "../guardian-commons/crates/storage-encryption" }
+   ```
+
+   The patch rewrites `Cargo.lock`; delete the file and restore the lock
+   (`git checkout Cargo.lock`) before committing. `check-commons-pins.sh`
+   fails while the lock points at the local checkout, and image builds
+   (`--locked`) refuse the rewritten lock. To try an unpushed
+   Terraform module change, point that module's `source` in `infra/main.tf`
+   at `../../guardian-commons/terraform/modules/<name>` and run `terraform init`
+   again; the pin check fails until the source is restored.
+3. Bump in its own commit with `scripts/bump-commons.sh <full sha>`, which
+   updates `COMMONS_REF`, `Cargo.toml`, `Cargo.lock` and `infra/` together.
+   Use the subject `chore: bump guardian-commons to <short sha>` and list the
+   commons commits it brings in the body (the script prints the compare link).
+4. Run the checks the commons change touches (crates: the Rust suites;
+   Terraform modules: `terraform validate` and `terraform test` in `infra/`;
+   the qualification harness: a qualification run). The full CI runs on the
+   bump, since it changes the image and what a deploy applies.
 
 ## Where things are
 
@@ -154,9 +163,9 @@ Add the rows that match your change:
   a family does not depend on another (`family_dependencies.rs` checks it).
 - **Few dependencies.** Add one only when it earns its place; the smoke page
   and the clients' runtime have none beyond what they already use.
-- **A shared-code change** goes to guardian-commons first; then bump
-  `COMMONS_REF` here in its own commit (see "guardian-commons and
-  `COMMONS_REF`" above).
+- **A shared-code change** goes to guardian-commons first; then bump it here
+  in its own commit with `scripts/bump-commons.sh` (see "Changing shared
+  code" above).
 
 ## Pull requests
 

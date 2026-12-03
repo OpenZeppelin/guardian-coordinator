@@ -1486,6 +1486,7 @@ dependencies = [
 [[package]]
 name = "guardian-aws-secrets"
 version = "0.1.0"
+source = "git+https://github.com/OpenZeppelin/guardian-commons?rev=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04#6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
 dependencies = [
  "aws-config",
  "aws-sdk-secretsmanager",
@@ -1496,6 +1497,7 @@ dependencies = [
 [[package]]
 name = "guardian-logging"
 version = "0.1.0"
+source = "git+https://github.com/OpenZeppelin/guardian-commons?rev=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04#6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1504,6 +1506,7 @@ dependencies = [
 [[package]]
 name = "guardian-pg-tls"
 version = "0.1.0"
+source = "git+https://github.com/OpenZeppelin/guardian-commons?rev=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04#6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -1513,6 +1516,7 @@ dependencies = [
 [[package]]
 name = "guardian-secret"
 version = "0.1.0"
+source = "git+https://github.com/OpenZeppelin/guardian-commons?rev=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04#6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
 dependencies = [
  "secrecy",
  "sha2 0.10.9",
@@ -1523,6 +1527,7 @@ dependencies = [
 [[package]]
 name = "guardian-storage-encryption"
 version = "0.1.0"
+source = "git+https://github.com/OpenZeppelin/guardian-commons?rev=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04#6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
 dependencies = [
  "aes-gcm",
  "async-trait",

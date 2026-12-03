@@ -5,14 +5,10 @@
 #   docker compose -f compose.yml -f ../compose.build.yml up -d --build
 #
 # Paths below are relative to that example directory.
-# The build reads the shared crates of guardian-commons, cloned next to this
-# repository (or set GUARDIAN_COMMONS_DIR to an absolute path).
 services:
   coordinator:
     build:
       context: ../..
-      additional_contexts:
-        commons: ${GUARDIAN_COMMONS_DIR:-../../../guardian-commons}
       args:
         # The families compiled in. The released image has both; a stack
         # serves only the families whose network file it sets, so this is

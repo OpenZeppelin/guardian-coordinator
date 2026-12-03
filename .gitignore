@@ -12,3 +12,4 @@ dist/
 # Filled-in example stacks: passwords, keys and generated certificates.
 /examples/*/.env
 /examples/production/certs/
+/.cargo/config.toml

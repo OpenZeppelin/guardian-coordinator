@@ -31,9 +31,12 @@ A testnet source key costs nothing:
 
 ## Setting up
 
-- `guardian-commons` cloned next to this repository (or `GUARDIAN_COMMONS_DIR`
-  pointing at it), with `npm ci` run in `packages/qualification`.
-- Docker, Node 22.18 or newer, `npm ci` at the root of this repository.
+- `guardian-commons` cloned next to this repository at `COMMONS_REF` (or
+  `GUARDIAN_COMMONS_DIR` pointing at it), with `npm ci` run in
+  `packages/qualification`.
+- Docker, Node 22.18 or newer, `npm ci` at the root of this repository and
+  `npm ci --prefix qualification/driver` (the driver is not in the root
+  workspace, so building the clients does not need guardian-commons).
 - The `stellar` CLI for the Stellar networks, Foundry (`anvil`, `cast`) for the
   EVM ones, as for `scripts/test-e2e.sh`.
 

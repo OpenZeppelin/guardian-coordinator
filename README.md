@@ -19,12 +19,10 @@ docker compose up -d
 curl localhost:3100/status
 ```
 
-From source, you need a Postgres and
-[guardian-commons](https://github.com/OpenZeppelin/guardian-commons) checked
-out next to this repository at the commit in `COMMONS_REF`
-(`scripts/check-commons.sh` checks it;
-[CONTRIBUTING.md](CONTRIBUTING.md#guardian-commons-and-commons_ref) explains
-the pin):
+From source, you need a Postgres. Shared code comes from
+[guardian-commons](https://github.com/OpenZeppelin/guardian-commons) as git
+dependencies pinned to the commit in `COMMONS_REF`
+([CONTRIBUTING.md](CONTRIBUTING.md#guardian-commons-and-commons_ref)):
 
 ```bash
 GUARDIAN_DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
@@ -44,6 +42,7 @@ is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `cargo test --workspace` | Unit and in-process tests | |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lints | |
 | `cargo fmt --all -- --check` | Formatting | |
+| `scripts/check-commons-pins.sh` | `COMMONS_REF`, `Cargo.toml`, `Cargo.lock` and `infra/` name the same guardian-commons commit | |
 | `npm ci && npm run typecheck && npm run build && npm test` | TypeScript packages (npm workspace at the root) | Node |
 | `scripts/check-schema.sh` | Schema constraints | Docker, psql |
 | `scripts/test-postgres.sh` | Storage against Postgres | Docker, psql |

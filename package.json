@@ -5,8 +5,7 @@
   "workspaces": [
     "packages/client-core",
     "packages/evm-client",
-    "packages/stellar-client",
-    "qualification/driver"
+    "packages/stellar-client"
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -19,5 +18,8 @@
   "license": "AGPL-3.0-only",
   "devDependencies": {
     "@stellar/freighter-api": "6.0.1"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

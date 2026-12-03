@@ -1,7 +1,6 @@
-# The coordinator's stack, built from the guardian-commons Terraform modules.
-# Module sources point at a guardian-commons checkout next to this repository
-# (the same layout the Rust workspace uses); switch them to tagged git sources
-# when guardian-commons is published.
+# The coordinator's stack, built from the guardian-commons Terraform modules,
+# taken from git at the commit in COMMONS_REF (scripts/check-commons-pins.sh
+# keeps them, Cargo.toml and COMMONS_REF on one commit).
 
 locals {
   # Every family the server knows (KNOWN_FAMILIES in crates/server/src/lib.rs).
@@ -111,19 +110,19 @@ locals {
 }
 
 module "kms" {
-  source = "../../guardian-commons/terraform/modules/kms"
+  source = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/kms?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name   = var.name
 }
 
 module "network" {
-  source             = "../../guardian-commons/terraform/modules/network"
+  source             = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/network?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name               = var.name
   kms_key_arn        = module.kms.key_arn
   single_nat_gateway = var.throwaway
 }
 
 module "postgres" {
-  source              = "../../guardian-commons/terraform/modules/postgres"
+  source              = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/postgres?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name                = var.name
   vpc_id              = module.network.vpc_id
   subnet_ids          = module.network.database_subnet_ids
@@ -141,14 +140,14 @@ module "postgres" {
 }
 
 module "ecr" {
-  source         = "../../guardian-commons/terraform/modules/ecr"
+  source         = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/ecr?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name           = var.name
   kms_key_arn    = module.kms.key_arn
   push_role_arns = var.deploy_role_arns
 }
 
 module "service" {
-  source             = "../../guardian-commons/terraform/modules/service"
+  source             = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/service?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name               = var.name
   vpc_id             = module.network.vpc_id
   public_subnet_ids  = module.network.public_subnet_ids
@@ -193,7 +192,7 @@ module "service" {
 }
 
 module "alerting" {
-  source                   = "../../guardian-commons/terraform/modules/alerting"
+  source                   = "git::https://github.com/OpenZeppelin/guardian-commons.git//terraform/modules/alerting?ref=6fc8433224a2b10b38f23c96f0a78e2fdbe76e04"
   name                     = var.name
   kms_key_arn              = module.kms.key_arn
   slack                    = var.slack
