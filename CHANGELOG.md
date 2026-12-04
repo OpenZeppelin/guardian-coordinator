@@ -8,10 +8,10 @@ its own version.
 
 Add an entry under `Unreleased` with the change that makes it, in the
 section it affects, and start it with **Breaking** when a client or
-deployment must change. An entry that needs OpenZeppelin's AWS stack applied
-before the image rolls out also says "Requires an infrastructure apply"
-(`docs/DEPLOY.md`). A release moves the `Unreleased` entries under its
-version (`docs/DEPLOY.md`, Releases).
+deployment must change. An entry that needs a deployment to change before the
+new image runs (a new required setting, secret or permission) also says
+"Requires a configuration change" and what it is. A release moves the
+`Unreleased` entries under its version (`docs/RELEASING.md`).
 
 ## Unreleased
 

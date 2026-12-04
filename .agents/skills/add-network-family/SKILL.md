@@ -1,6 +1,6 @@
 ---
 name: add-network-family
-description: Add a new chain family (for example Solana) to the coordinator, or check how far such work has got - the family crate, the Cargo feature, server wiring, every hand-kept family list, the AWS stack, the image, CI, clients and qualification. Use when asked to add or prototype a network family, to assess whether a chain fits the coordinator, or to review a diff that adds one.
+description: Add a new chain family (for example Solana) to the coordinator, or check how far such work has got - the family crate, the Cargo feature, server wiring, every hand-kept family list, the image, CI, clients and qualification. Use when asked to add or prototype a network family, to assess whether a chain fits the coordinator, or to review a diff that adds one.
 ---
 
 # Add a network family
@@ -46,8 +46,8 @@ Use `coordinator-validation-matrix`, plus:
   and `cargo test` with the same flags;
 - `FAMILIES=<family> scripts/test-image.sh` and the default
   `scripts/test-image.sh`;
-- the AWS stack in guardian-workflows (`guardian-coordinator/infra`): its
-  `terraform test` and `scripts/check-coordinator.sh main` once this lands.
+- tell OpenZeppelin's operators the family exists: their deployment keeps
+  its own checklist (ADDING_A_NETWORK.md step 5).
 
 ## Guardrails
 
@@ -55,6 +55,5 @@ Use `coordinator-validation-matrix`, plus:
   `family_dependencies.rs` enforces it.
 - A family is served only when its config variable names a file with at
   least one network; keep that behavior.
-- Mainnet deploys only the image with every family in `KNOWN_FAMILIES`
-  (the deploy in guardian-workflows). Adding one means mainnet needs an
-  image with it.
+- Production runs only the image with every family in `KNOWN_FAMILIES`.
+  Adding one means production needs an image with it.

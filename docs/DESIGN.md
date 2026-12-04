@@ -19,8 +19,7 @@ Miden node, stored EVM proposals as Miden deltas and used Miden keys for
 operator login. A separate service with no Miden dependency removes that
 coupling, and gives the coordinator its own toolchain, releases and CI. Code
 shared with Guardian (HTTP middleware, logging, migrations) lives in
-`guardian-commons`; the AWS stack and its Terraform modules are in
-`guardian-workflows`.
+`guardian-commons`.
 
 ## Principles
 

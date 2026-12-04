@@ -1,6 +1,6 @@
 # Troubleshooting
 
-For alarms in a deployed stack see `RUNBOOK.md`; for every setting see
+For what to monitor and how to act on it see `OPERATING.md`; for every setting see
 `CONFIGURATION.md`.
 
 ## The server does not start
@@ -36,7 +36,7 @@ Every error answer carries `code`, `message` and optional `meta`.
 | `authentication_failed` | No session, an expired or revoked one, or a login signature that did not verify. Log in again |
 | `challenge_mismatch` (client side) | The client expected another deployment id or network than the server announced: wrong URL or `expectedDeploymentId` |
 | `signer_not_authorized`, `authorization_failed` | The session's signer is not a signer of the account (as the chain says now), or the action is reserved (cancel is the proposer's) |
-| `signer_not_authorized` at Stellar registration, for a signer that is on the account | The account's code is not in the network's `account_wasm_hashes`, so registration read only rule ids 0 to 31 through the account's views, and the signer's rules all have higher ids. List the account code (RUNBOOK.md, Stellar account code hashes) |
+| `signer_not_authorized` at Stellar registration, for a signer that is on the account | The account's code is not in the network's `account_wasm_hashes`, so registration read only rule ids 0 to 31 through the account's views, and the signer's rules all have higher ids. List the account code (STELLAR_CODE_HASHES.md, Account code hashes) |
 | `stellar_account_code_unsupported` | `meta.reason`: `not_deployed` (no contract at the address), `not_wasm` (for example a Stellar Asset Contract), or `too_many_rules` (listed account code whose rule ids pass 1000, where the signer was on none of the rules read) |
 | `account_not_found` | Register the account first |
 | `proposal_not_found` | Wrong id, cancelled, expired and swept, or executed. Also when none of the session's signers is a member of the proposal: to a non-member a proposal is indistinguishable from one that does not exist, so ids cannot be probed. Log in a signer of the proposal's rule |

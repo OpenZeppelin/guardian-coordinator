@@ -5,9 +5,9 @@
 //!
 //! `X-Forwarded-For` is parsed from the trusted end: each proxy appends
 //! the address it observed, so the rightmost entry is the one vouched
-//! for by the nearest proxy (the production ALB, whose append mode is
-//! pinned by the AWS stack's service module in guardian-workflows), while
-//! any prefix is client-supplied and must not influence keying. An unparseable rightmost entry means the
+//! for by the nearest proxy (a load balancer that appends to the header;
+//! docs/OPERATING.md), while any prefix is client-supplied and must not
+//! influence keying. An unparseable rightmost entry means the
 //! chain did not come from a trusted proxy: the header is ignored and so
 //! is `X-Real-IP`, and the connection address is used.
 //!
