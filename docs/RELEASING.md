@@ -81,6 +81,26 @@ credentials; only the publish job, in the `release` environment, can publish.
 |---|---|---|
 | `STELLAR_TESTNET_SOURCE_SECRET` | repository secret | A funded Stellar testnet key for the live qualification and the testnet workflow: `stellar keys generate <name> --network testnet --fund`, then `stellar keys secret <name> \| gh secret set STELLAR_TESTNET_SOURCE_SECRET`. Refund it with `stellar keys fund <name> --network testnet` |
 | `NPM_TOKEN` | `release` environment, for a package's first publish only | A granular token from an account that may publish under `@openzeppelin`, with read and write access to the whole scope (a token limited to packages cannot create one) and "bypass two-factor authentication" on (otherwise CI fails with `EOTP`). Write tokens expire (at most 90 days). Delete the secret and revoke the token once every package has its trusted publisher |
+| `ROLE_FOR_OIDC`, `ROLE_TO_ASSUME` | repository secrets | The two AWS roles `stg.yml` assumes (Deploying OpenZeppelin's staging, below). Full role ARNs (`arn:aws:iam::<account>:role/<name>`), not credentials: the job authenticates with GitHub OIDC. They change only when the infrastructure recreates the roles. |
 
-The workflows hold no other credential: image publishing and attestation use
-the job's `GITHUB_TOKEN` and OIDC.
+The workflows hold no other credential: image publishing, attestation and
+the AWS deploy use the job's `GITHUB_TOKEN` and OIDC.
+
+## Deploying OpenZeppelin's staging
+
+`stg.yml` rolls an image out to OpenZeppelin's staging deployment (the
+coordinator's testnet). It builds nothing: it takes an image `image.yml`
+published, verifies its provenance attestation and that its commit is on
+`main`, copies it into the deployment's registry and updates the service.
+
+- After every image `image.yml` publishes from `main`. Until the two
+  repository secrets exist, such a run does nothing. It only moves staging
+  forward: when its commit is not newer than the one staging serves (an
+  older build re-run, builds finishing out of order), it deploys nothing.
+- By hand: run it on `main` with a version, `sha-<full commit>` or a release
+  (`v1.2.3`). Without a version it takes `main`'s newest commit.
+- To roll back, run it with the previous version.
+
+A release that needs a deployment to change first (`CHANGELOG.md`: "Requires
+a configuration change") is deployed after that change is applied to the
+infrastructure.

@@ -1,0 +1,45 @@
+name: AWS OIDC Credentials via Role Assume Chaining
+description: Retrieve AWS credentials by chaining role assumes
+
+inputs:
+  role-for-oidc:
+    description: The role for GitHub OIDC authentication
+    required: true
+  role-to-assume:
+    description: The role to finally assume
+    required: true
+  role-session-name:
+    description: Session name
+    required: true
+    default: github-actions
+  role-duration-seconds:
+    description: Credentials validity duration
+    required: true
+    default: "3600"
+  aws-region:
+    description: AWS region
+    required: false
+    default: us-east-1
+
+runs:
+  using: composite
+  steps:
+    - name: assume oidc role
+      uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+      with:
+        aws-region: ${{ inputs.aws-region }}
+        role-to-assume: ${{ inputs.role-for-oidc }}
+        role-session-name: ${{ inputs.role-session-name }}
+        role-duration-seconds: 900
+        mask-aws-account-id: true
+    # Role chaining caps the session at an hour and it cannot be refreshed.
+    - name: assume target role
+      uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+      with:
+        aws-region: ${{ inputs.aws-region }}
+        # Uses the first role's credentials from the environment.
+        role-chaining: true
+        role-to-assume: ${{ inputs.role-to-assume }}
+        role-session-name: ${{ inputs.role-session-name }}
+        role-duration-seconds: ${{ inputs.role-duration-seconds }}
+        mask-aws-account-id: true
