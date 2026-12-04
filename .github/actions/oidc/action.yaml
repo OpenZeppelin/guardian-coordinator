@@ -25,7 +25,7 @@ runs:
   using: composite
   steps:
     - name: assume oidc role
-      uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
       with:
         aws-region: ${{ inputs.aws-region }}
         role-to-assume: ${{ inputs.role-for-oidc }}
@@ -34,7 +34,7 @@ runs:
         mask-aws-account-id: true
     # Role chaining caps the session at an hour and it cannot be refreshed.
     - name: assume target role
-      uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
       with:
         aws-region: ${{ inputs.aws-region }}
         # Uses the first role's credentials from the environment.
