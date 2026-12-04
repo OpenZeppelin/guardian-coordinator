@@ -17,7 +17,7 @@ file chosen at run time. This page is the checklist for adding one.
   startup, so it is never silently ignored.
 - **One released image, with every family.** Releases, attestations and
   qualification cover that one image. A variant with fewer families can be
-  built by hand (`docs/DEPLOY.md`, Images and families) for dev and staging;
+  built by hand (`docs/RELEASING.md`, Variants) for dev and staging;
   it is labelled with its families, a deploy refuses a stack serving a family
   it lacks, and prod accepts only the image with every family. A stack
   chooses its families by the configuration files it sets. For isolation between families, run one stack per
@@ -66,17 +66,15 @@ Code:
 
 Operations:
 
-5. The AWS stack, in guardian-workflows (`guardian-coordinator/infra`): allow
-   the family in `families`, add it to `known_families`, set its
-   configuration variable and create its secret, with a test case. Its CI
-   (`scripts/check-coordinator.sh`) fails until its families match
-   `KNOWN_FAMILIES` on this repository's `main`.
-6. The deploy workflow (guardian-workflows) needs no change: mainnet's check
-   reads `KNOWN_FAMILIES` at the deployed commit.
+5. Deployments: a deployment serves the family once it sets the family's
+   configuration variable and file. OpenZeppelin's deployment keeps its own
+   checklist and checks its families against `KNOWN_FAMILIES` on `main`.
+6. `docs/OPERATING.md`: anything an operator must know about the family
+   (a monitoring signal, a procedure).
 7. `docs/CONFIGURATION.md`: document the variable and its file format
    (`crates/server/tests/configuration_doc.rs` fails until you do).
-8. The stack's first-deployment guide (guardian-workflows): the secret name
-   and the file's contents.
+8. `examples/`: a configuration file for the family in the stacks that
+   serve every family.
 9. `scripts/image-families.sh`: add the family to `KNOWN`; `Dockerfile`: add
    it to both `ARG FAMILIES` defaults; `scripts/test-image.sh`: configure the
    family when the image has it, check its `/status` block and one challenge,

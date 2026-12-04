@@ -119,8 +119,9 @@ tag and `main`, each with a signed build-provenance attestation
 |---|---|
 | [DESIGN.md](docs/DESIGN.md) | What the coordinator is, its principles, architecture and threat model |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | Every setting: production checks, rate limits, operators, encryption, metrics |
-| [DEPLOY.md](docs/DEPLOY.md) | Image releases, rollouts to AWS, what a deployment needs |
-| [RUNBOOK.md](docs/RUNBOOK.md) | Alarms, secrets, backups, restore, code hashes |
+| [OPERATING.md](docs/OPERATING.md) | Running it in production: the image, what a deployment needs, monitoring, procedures |
+| [STELLAR_CODE_HASHES.md](docs/STELLAR_CODE_HASHES.md) | Listing a new Stellar account or verifier release |
+| [RELEASING.md](docs/RELEASING.md) | Images, variants, releases, the npm clients, repository secrets |
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Startup and request errors |
 | [QUALIFICATION.md](docs/QUALIFICATION.md) | Qualifying an image |
 | [ADDING_A_NETWORK.md](docs/ADDING_A_NETWORK.md) | Adding a chain family |

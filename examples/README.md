@@ -2,8 +2,8 @@
 
 Ready-to-run Docker Compose stacks for the coordinator image, one directory
 each. Copy one, fill in its `.env`, and adapt it. What every variable means is
-in [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md); deploying to AWS is
-[`docs/DEPLOY.md`](../docs/DEPLOY.md).
+in [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md); running it in
+production is [`docs/OPERATING.md`](../docs/OPERATING.md).
 
 | Directory | Serves | Use it for |
 |---|---|---|
@@ -64,8 +64,8 @@ UI deploys on testnet:
 | `ed25519_verifier_wasm_hashes` | `60e8798d...b477` | Verifier code whose signers are Ed25519 keys |
 | `webauthn_verifier_wasm_hashes` | `e63a030d...2b76` | Verifier code whose signers are passkeys |
 
-Adding a release to these lists: [`docs/RUNBOOK.md`](../docs/RUNBOOK.md),
-Stellar account code hashes and Stellar verifier code hashes.
+Adding a release to these lists:
+[`docs/STELLAR_CODE_HASHES.md`](../docs/STELLAR_CODE_HASHES.md).
 
 `evm.config.json` serves Sepolia through a public RPC with the ERC-4337 v0.7
 EntryPoint. Public RPCs are rate limited; use a provider URL for real use.

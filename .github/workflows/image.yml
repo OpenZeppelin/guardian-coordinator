@@ -5,8 +5,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  # By hand: build a variant with only some families (docs/DEPLOY.md,
-  # Images and families). Pushes and tags always build the image with every family.
+  # By hand: build a variant with only some families (docs/RELEASING.md,
+  # Variants). Pushes and tags always build the image with every family.
   workflow_dispatch:
     inputs:
       families:
@@ -97,7 +97,7 @@ jobs:
     name: Publish the image to GHCR
     needs: build
     # Every push to main or a tag; by hand only from main or a release tag,
-    # the refs the deploy (guardian-workflows) accepts provenance from.
+    # the refs deployments accept provenance from (docs/OPERATING.md).
     if: >-
       github.repository_owner == 'OpenZeppelin' && (github.event_name == 'push'
       || (github.event_name == 'workflow_dispatch'
@@ -107,12 +107,12 @@ jobs:
     timeout-minutes: 45
     # A release image (a v* tag, or a variant built by hand from one) waits for
     # approval in the `release` environment, as Guardian's releases do. Images
-    # from main are not gated; the deploy takes them on testnet.
+    # from main are not gated.
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read
       packages: write
-      # Signed build provenance: the deploy (guardian-workflows) verifies it instead of
+      # Signed build provenance: deployments verify it instead of
       # trusting the image's own revision label.
       id-token: write
       attestations: write

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Checks that everything taken from guardian-commons comes from
 # OpenZeppelin/guardian-commons at the one commit in COMMONS_REF: the git
-# dependencies in Cargo.toml and every commons package in Cargo.lock (the AWS
-# stack, with its module pins, is in guardian-workflows). CI runs it;
+# dependencies in Cargo.toml and every commons package in Cargo.lock. CI runs it;
 # scripts/bump-commons.sh moves them together (CONTRIBUTING.md, Changing
 # shared code).
 set -euo pipefail

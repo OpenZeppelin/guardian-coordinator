@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Moves every guardian-commons pin to one commit: COMMONS_REF and the git
-# dependencies in Cargo.toml (and Cargo.lock); the AWS stack in
-# guardian-workflows has its own pin and bump script. The commit must be on
+# dependencies in Cargo.toml (and Cargo.lock). The commit must be on
 # guardian-commons' main: GitHub also serves commits of forks and pull
 # requests through the upstream URL, so the script checks with the GitHub API
 # before changing anything, and restores every file if a later step fails.

@@ -36,8 +36,7 @@ complete local stack with a browser page for trying flows by hand.
 ## guardian-commons and `COMMONS_REF`
 
 [guardian-commons](https://github.com/OpenZeppelin/guardian-commons) holds the
-code shared with Guardian: Rust crates, Terraform modules (used by the AWS
-stack in guardian-workflows, which pins them itself), the qualification
+code shared with Guardian: Rust crates, the qualification
 harness and the local observability stack. `COMMONS_REF` holds one full
 commit SHA of it, and everything taken from guardian-commons uses that commit:
 

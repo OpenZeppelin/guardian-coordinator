@@ -1,8 +1,8 @@
 # Horizontal scaling
 
 Two coordinator replicas behind a round-robin proxy (Caddy), sharing one
-Postgres and serving both families: the stand-in for the AWS stack's tasks
-behind its load balancer.
+Postgres and serving both families: the shape of any multi-replica
+deployment behind a load balancer.
 
 ## Run
 

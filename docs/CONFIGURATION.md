@@ -10,8 +10,8 @@ is off. Boolean variables take `true`, `false`, `1`, `0`, `yes`, `no`, `on` or
 `off`, in any case.
 `crates/server/tests/configuration_doc.rs` fails when the code reads a
 `GUARDIAN_*` variable this page does not list, or this page lists one the code
-no longer reads. OpenZeppelin's AWS stack sets most of these itself
-(`DEPLOY.md`).
+no longer reads. `OPERATING.md` says what a production deployment needs
+beyond these.
 
 ## Dev and prod
 
@@ -19,21 +19,21 @@ no longer reads. OpenZeppelin's AWS stack sets most of these itself
 refuses to start with settings unsafe in production, listing every problem at
 once (`crates/server/src/stage.rs`). The variables below are the ones it
 treats differently; every other variable has the same default and range in
-both stages, as the tables further down give them. The AWS stack runs dev
-with `GUARDIAN_ENV=dev` and staging and prod with `GUARDIAN_ENV=prod`.
+both stages, as the tables further down give them. Run staging like prod,
+with `GUARDIAN_ENV=prod`.
 
-| Setting | `dev` (or unset) | `prod` | AWS stack (staging, prod) |
-|---|---|---|---|
-| `GUARDIAN_LOG_FORMAT` | default `text` | default `json` | `json`, set in every stage (dev too) |
-| `GUARDIAN_DATABASE_URL` | any accepted `sslmode`; `disable` or none connects without TLS and warns | `sslmode=verify-full` with `sslrootcert` required | from the database module's secret, `verify-full` |
-| Storage encryption (`GUARDIAN_STORAGE_ENCRYPTION_KEY`, `_KEY_FILE`, `_KEY_SECRET_ID`) | optional; off without a key source | one key source required | `_KEY_SECRET_ID` |
-| Networks (`GUARDIAN_STELLAR_CONFIG`, `GUARDIAN_EVM_CONFIG`) | optional; with neither, the server serves no family | at least one network required | files under `/etc/guardian/config` |
-| `GUARDIAN_MAX_REPLICAS` | default 1 | required, set explicitly | `capacity.max` |
-| `GUARDIAN_RATE_LIMIT_ENABLED` | default `true`; `false` allowed | `false` refused | cannot be turned off outside dev |
-| Each `GUARDIAN_RATE_*` limit | defaults as below | same defaults, and none may be below `GUARDIAN_MAX_REPLICAS` | defaults, or `extra_environment`; none below `capacity.max` |
-| `GUARDIAN_INSECURE_COOKIES` | `true` allowed (local HTTP) | `true` refused | cannot be set |
-| `GUARDIAN_CORS_ALLOWED_ORIGINS` | http or https origins; unset allows any origin without credentials | https origins only; unset is allowed and means the same | `cors_allowed_origins`; not set when the list is empty |
-| `GUARDIAN_OPERATOR_ORIGINS` | http or https origins (no wildcard, no `null`) | https origins only | `operators` |
+| Setting | `dev` (or unset) | `prod` |
+|---|---|---|
+| `GUARDIAN_LOG_FORMAT` | default `text` | default `json` |
+| `GUARDIAN_DATABASE_URL` | any accepted `sslmode`; `disable` or none connects without TLS and warns | `sslmode=verify-full` with `sslrootcert` required |
+| Storage encryption (`GUARDIAN_STORAGE_ENCRYPTION_KEY`, `_KEY_FILE`, `_KEY_SECRET_ID`) | optional; off without a key source | one key source required |
+| Networks (`GUARDIAN_STELLAR_CONFIG`, `GUARDIAN_EVM_CONFIG`) | optional; with neither, the server serves no family | at least one network required |
+| `GUARDIAN_MAX_REPLICAS` | default 1 | required, set explicitly |
+| `GUARDIAN_RATE_LIMIT_ENABLED` | default `true`; `false` allowed | `false` refused |
+| Each `GUARDIAN_RATE_*` limit | defaults as below | same defaults, and none may be below `GUARDIAN_MAX_REPLICAS` |
+| `GUARDIAN_INSECURE_COOKIES` | `true` allowed (local HTTP) | `true` refused |
+| `GUARDIAN_CORS_ALLOWED_ORIGINS` | http or https origins; unset allows any origin without credentials | https origins only; unset is allowed and means the same |
+| `GUARDIAN_OPERATOR_ORIGINS` | http or https origins (no wildcard, no `null`) | https origins only |
 
 ## Required
 
@@ -170,7 +170,7 @@ rightmost entry that is not an address is ignored, together with
 that sets these headers. Behind a CDN the rightmost entry is the CDN's
 address and every user shares the CDN's few addresses. Behind Cloudflare, set
 `GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip` and let the load balancer admit
-only Cloudflare's ranges (`DEPLOY.md`, Behind a CDN or a WAF).
+only Cloudflare's ranges (`OPERATING.md`, What production needs).
 
 ## Operators
 
@@ -202,7 +202,7 @@ The operator API (pause and account listing; `DESIGN.md`, Operators) is in
 | Variable | Default | Meaning |
 |---|---|---|
 | `GUARDIAN_METRICS_ENABLED` | `false` | Serve Prometheus metrics on their own listener |
-| `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener. In the image, enabling metrics without a bearer token stops startup unless this is set to a loopback address (the AWS stack sets `127.0.0.1:9464`) |
+| `GUARDIAN_METRICS_ADDR` | `127.0.0.1:9464` (the image: `0.0.0.0:9464`) | Metrics listener. In the image, enabling metrics without a bearer token stops startup unless this is set to a loopback address (for a collector in the same task or pod) |
 | `GUARDIAN_METRICS_PATH` | `/metrics` | Metrics path: starts with `/` and names a path (`/` alone is refused) |
 | `GUARDIAN_METRICS_BEARER_TOKEN` | none | At least 16 characters; required when the address is not loopback |
 
@@ -252,8 +252,8 @@ and Sepolia (`examples/README.md`, Network files).
 | `name` | required | The network name clients send; unique in the file |
 | `network_passphrase` | required | Checked against each RPC URL's `getNetwork` |
 | `rpc_urls` | required | http or https URLs with a host, tried in order with failover; they may carry an API key and are never logged |
-| `account_wasm_hashes` | empty | Account code whose rules registration reads from contract storage, every rule id up to 1000 (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`). Any other Wasm account still registers, read through its views, rule ids 0 to 31. Listed in `/status`. Adding a release: RUNBOOK.md, Stellar account code hashes |
-| `ed25519_verifier_wasm_hashes`, `webauthn_verifier_wasm_hashes` | required, may be empty | Verifier contract code accepted for each signer kind. Adding a release: RUNBOOK.md, Stellar verifier code hashes |
+| `account_wasm_hashes` | empty | Account code whose rules registration reads from contract storage, every rule id up to 1000 (the OpenZeppelin smart account; the spec's fixture is `1b5f4534...785a`). Any other Wasm account still registers, read through its views, rule ids 0 to 31. Listed in `/status`. Adding a release: STELLAR_CODE_HASHES.md, Account code hashes |
+| `ed25519_verifier_wasm_hashes`, `webauthn_verifier_wasm_hashes` | required, may be empty | Verifier contract code accepted for each signer kind. Adding a release: STELLAR_CODE_HASHES.md, Verifier code hashes |
 | `max_proposal_lifetime_ledgers` | 121680 (at least 1) | Furthest a proposal's expiration may lie ahead |
 | `payload_max_bytes` | 262144 (at least 1) | LIM-1 |
 | `auth_entry_max_bytes` | 65536 (at least 1) | LIM-2 |

@@ -64,7 +64,7 @@ Real production also needs:
   proxy of [`../scaling`](../scaling), or run the image on your orchestrator with the same
   environment; set `GUARDIAN_MAX_REPLICAS` to the most that can run.
 - **Alerting** on `/ready`, the error rate and the metrics
-  ([`docs/RUNBOOK.md`](../../docs/RUNBOOK.md) lists what the AWS stack alarms on).
+  ([`docs/OPERATING.md`](../../docs/OPERATING.md), Monitoring).
 - **Key custody.** The storage key and the database password in `.env` sit
   on the host and are visible to anyone who can run `docker inspect`. On AWS
   keep the key in Secrets Manager (`GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`);
@@ -72,5 +72,5 @@ Real production also needs:
   readable by the container's user 10001) keeps it out of the environment.
   Keep a copy offline: losing it loses the stored proposals.
 
-OpenZeppelin's AWS stack ([`docs/DEPLOY.md`](../../docs/DEPLOY.md)) builds all
-of these.
+[`docs/OPERATING.md`](../../docs/OPERATING.md) covers each of these for any
+platform.

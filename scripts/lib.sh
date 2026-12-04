@@ -1,8 +1,7 @@
 # Shared by the scripts: sourced, not run.
 
 # The Postgres every test, smoke and qualification script runs: the major
-# version the AWS stack deploys (guardian-commons modules/postgres
-# engine_version), pinned by digest like the other images the scripts use.
+# version production runs (OpenZeppelin's deployment), pinned by digest like the other images the scripts use.
 POSTGRES_IMAGE="postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
 export POSTGRES_IMAGE
 
