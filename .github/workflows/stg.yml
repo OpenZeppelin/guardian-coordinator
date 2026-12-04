@@ -7,6 +7,9 @@ name: Deploy to staging
 # It never runs Terraform; the infrastructure is maintained privately.
 #
 # After image.yml publishes an image from main, and by hand with a version.
+# A run after image.yml only moves staging forward: it deploys nothing when
+# its commit is not newer than the one staging serves. Rolling back is done
+# by hand.
 #
 # The `validate` job holds no AWS credentials: it resolves the version to a
 # digest, verifies that digest's build-provenance attestation (signed by
@@ -113,6 +116,7 @@ jobs:
       digest: ${{ steps.verify.outputs.digest }}
       commit: ${{ steps.verify.outputs.commit }}
       families: ${{ steps.families.outputs.families }}
+      proceed: ${{ steps.fresh.outputs.proceed }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
@@ -198,6 +202,37 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "$SOURCE_IMAGE:$VERSION is $digest, built from $commit (provenance verified)"
 
+      # image.yml re-run for an older commit, or two builds finishing out of
+      # order, would otherwise roll staging back without anyone asking for it.
+      - name: Skip a run after image.yml that would not move staging forward
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          proceed=true
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
+            deployed=$(curl -fsS --max-time 10 "$PUBLIC_URL/status" | jq -r '.git_commit // empty' || true)
+            if [[ "$deployed" =~ ^[0-9a-f]{40}$ ]]; then
+              # How COMMIT stands against the deployed commit.
+              state=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${deployed}...${COMMIT}" --jq .status || true)
+              case "$state" in
+                behind|identical)
+                  echo "::notice::staging serves $deployed; $COMMIT is not newer ($state), so nothing is deployed. To deploy it anyway, run this workflow by hand with its version."
+                  proceed=false
+                  ;;
+                *)
+                  echo "Staging serves $deployed; $COMMIT is newer (compare: ${state:-unknown})."
+                  ;;
+              esac
+            else
+              # Before the first deploy, or while the service is down.
+              echo "Could not read the deployed commit from $PUBLIC_URL/status; deploying."
+            fi
+          fi
+          echo "proceed=$proceed" >> "$GITHUB_OUTPUT"
+
       - name: Check the image's families against the deployment
         id: families
         env:
@@ -230,6 +265,7 @@ jobs:
     name: Deploy to staging
     runs-on: ubuntu-latest
     needs: validate
+    if: needs.validate.outputs.proceed == 'true'
     timeout-minutes: 60
     permissions:
       contents: read
