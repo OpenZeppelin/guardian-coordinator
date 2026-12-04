@@ -1,0 +1,409 @@
+name: Deploy to staging
+
+# Rolls out a published, attested image to OpenZeppelin's staging deployment
+# (the coordinator's testnet: Stellar testnet and Ethereum Sepolia, on AWS):
+# a new revision of the service's task definition with only the image
+# changed. It builds nothing: image.yml built, tested and attested the image.
+# It never runs Terraform; the infrastructure is maintained privately.
+#
+# After image.yml publishes an image from main, and by hand with a version.
+#
+# The `validate` job holds no AWS credentials: it resolves the version to a
+# digest, verifies that digest's build-provenance attestation (signed by
+# image.yml on main or a release tag, for a commit on main) and reads the
+# image's families label. The `deploy` job assumes the AWS roles.
+#
+# Setup, repository secrets:
+#   ROLE_FOR_OIDC   root-account role GitHub OIDC trusts for this repository
+#   ROLE_TO_ASSUME  the deploy role in the product account (role chaining)
+# Until both exist, a run after image.yml does nothing.
+
+on:
+  workflow_run:
+    workflows: [Image]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image to deploy: from main (sha-<full commit>) or a release (v1.2.3). Empty: the newest commit of main"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-stg
+  cancel-in-progress: false
+
+env:
+  SOURCE_IMAGE: ghcr.io/openzeppelin/guardian-coordinator
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: guardian-coordinator-stg
+  ECS_CLUSTER: guardian-coordinator-stg-cluster
+  # Also the task definition family.
+  ECS_SERVICE: guardian-coordinator-stg-service
+  CONTAINER_NAME: guardian-coordinator-stg
+  PUBLIC_URL: https://guardian-coordinator-stg.openzeppelin.com
+  # The families the deployment serves; the image must have each.
+  FAMILIES: stellar,evm
+  # After image.yml: the commit it built. By hand: the input, or main's newest commit.
+  VERSION: ${{ github.event_name == 'workflow_run' && format('sha-{0}', github.event.workflow_run.head_sha) || inputs.version || format('sha-{0}', github.sha) }}
+  CRANE_VERSION: v0.22.1
+  # sha256 of go-containerregistry_Linux_x86_64.tar.gz for that release.
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+
+jobs:
+  setup:
+    name: Check the deploy is set up
+    runs-on: ubuntu-latest
+    # This copy deploys only from main. That guards against mistakes; it is
+    # not a control: the AWS role trusts every workflow of this repository.
+    #
+    # After image.yml, only for an image it published from a push to this
+    # repository's main: a pull request from a fork's `main` also matches the
+    # trigger's branch filter.
+    if: >-
+      github.repository == 'OpenZeppelin/guardian-coordinator' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.workflow_run.conclusion == 'success'
+              && github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_branch == 'main'
+              && github.event.workflow_run.head_repository.full_name == github.repository))
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.secrets.outputs.ready }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Check the repository's secrets
+        id: secrets
+        env:
+          ROLE_FOR_OIDC: ${{ secrets.ROLE_FOR_OIDC }}
+          ROLE_TO_ASSUME: ${{ secrets.ROLE_TO_ASSUME }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ROLE_FOR_OIDC" && -n "$ROLE_TO_ASSUME" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "::error::repository secrets ROLE_FOR_OIDC and ROLE_TO_ASSUME are not set."
+            exit 1
+          else
+            # Before the infrastructure exists, every merge to main gets here.
+            echo "::notice::staging deploys are not set up (repository secrets ROLE_FOR_OIDC and ROLE_TO_ASSUME); nothing deployed."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  validate:
+    name: Validate the image
+    runs-on: ubuntu-latest
+    needs: setup
+    if: needs.setup.outputs.ready == 'true'
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+      packages: read
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      commit: ${{ steps.verify.outputs.commit }}
+      families: ${{ steps.families.outputs.families }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      - name: Validate the version
+        run: |
+          set -euo pipefail
+          # A variant (fewer families) carries them as a suffix: v1.2.3-stellar,
+          # sha-<commit>-stellar.
+          variant='(-[a-z]+)*'
+          if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+${variant}$ ]]; then
+            echo "A release."
+          elif [[ "$VERSION" =~ ^sha-[0-9a-f]{40}${variant}$ ]]; then
+            echo "An image from main."
+          else
+            echo "::error::'$VERSION' is not an image from main (sha-<full commit>) or a release (v1.2.3), optionally a variant (-stellar)."
+            exit 1
+          fi
+
+      - name: Install crane (checksum-pinned)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  crane.tar.gz" | sha256sum -c -
+          tar -xzf crane.tar.gz -C "$RUNNER_TEMP/bin" crane
+          rm crane.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve the digest and verify its provenance
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | crane auth login ghcr.io -u x-access-token --password-stdin
+          digest=$(crane digest "$SOURCE_IMAGE:$VERSION" || true)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not resolve $SOURCE_IMAGE:$VERSION"; exit 1; }
+          # Signed by image.yml: a release from its own tag. A sha- tag is
+          # pushed by main's build and again by a release tag on the same
+          # commit, so it may carry either; the commit check below binds it.
+          # A variant is built from the same ref as the release or main image.
+          if [[ "$VERSION" == v* ]]; then
+            base="${VERSION%%-*}"
+            ref="tags/${base//./\\.}"
+          else
+            ref="(heads/main|tags/v[0-9]+\\.[0-9]+\\.[0-9]+)"
+          fi
+          identity="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/image\\.yml@refs/${ref}$"
+          # Under pipefail a failing verify inside $(...) would exit before
+          # the message; check it on its own.
+          if ! verified=$(gh attestation verify "oci://$SOURCE_IMAGE@$digest" \
+              --repo "$GITHUB_REPOSITORY" \
+              --cert-identity-regex "$identity" \
+              --format json); then
+            echo "::error::$SOURCE_IMAGE@$digest has no attestation from image.yml on refs/${ref}"
+            exit 1
+          fi
+          commit=$(jq -r '[.[].verificationResult.signature.certificate.sourceRepositoryDigest // empty] | first // empty' <<<"$verified")
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$SOURCE_IMAGE@$digest has no attestation from image.yml on refs/${ref}"; exit 1; }
+          # image.yml refuses a tag that is not on main, but that check is in
+          # the workflow file the tag runs: a tag on an edited branch commit
+          # could skip it. Only images built from main's history deploy.
+          if ! state=$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${commit}" --jq .status); then
+            echo "::error::could not check that $commit is on main"
+            exit 1
+          fi
+          case "$state" in
+            behind|identical) ;;
+            *) echo "::error::$commit is not on main (compare: $state)"; exit 1 ;;
+          esac
+          if [[ "$VERSION" == sha-* ]]; then
+            named="${VERSION#sha-}"
+            named="${named%%-*}"
+            if [[ "$commit" != "$named" ]]; then
+              echo "::error::$SOURCE_IMAGE:$VERSION was attested for $commit, not $named"
+              exit 1
+            fi
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "$SOURCE_IMAGE:$VERSION is $digest, built from $commit (provenance verified)"
+
+      - name: Check the image's families against the deployment
+        id: families
+        env:
+          DIGEST: ${{ steps.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # The digest names an image index (image, SBOM, provenance); the
+          # service runs linux/amd64.
+          label=$(crane config --platform linux/amd64 "$SOURCE_IMAGE@$DIGEST" \
+            | jq -r '.config.Labels["io.openzeppelin.guardian-coordinator.families"] // empty' || true)
+          [[ "$label" =~ ^[a-z]+(,[a-z]+)*$ ]] || { echo "::error::the image's families label is missing or malformed: '$label'"; exit 1; }
+          echo "families=$label" >> "$GITHUB_OUTPUT"
+          echo "Image families: $label"
+          # A variant's tag names its families; the label must agree.
+          rest="${VERSION#sha-}"
+          suffix=""
+          if [[ "$rest" == *-* ]]; then
+            suffix="${rest#*-}"
+          fi
+          if [[ -n "$suffix" && "${suffix//-/,}" != "$label" ]]; then
+            echo "::error::$VERSION names families ${suffix//-/,}, but the image's label is $label"
+            exit 1
+          fi
+          # The server refuses the configuration of a family it was built without.
+          for family in ${FAMILIES//,/ }; do
+            [[ ",$label," == *",$family,"* ]] || { echo "::error::the deployment serves $family, which this image lacks ($label)"; exit 1; }
+          done
+
+  deploy:
+    name: Deploy to staging
+    runs-on: ubuntu-latest
+    needs: validate
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    env:
+      DIGEST: ${{ needs.validate.outputs.digest }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@95d9a5deda9de15063e7595e9719c11c38c90ae2 # v2.13.2
+        with:
+          egress-policy: audit
+
+      # For the local OIDC action. After image.yml this is still main's
+      # newest commit, never the commit that started the run.
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Install crane (checksum-pinned)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  crane.tar.gz" | sha256sum -c -
+          tar -xzf crane.tar.gz -C "$RUNNER_TEMP/bin" crane
+          rm crane.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The session lasts an hour and cannot be refreshed, so the mirror, the
+      # rollout and the stability wait must fit in it.
+      - name: Set up AWS credentials via OIDC and role chaining
+        uses: ./.github/actions/oidc
+        with:
+          role-for-oidc: ${{ secrets.ROLE_FOR_OIDC }}
+          role-to-assume: ${{ secrets.ROLE_TO_ASSUME }}
+          role-session-name: guardian-coordinator-deploy-stg
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Mirror the verified image into ECR
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          repository="$registry/$ECR_REPOSITORY"
+          echo "$GH_TOKEN" | crane auth login ghcr.io -u x-access-token --password-stdin
+          aws ecr get-login-password | crane auth login "$registry" -u AWS --password-stdin
+          # Tags are immutable and untagged images expire: one tag per digest,
+          # so a repeated deploy finds it and a rebuilt image gets its own.
+          tag="sha256-${DIGEST#sha256:}"
+          existing=$(crane digest "$repository:$tag" 2>/dev/null || true)
+          if [[ -z "$existing" ]]; then
+            crane copy "$SOURCE_IMAGE@$DIGEST" "$repository:$tag"
+            existing=$(crane digest "$repository:$tag")
+          fi
+          [[ "$existing" == "$DIGEST" ]] || { echo "::error::$repository:$tag is $existing, not $DIGEST"; exit 1; }
+          echo "image_uri=$repository@$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Check the service and record its task definition
+        id: service
+        run: |
+          set -euo pipefail
+          read -r status desired task_definition < <(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].[status,desiredCount,taskDefinition]' --output text) || true
+          # Before its first start the service does not exist. The image is
+          # in ECR now; the infrastructure's first deployment starts the
+          # service with it.
+          if [[ "$status" != "ACTIVE" || ! "$desired" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::ECS service $ECS_SERVICE is not running (status '${status:-none}', desired '${desired:-0}'). The image is mirrored; start the service from the infrastructure repository with the image in this run's summary."
+            exit 1
+          fi
+          echo "previous_task_definition=$task_definition" >> "$GITHUB_OUTPUT"
+          echo "The service runs $task_definition"
+
+      # From the family's newest revision, not the running one, so a change
+      # the infrastructure made to the task definition rolls out with this
+      # deploy.
+      - name: Render the task definition with the new image
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@138c24f321fdbdf7edee4a685519d253cae2cdea # v1.9.0
+        with:
+          task-definition-family: ${{ env.ECS_SERVICE }}
+          container-name: ${{ env.CONTAINER_NAME }}
+          image: ${{ steps.image.outputs.image_uri }}
+
+      - name: Deploy and wait for the service to be stable
+        id: deploy
+        uses: aws-actions/amazon-ecs-deploy-task-definition@c465972ecbd160473f22e683363b422a5412a3de # v2.6.3
+        with:
+          cluster: ${{ env.ECS_CLUSTER }}
+          service: ${{ env.ECS_SERVICE }}
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          wait-for-service-stability: true
+          wait-for-minutes: 20
+
+      # A service is also stable after the circuit breaker rolled it back, and
+      # the endpoint check below cannot tell when the old tasks serve the same
+      # commit (a variant, an image rebuilt from one commit). With deployment
+      # alarms the rollout stays IN_PROGRESS for their bake time and can still
+      # roll back, so this waits for COMPLETED.
+      - name: Check the service runs the new task definition
+        env:
+          NEW_TASK_DEFINITION: ${{ steps.deploy.outputs.task-definition-arn }}
+        run: |
+          set -euo pipefail
+          [[ -n "$NEW_TASK_DEFINITION" ]] || { echo "::error::the deploy step reported no task definition"; exit 1; }
+          for _ in $(seq 1 60); do
+            service=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --query 'services[0]' --output json)
+            primary=$(jq -c '[.deployments[]? | select(.status == "PRIMARY")][0] // {}' <<<"$service")
+            running=$(jq -r '.taskDefinition // empty' <<<"$primary")
+            rollout=$(jq -r '.rolloutState // empty' <<<"$primary")
+            if [[ "$running" != "$NEW_TASK_DEFINITION" || "$rollout" == "FAILED" ]]; then
+              echo "::error::the service runs '${running}' (rollout ${rollout:-unknown}), not $NEW_TASK_DEFINITION: the deployment was rolled back. See the service's events."
+              exit 1
+            fi
+            [[ "$rollout" == "COMPLETED" ]] && break
+            sleep 10
+          done
+          [[ "$rollout" == "COMPLETED" ]] || { echo "::error::the rollout of $NEW_TASK_DEFINITION is still '${rollout:-unknown}' after 10 minutes; it can still roll back. See the service's events."; exit 1; }
+          echo "The service runs $running (rollout $rollout)"
+
+      - name: Check the public endpoint serves the new image
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            status=$(curl -fsS --max-time 10 "$PUBLIC_URL/status" || true)
+            if [[ "$(jq -r '.git_commit // empty' <<<"$status" 2>/dev/null)" == "$COMMIT" ]]; then
+              break
+            fi
+            sleep 10
+          done
+          [[ "$(jq -r '.git_commit // empty' <<<"$status" 2>/dev/null)" == "$COMMIT" ]] || { echo "::error::$PUBLIC_URL/status does not report $COMMIT: $status"; exit 1; }
+          if [[ "$VERSION" == v* ]]; then
+            base="${VERSION%%-*}"
+            [[ "$(jq -r '.version' <<<"$status")" == "${base#v}" ]] || { echo "::error::$PUBLIC_URL/status reports version $(jq -r .version <<<"$status"), not ${base#v}"; exit 1; }
+          fi
+          curl -fsS --max-time 10 -o /dev/null "$PUBLIC_URL/ready"
+          echo "$PUBLIC_URL serves $COMMIT"
+
+      - name: Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          MIRRORED: ${{ steps.image.outcome }}
+          PREVIOUS_TASK_DEFINITION: ${{ steps.service.outputs.previous_task_definition }}
+        run: |
+          {
+            if [[ "$JOB_STATUS" == "success" ]]; then
+              echo "### Deployed \`$VERSION\` to staging"
+            else
+              echo "### Deploy of \`$VERSION\` to staging did not succeed (\`$JOB_STATUS\`)"
+            fi
+            echo
+            echo "**Source:** \`$SOURCE_IMAGE@$DIGEST\` (commit \`$COMMIT\`, provenance verified)"
+            echo
+            if [[ "$MIRRORED" == "success" ]]; then
+              # The registry's account is not printed; the infrastructure's
+              # ecr_repository_url output gives the repository.
+              echo "**Image in ECR:** \`<ecr_repository_url>@$DIGEST\` (repository \`$ECR_REPOSITORY\`)"
+              echo
+            fi
+            if [[ -n "$PREVIOUS_TASK_DEFINITION" ]]; then
+              echo "**Previous task definition:** \`${PREVIOUS_TASK_DEFINITION##*/}\`. To roll back, run this workflow with the previous version, or:"
+              echo
+              echo '```'
+              echo "aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --task-definition ${PREVIOUS_TASK_DEFINITION##*/}"
+              echo '```'
+            else
+              echo "The run stopped before changing the ECS service."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
