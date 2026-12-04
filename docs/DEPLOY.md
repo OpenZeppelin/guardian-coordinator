@@ -8,8 +8,8 @@ deployment needs.
 
 OpenZeppelin runs it on AWS: ECS Fargate behind an HTTPS load balancer,
 Postgres on RDS, secrets in Secrets Manager, alarms to Slack or email, behind
-Cloudflare. That stack is Terraform over the `guardian-commons` modules and
-lives in the private repository `OpenZeppelin/guardian-workflows`, under
+Cloudflare. That stack is Terraform over shared modules and lives in the
+private repository `OpenZeppelin/guardian-workflows`, under
 `guardian-coordinator/`, with its environments, the roles a deploy uses, and
 the certificate and DNS records, and the workflow that rolls out images
 (`guardian-coordinator-deploy.yml`). Its Terraform is applied by hand. This
@@ -88,9 +88,10 @@ Each image carries the label `io.openzeppelin.guardian-coordinator.families`.
 The deploy reads it from the attested image and refuses an image without
 it, or one that lacks a family the environment serves (the server would refuse
 that family's configuration at startup anyway). The stack's own plan checks
-the same label. The deploy rolls out the versions above, so variants are
-deployed by the stack's hand apply, outside mainnet: mainnet runs only the
-image with every family, the one qualification covers.
+the same label. On testnet the deploy also takes a variant
+(`v1.2.0-stellar`, `sha-<commit>-stellar`) whose families cover the ones the
+stack serves; mainnet runs only the image with every family, the one
+qualification covers.
 
 Upgrading from an image built before families were optional: a configuration
 file that lists no network now stops startup. Stop serving the family
