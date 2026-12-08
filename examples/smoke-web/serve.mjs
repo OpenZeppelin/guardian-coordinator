@@ -1,18 +1,25 @@
 // Serves the smoke page, the built TypeScript clients and a same-origin proxy
-// to a local coordinator, plus signing helpers for the local fixture keys.
+// to the coordinator, plus signing helpers for the fixture keys. The
+// coordinator is the local one, or a deployment on Stellar testnet
+// (scripts/smoke-web.sh --remote): then the fixture is the testnet one and
+// there is no EVM section.
 // Node's own http module only; the helpers reuse packages this repository
 // already installs (viem, @stellar/stellar-sdk) and the Stellar client's test
 // support. Local use only: it binds 127.0.0.1 and holds test keys.
 //
 //   node examples/smoke-web/serve.mjs   (scripts/smoke-web.sh sets everything up)
 //
-// Environment: COORDINATOR_URL (default http://127.0.0.1:3100),
-// SMOKE_WEB_PORT (default 5174), COORDINATOR_DEPLOYMENT_ID, and the
-// target/stellar-local.env and target/evm-local.env variables.
+// Environment: COORDINATOR_URL (default http://127.0.0.1:3100; http or https),
+// SMOKE_WEB_PORT (default 5174), COORDINATOR_DEPLOYMENT_ID,
+// COORDINATOR_STELLAR_NETWORK (the coordinator's name for the fixture's
+// network, default stellar-local), and the target/stellar-local.env (or
+// stellar-testnet.env) and target/evm-local.env variables. Without the EVM
+// ones the page has no EVM section.
 
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
 import { createRequire, registerHooks } from 'node:module';
 import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,7 +88,7 @@ const noble = dirname(
 );
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 
-const STELLAR_NETWORK = 'stellar-local';
+const STELLAR_NETWORK = process.env.COORDINATOR_STELLAR_NETWORK ?? 'stellar-local';
 const EVM_SEEDS = ['44', '45', '47'];
 const evmAccount = (seed) => privateKeyToAccount(`0x${seed.repeat(32)}`);
 
@@ -277,7 +284,7 @@ function ed25519Signer(publicKeyHex) {
   ]);
 }
 
-// The wallet's classic account must exist on the local chain (the coordinator
+// The wallet's classic account must exist on the chain (the coordinator
 // reads it at login and at each delegated signature); a new one is funded by
 // friendbot.
 async function walletSigner(address) {
@@ -325,6 +332,7 @@ const helpers = {
   'GET /local/config': () => {
     const { ids } = stellarSigners();
     return {
+      coordinator: coordinator.origin,
       deploymentId: env('COORDINATOR_DEPLOYMENT_ID'),
       stellar: {
         network: STELLAR_NETWORK,
@@ -334,12 +342,15 @@ const helpers = {
         webauthnVerifier: env('STELLAR_LOCAL_WEBAUTHN_VERIFIER'),
         ed25519Verifier: env('STELLAR_LOCAL_ED25519_VERIFIER'),
       },
-      evm: {
-        chainId: Number(env('EVM_LOCAL_CHAIN_ID')),
-        account: env('EVM_LOCAL_ACCOUNT'),
-        validator: env('EVM_LOCAL_VALIDATOR'),
-        signers: EVM_SEEDS.map((seed) => evmAccount(seed).address.toLowerCase()),
-      },
+      // The EVM fixture lives on the local Anvil only.
+      evm: process.env.EVM_LOCAL_CHAIN_ID
+        ? {
+            chainId: Number(env('EVM_LOCAL_CHAIN_ID')),
+            account: env('EVM_LOCAL_ACCOUNT'),
+            validator: env('EVM_LOCAL_VALIDATOR'),
+            signers: EVM_SEEDS.map((seed) => evmAccount(seed).address.toLowerCase()),
+          }
+        : null,
     };
   },
   'POST /local/stellar/session': ({ signer, message }) => {
@@ -423,18 +434,42 @@ async function body(request) {
   return Buffer.concat(chunks);
 }
 
+// A coordinator behind TLS names its session cookies `__Host-guardian_...` and
+// marks them Secure, which a browser does not keep for a page on
+// http://localhost. The proxy hands the browser the cookie a local coordinator
+// sets (no prefix, no Secure) and puts the prefix back on the way up. Only
+// those cookies go up: the browser's other localhost cookies belong to other
+// local apps, not to the coordinator.
+const tls = coordinator.protocol === 'https:';
+const browserCookie = (cookie) => cookie.replace(/^__Host-/, '').replace(/;\s*Secure(?=\s*;|\s*$)/i, '');
+const coordinatorCookies = (header) =>
+  (header ?? '')
+    .split(';')
+    .map((pair) => pair.trim())
+    .filter((pair) => pair.startsWith('guardian_'))
+    .map((pair) => `__Host-${pair}`)
+    .join('; ');
+
 function proxy(request, response, url) {
   const path = `${url.pathname.slice('/coordinator'.length) || '/'}${url.search}`;
-  const upstream = http.request(
+  const headers = { ...request.headers, host: coordinator.host };
+  if (tls) {
+    const cookies = coordinatorCookies(request.headers.cookie);
+    if (cookies) headers.cookie = cookies;
+    else delete headers.cookie;
+  }
+  const upstream = (tls ? https : http).request(
     {
       host: coordinator.hostname,
       port: coordinator.port,
       method: request.method,
       path,
-      headers: { ...request.headers, host: coordinator.host },
+      headers,
     },
     (answer) => {
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
+      const answered = { ...answer.headers };
+      if (tls && answered['set-cookie']) answered['set-cookie'] = answered['set-cookie'].map(browserCookie);
+      response.writeHead(answer.statusCode ?? 502, answered);
       answer.pipe(response);
     },
   );
