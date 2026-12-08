@@ -39,9 +39,11 @@ const evm = new GuardianEvmClient({ guardianUrl: base, expectedDeploymentId: con
 const S = config.stellar;
 const E = config.evm;
 const stellarAccount = stellarAccountId(S.network, S.account);
-const evmAccount = evm.accountId(E.chainId, E.account);
+// No EVM fixture (a deployment, smoke-web.sh --remote): no EVM section.
+const evmAccount = E ? evm.accountId(E.chainId, E.account) : null;
 document.getElementById('stellar-account').textContent = `${S.network} ${S.account}`;
-document.getElementById('evm-account').textContent = `chain ${E.chainId} ${E.account}`;
+if (E) document.getElementById('evm-account').textContent = `chain ${E.chainId} ${E.account}`;
+else document.getElementById('evm').hidden = true;
 
 // A session cookie the coordinator no longer knows (each smoke-web.sh start
 // has a new database, but the browser keeps its localhost cookies) makes a
@@ -245,7 +247,8 @@ const showSigned = (proposal) => {
 const actions = {
   async status() {
     const status = await (await fetch(`${base}/status`)).json();
-    document.getElementById('families').textContent = `families served: ${Object.keys(status.domains ?? {}).join(', ') || 'none'}`;
+    document.getElementById('families').textContent =
+      `families served: ${Object.keys(status.domains ?? {}).join(', ') || 'none'} (coordinator ${config.coordinator})`;
     show('status', status);
   },
 
@@ -376,8 +379,11 @@ const actions = {
     const network = await fromWallet(api.getNetwork(), 'getNetwork');
     if (network.networkPassphrase !== S.passphrase) {
       throw new Error(
-        `Freighter is on "${network.networkPassphrase}". Add and select a custom network: RPC http://localhost:8000/rpc, ` +
-          `Horizon http://localhost:8000, passphrase "${S.passphrase}", friendbot http://localhost:8000/friendbot, HTTP allowed`,
+        `Freighter is on "${network.networkPassphrase}". ` +
+          (S.passphrase.startsWith('Standalone')
+            ? `Add and select a custom network: RPC http://localhost:8000/rpc, Horizon http://localhost:8000, ` +
+              `passphrase "${S.passphrase}", friendbot http://localhost:8000/friendbot, HTTP allowed`
+            : `Select the network whose passphrase is "${S.passphrase}"`),
       );
     }
     write(`Freighter connected as ${address}; deploying an account whose only signer is this wallet`);

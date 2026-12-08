@@ -21,7 +21,7 @@
 </head>
 <body>
   <h1>Coordinator smoke page</h1>
-  <p>Local fixture accounts and keys; for checking the coordinator and its clients in a browser. Not for real keys.</p>
+  <p>Fixture accounts and keys; for checking the coordinator and its clients in a browser. Not for real keys.</p>
 
   <section>
     <h2>Coordinator</h2>
@@ -60,7 +60,7 @@
 
   <section>
     <h2>Stellar, Freighter</h2>
-    <p>Connects the Freighter extension (on a custom network for the local chain), deploys an account whose only
+    <p>Connects the Freighter extension (on the fixture's network: a custom one for the local chain), deploys an account whose only
       signer is the wallet's address, and signs with it: Freighter asks to approve each login and signature.</p>
     <button data-action="wallet-connect">Connect Freighter</button>
     <button data-action="wallet-login">Log in (Freighter)</button>
@@ -85,7 +85,7 @@
     <button data-action="three-flow"><b>Run with three signers</b></button>
   </section>
 
-  <section>
+  <section id="evm">
     <h2>EVM (<span id="evm-account"></span>)</h2>
     <button data-action="evm-login">Log in signers 0, 1, 2</button>
     <button data-action="evm-wallet-login">Log in a browser wallet</button>
