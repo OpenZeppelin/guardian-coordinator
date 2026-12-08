@@ -21,6 +21,7 @@ name: Deploy to staging
 #   ROLE_TO_ASSUME  the deploy role in the product account (role chaining)
 # Until both exist, a run after image.yml does nothing.
 
+
 on:
   push:
     branches: [trigger-build]
