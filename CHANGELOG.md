@@ -66,6 +66,17 @@ use it.
   stored) answers the new `409 proposal_network_conflict`; before, it
   returned that proposal, which get, approve and cancel then reported as
   `proposal_not_found`.
+- Proposal creates and approvals are also limited per client address,
+  whatever the session: `GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN`,
+  default 180. Under `GUARDIAN_ENV=prod` it must not be below
+  `GUARDIAN_MAX_REPLICAS`, like the other limits.
+- After a login challenge request is refused because the client address holds
+  `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` open challenges, the server
+  answers that address's challenge requests itself for up to 5 seconds,
+  without asking the database, even with rate limiting off. Each such
+  `429 rate_limit_exceeded` still reports the retry time the database gave
+  (when the address's first open challenge expires), which can be longer. A client that logs in in the meantime gets a
+  challenge again once the pause ends.
 - **Breaking** EVM: a validator that fails one of the signer reads
   (`getSignerCount`, `getSigners`, `threshold`) while executing it (a revert,
   for example), at registration (`POST /evm/accounts`) or proposal creation

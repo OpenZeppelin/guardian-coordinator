@@ -77,7 +77,7 @@ Shared by both families; any value outside its range stops startup.
 |---|---|---|
 | `GUARDIAN_SESSION_TTL_SECS` | 28800 (300 to 28800) | Signer session lifetime, reported in `/status` (Stellar SESS-9) |
 | `GUARDIAN_MAX_SIGNERS_PER_SESSION` | 16 (1 to 64) | Signers one session can hold (LIM-6) |
-| `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` | 64 (at least 1) | Unconsumed, unexpired login challenges per client address, IPv6 by /64 (LIM-13) |
+| `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` | 64 (at least 1) | Unconsumed, unexpired login challenges per client address, IPv6 by /64 (LIM-13). After the store refuses a client at this cap, the process refuses that client's challenge requests itself for up to 5 seconds, without a database check, even with rate limiting off; each such `429` still reports the store's retry time (the earliest expiry of the client's open challenges, up to the challenge lifetime) |
 | `GUARDIAN_MAX_OPEN_CHALLENGES_TOTAL` | 100000 (at least the per-client limit) | Unconsumed, unexpired login challenges in total (LIM-13) |
 
 ## Networks
@@ -160,9 +160,17 @@ startup.
 | `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
 | `GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` | 30 | Registrations per client address, whatever the session or account |
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
+| `GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN` | 180 | Proposal creates and approvals per client address, IPv6 by /64, whatever the session (a client with many /64 prefixes gets this many per prefix) |
 | (fixed) | 64 per 5 minutes | Operator challenge requests per client address, whatever the key |
 
 List, get, executable and cancel have only the per-address limits.
+
+A registration or proposal write is checked against its session limit (for
+registrations, then the account and address limit) before the per-address
+limit, so a request refused by a narrower limit uses none of the address's
+budget. A request the per-address limit refuses still counts against the
+narrower limits, which can stay used up after the address's minute starts
+again.
 
 The client address is the rightmost `X-Forwarded-For` entry; with no
 `X-Forwarded-For` header, `X-Real-IP`; otherwise the connection address. A

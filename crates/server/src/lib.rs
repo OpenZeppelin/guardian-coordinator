@@ -218,6 +218,10 @@ pub fn rate_limits_from_env() -> Result<RateLimitConfig, String> {
             "GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN",
             d.proposal_writes_per_min,
         )?,
+        proposal_writes_per_address_per_min: env_u32(
+            "GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN",
+            d.proposal_writes_per_address_per_min,
+        )?,
         max_replicas: env_u32("GUARDIAN_MAX_REPLICAS", d.max_replicas)?,
     })
 }

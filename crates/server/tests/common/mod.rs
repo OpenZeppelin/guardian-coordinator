@@ -59,6 +59,8 @@ pub struct StartOptions<'a> {
     /// No cap unless set: the e2e database is shared by the whole run.
     pub max_active_per_account: Option<i64>,
     pub client_ip: coordinator_core::middleware::ClientIpSource,
+    /// Open challenge caps, per client and in total; the defaults unless set.
+    pub max_open_challenges: Option<(i64, i64)>,
 }
 
 impl Default for StartOptions<'_> {
@@ -82,6 +84,7 @@ impl Default for StartOptions<'_> {
             sweep: None,
             max_active_per_account: None,
             client_ip: coordinator_core::middleware::ClientIpSource::Forwarded,
+            max_open_challenges: None,
         }
     }
 }
@@ -142,10 +145,15 @@ pub async fn try_start_with(options: StartOptions<'_>) -> Result<String, String>
     for chain in evm.iter_mut().flat_map(|evm| evm.chains.values_mut()) {
         chain.timeout = rpc_timeout();
     }
+    let mut session = SessionConfig::new(DEPLOYMENT.into(), false).unwrap();
+    if let Some((per_client, total)) = options.max_open_challenges {
+        session.max_open_challenges_per_client = per_client;
+        session.max_open_challenges_total = total;
+    }
     let app = build_app(AppConfig {
         database_url: CredentialUrl::new(env("COORDINATOR_TEST_DATABASE_URL")),
         pool_size: 8,
-        session: SessionConfig::new(DEPLOYMENT.into(), false).unwrap(),
+        session,
         http: HttpConfig {
             body_limit: BodyLimitConfig::default(),
             cors: CorsConfig::new(Vec::new()),

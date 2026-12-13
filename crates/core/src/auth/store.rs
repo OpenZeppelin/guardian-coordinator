@@ -7,8 +7,8 @@ use diesel_async::scoped_futures::ScopedFutureExt;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use tokio::sync::Semaphore;
 
-use crate::storage::PgPool;
 use crate::storage::schema::{challenges, session_signers, sessions};
+use crate::storage::{PgPool, secs_until};
 
 pub use coordinator_network_api::Actor as SessionSigner;
 
@@ -75,11 +75,62 @@ impl LogoutOutcome {
     }
 }
 
-struct TxError(CommonError);
+/// Why a challenge was not issued. The per-client cap is told apart from
+/// the rest (the total cap included) because only that refusal is the
+/// client's doing: it starts the client's `ClientCooldown`.
+#[derive(Debug)]
+pub enum IssueRefused {
+    /// The client holds its most open challenges; the earliest of them
+    /// expires in `retry_after_secs`.
+    ClientCap {
+        retry_after_secs: u32,
+    },
+    Other(CommonError),
+}
 
-impl From<diesel::result::Error> for TxError {
+/// The pause of one client's challenge requests after the store refused it
+/// at its per-client cap (`RateLimits::challenge_cooldown`). The store asks
+/// it again once a request holds its turn at the issuance gate, so requests
+/// that queued before a refusal are answered without the database, and
+/// starts it before handing the turn on.
+pub trait ClientCooldown: Sync {
+    /// `Err` while the client cools down.
+    fn check(&self) -> Result<(), CommonError>;
+    /// The store refused the client at its per-client cap.
+    fn start(&self, retry_after_secs: u32);
+}
+
+/// No cooldown: every request is sent to the database.
+pub struct NoCooldown;
+
+impl ClientCooldown for NoCooldown {
+    fn check(&self) -> Result<(), CommonError> {
+        Ok(())
+    }
+
+    fn start(&self, _retry_after_secs: u32) {}
+}
+
+impl From<CommonError> for IssueRefused {
+    fn from(error: CommonError) -> Self {
+        IssueRefused::Other(error)
+    }
+}
+
+impl From<diesel::result::Error> for IssueRefused {
     fn from(error: diesel::result::Error) -> Self {
-        TxError(storage(error))
+        IssueRefused::Other(storage(error))
+    }
+}
+
+impl From<IssueRefused> for CommonError {
+    fn from(refused: IssueRefused) -> Self {
+        match refused {
+            IssueRefused::ClientCap { retry_after_secs } => {
+                CommonError::RateLimitExceeded { retry_after_secs }
+            }
+            IssueRefused::Other(error) => error,
+        }
     }
 }
 
@@ -129,6 +180,7 @@ impl AuthStore {
             .map_err(storage)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn issue_challenge(
         &self,
         family: &str,
@@ -137,16 +189,22 @@ impl AuthStore {
         payload: serde_json::Value,
         sign_in_digest: Option<[u8; 32]>,
         limits: &IssueLimits,
-    ) -> Result<(), CommonError> {
-        let now =
+        cooldown: &dyn ClientCooldown,
+    ) -> Result<(), IssueRefused> {
+        let issued =
             DateTime::from_timestamp(challenge.issued_at, 0).ok_or_else(|| storage("time"))?;
         let expires =
             DateTime::from_timestamp(challenge.expires_at, 0).ok_or_else(|| storage("time"))?;
-        let (_turn, mut conn, _timer) =
-            crate::storage::acquire_locked(&self.pool, &self.issuing, "auth", "issue_challenge")
-                .await
-                .map_err(storage)?;
-        conn.transaction::<_, TxError, _>(|conn| {
+        let (_turn, mut conn, _timer) = crate::storage::acquire_locked_if(
+            &self.pool,
+            &self.issuing,
+            "auth",
+            "issue_challenge",
+            || cooldown.check(),
+        )
+        .await
+        .map_err(storage)??;
+        conn.transaction::<_, IssueRefused, _>(|conn| {
             async move {
                 diesel::sql_query(format!(
                     "SELECT pg_advisory_xact_lock({CHALLENGE_ISSUE_LOCK_KEY})"
@@ -154,8 +212,12 @@ impl AuthStore {
                 .execute(conn)
                 .await?;
                 if crate::storage::request_deadline_passed() {
-                    return Err(TxError(storage(crate::storage::DEADLINE_PASSED_AT_LOCK)));
+                    return Err(storage(crate::storage::DEADLINE_PASSED_AT_LOCK).into());
                 }
+                // Read after the lock: the wait for the gate, a connection and
+                // the lock can have outlasted some of the client's challenges.
+                // The new challenge keeps the times it was signed with.
+                let now = Utc::now();
                 let (open_for_client, earliest): (i64, Option<DateTime<Utc>>) = challenges::table
                     .filter(challenges::client_key.eq(client_key))
                     .filter(challenges::consumed_at.is_null())
@@ -167,10 +229,9 @@ impl AuthStore {
                     .get_result(conn)
                     .await?;
                 if open_for_client >= limits.per_client {
-                    let retry = earliest.map_or(1, |at| (at - now).num_seconds().max(1));
-                    return Err(TxError(CommonError::RateLimitExceeded {
-                        retry_after_secs: retry as u32,
-                    }));
+                    return Err(IssueRefused::ClientCap {
+                        retry_after_secs: earliest.map_or(1, |at| secs_until(now, at)),
+                    });
                 }
                 let open_total: i64 = challenges::table
                     .filter(challenges::consumed_at.is_null())
@@ -179,7 +240,7 @@ impl AuthStore {
                     .get_result(conn)
                     .await?;
                 if open_total >= limits.total {
-                    return Err(TxError(CommonError::RateLimitExceeded {
+                    return Err(IssueRefused::Other(CommonError::RateLimitExceeded {
                         retry_after_secs: 1,
                     }));
                 }
@@ -191,7 +252,7 @@ impl AuthStore {
                         challenges::signer_id.eq(&challenge.signer_id),
                         challenges::client_key.eq(client_key),
                         challenges::payload.eq(payload),
-                        challenges::issued_at.eq(now),
+                        challenges::issued_at.eq(issued),
                         challenges::expires_at.eq(expires),
                         challenges::sign_in_digest.eq(sign_in_digest.map(|d| d.to_vec())),
                     ))
@@ -202,7 +263,13 @@ impl AuthStore {
             .scope_boxed()
         })
         .await
-        .map_err(|TxError(error)| error)
+        // Started before `_turn` is dropped, after this expression, so the
+        // next request at the gate finds the client cooling down.
+        .inspect_err(|refused| {
+            if let IssueRefused::ClientCap { retry_after_secs } = refused {
+                cooldown.start(*retry_after_secs);
+            }
+        })
     }
 
     pub async fn open_challenge(

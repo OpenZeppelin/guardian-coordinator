@@ -162,7 +162,18 @@ enabled families explicitly, each behind a Cargo feature. Adding one:
   transaction.
 - **Challenges** are single-use, expire after 300 seconds, and are bounded per
   client address (IPv6 by /64) and in total. An unexpired challenge is never
-  evicted.
+  evicted. Each issue takes a deployment-wide lock, so after the store
+  refuses a client at its per-client cap, the process refuses that client's
+  next challenge requests itself for up to 5 seconds (the store's retry
+  time when that is shorter), instead of letting each wait for the lock to be
+  refused. A request already queued for its turn at the lock when the pause
+  starts is refused the same way once its turn comes, without a database
+  connection. Each of those `429`s still reports the store's retry time, the
+  earliest expiry of the client's open challenges. Which challenges are open,
+  and that retry time, are judged by the clock once the lock is held, not
+  when the request arrived. Only that
+  refusal starts the pause (the total cap is not the client's doing), and each
+  replica learns of it on its own.
 - **Sign-in and approvals stay apart.** On EVM a sign-in proof and an
   approval are both ECDSA over a 32-byte digest, and a create states its
   `user_op_hash` instead of the server deriving it. Each EVM challenge stores
@@ -324,6 +335,7 @@ affects.
 | PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
 | PROP-3, create after a network reconfiguration | `409 proposal_network_conflict` when a create names an id stored under another network identity, instead of returning a proposal that every read then treats as absent |
 | LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset) |
+| LIM-13 | After the store refuses a client at its per-address bound, the process refuses that client's challenge requests for up to 5 seconds without asking the store, so a client that frees a slot by logging in meanwhile is still refused until the pause ends; the spec refuses only while the bound is reached. This keeps a client at its bound from taking the deployment-wide issue lock for every retry (Sessions above) |
 | Error codes | The common `session_signer_limit` replaces `stellar_session_signer_limit` once the spec adopts it; until then Stellar keeps the spec's code |
 | STATUS-2 | `GET /status` reports each family under `domains.<family>`, without Guardian's `environment` and `sessions` |
 | CHAIN-11, Table 6-2 | A delegated create reads the classic account and nonce in a separate call after the signature check, keeping PROP-19's error order at the cost of one call |
