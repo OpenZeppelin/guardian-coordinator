@@ -275,6 +275,7 @@ impl AppConfig {
             }),
             limits: ProposalLimits {
                 max_active_per_account: Some(max_active_from(|name| std::env::var(name).ok())?),
+                observation_page: None,
             },
         };
         let lookup = |name: &str| std::env::var(name).ok();

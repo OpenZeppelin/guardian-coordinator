@@ -239,9 +239,12 @@ deployment's operator can remove it.
   `proposal_not_found`, the same as an id that does not exist. Only the
   proposer can cancel.
 - An account holds at most a deployment-set number of active proposals
-  (100 by default). A create at the limit first removes the account's
-  executed and expired proposals, then answers `pending_proposals_limit` if
-  it is still full.
+  (100 by default), and one proposer at most half of them. A create at
+  either limit first removes the account's executed and expired proposals,
+  then answers `pending_proposals_limit` if it is still at the limit. The
+  error does not say which limit; another signer may still be able to
+  create. If the entry's signature expiration ledger passes meanwhile, the
+  create answers `stellar_entry_expired`, as when it was already past.
 - `listProposals` reads every page of the list and returns all of them.
   `listProposalsPage(accountId, { cursor, limit })` reads one page (one
   request) and returns `{ proposals, nextCursor }`; pass `nextCursor` back as

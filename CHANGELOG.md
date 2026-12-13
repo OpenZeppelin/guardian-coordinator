@@ -77,6 +77,23 @@ use it.
   `429 rate_limit_exceeded` still reports the retry time the database gave
   (when the address's first open challenge expires), which can be longer. A client that logs in in the meantime gets a
   challenge again once the pause ends.
+- One proposer may hold at most half of an account's active proposals
+  (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`, half of 100 by default, at
+  least 1), so one signer can no longer fill an account and keep its other
+  signers from proposing until those proposals expire. A create past the
+  share answers `409 pending_proposals_limit`, as at the account cap, after
+  removing the account's executed and expired proposals: page by page,
+  trying the create again after each page that removed any and after the
+  last one, until it fits or every stored proposal was read. Single-signer
+  accounts get the half too; raise the cap if they need more. At a cap of 1
+  the share is the whole cap, so the first proposer can fill the account.
+- A create whose lifetime ends before the proposal is stored is refused
+  instead of storing a proposal that has already expired. This can happen
+  with a short lifetime while a create waits for another create of the
+  account or, at a limit, removes executed proposals. On EVM the answer is
+  `400 invalid_evm_proposal` with reason `ttl_seconds`; on Stellar it is
+  `400 stellar_entry_expired`, as at admission, with the latest ledger the
+  create observed.
 - **Breaking** EVM: a validator that fails one of the signer reads
   (`getSignerCount`, `getSigners`, `threshold`) while executing it (a revert,
   for example), at registration (`POST /evm/accounts`) or proposal creation

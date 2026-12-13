@@ -83,7 +83,8 @@ pub struct RateLimits {
     /// Operator challenges per client, listed key or not (CHALLENGES_PER_CLIENT
     /// over the challenge lifetime, as the store's cap for listed keys).
     operator_challenges: WindowLimiter,
-    /// Accounts whose last prune of inactive proposals freed nothing.
+    /// Accounts whose last prune of inactive proposals, of several pages,
+    /// left the create refused.
     fruitless_prunes: WindowLimiter,
     /// Clients the challenge store refused at their per-client cap.
     challenge_cooldowns: Cooldowns,
@@ -93,10 +94,11 @@ pub struct RateLimits {
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
-/// After a prune of several pages that freed nothing, the same account is not
-/// pruned again for this long: a create at the cap then fails fast instead of
-/// reading every stored proposal of the account from the chain again. Applies
-/// whether or not rate limiting is enabled.
+/// After a prune of several pages that left the create refused (whether or
+/// not it removed proposals), the same account is not pruned again for this
+/// long: a create at the cap then fails fast instead of reading every stored
+/// proposal of the account from the chain again. Applies whether or not rate
+/// limiting is enabled.
 const FRUITLESS_PRUNE_PAUSE: Duration = Duration::from_secs(30);
 /// After the store refuses a family challenge because the client holds its
 /// most open challenges, the client's next requests are refused here for the
@@ -201,8 +203,9 @@ impl RateLimits {
         !self.fruitless_prunes.is_exhausted(account_id)
     }
 
-    /// Records a prune that freed nothing, pausing the account's next one.
-    pub fn prune_found_nothing(&self, account_id: &str) {
+    /// Records a prune of several pages that left the create refused,
+    /// pausing the account's next one.
+    pub fn prune_left_create_refused(&self, account_id: &str) {
         let _ = self.fruitless_prunes.check(account_id);
     }
 

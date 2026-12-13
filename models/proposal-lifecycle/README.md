@@ -49,20 +49,25 @@ Each must fail on a broken variant, or it proves nothing:
 |---|---|
 | `CreateRead` | `crates/core/src/proposals/handlers.rs` `create`: `admit` (chain reads, a used nonce refused; Stellar's observed ledger) |
 | `CreateLock` | `crates/core/src/proposals/store.rs` `ProposalStore::create`: `lock_active_account(.., AccountLock::Update)` |
-| `CreateCount` | the same transaction: pause check, delete of the account's expired rows of the current network identity (any id), existing-row lookup, count of unexpired rows. Stellar judges expiry by admit's observed ledger, EVM by `Utc::now()`. A refusal rolls the delete back; returning the existing row commits it |
+| `CreateCount` | the same transaction: pause check, delete of the account's expired rows of the current network identity (any id), existing-row lookup, refusal of a new proposal whose admitted expiry has already passed, count of unexpired rows against the cap, then of the proposer's unexpired rows against its share (`ProposalLimits::per_proposer`). Stellar judges expiry by the admission's observed ledger (admit's, or a later one the create's cleanup observed), EVM by `Utc::now()` read after the locks (and once more right before the insert, for the refusal). A refusal rolls the delete back; returning the existing row commits it. The model leaves out the expiry refusal: it only refuses more, and refusals insert and delete nothing |
 | `CreateInsert` | the same transaction: insert of the instance and its first signature, commit |
 | `ApproveLoad` | `handlers.rs` `approve` up to `verify_approval`: `load_active` loads the row and observes it; an inactive row is not approved |
 | `ApproveLock`, `ApproveCommit` | `store.rs` `append_signature`: account row `FOR SHARE` (pause), instance `FOR SHARE`, insert `(instance_id, signer_id)` (primary key; a duplicate is `proposal_already_signed`) |
 | `CancelLoad`, `CancelLock`, `CancelCommit` | `handlers.rs` `cancel`, then `store.rs` `cancel`: account row `FOR SHARE` (pause), instance `FOR UPDATE`, proposer check, delete of that instance |
-| `ReadLoad`, `ReadObserve`, `ReadDelete` | `handlers.rs` `load_active`, `list` and `prune_inactive`: load rows, observe them, then `store.rs` `delete_instances` with the ids observed `Expired` or `Consumed`. `Absent`, `Active`, stale or failed observations delete nothing |
+| `ReadLoad`, `ReadObserve`, `ReadDelete` | `handlers.rs` `load_active`, `list` and `prune_page` (called by `prune_inactive`): load rows, observe them, then `store.rs` `delete_instances` with the ids observed `Expired` or `Consumed`. `Absent`, `Active`, stale or failed observations delete nothing |
 | `Execute` | the nonce is used on chain: by the proposal's signatures or by any operation with the same nonce, before or after the coordinator deleted its copy |
 | `Expire` | a stored instance's expiry passes (Stellar: its signature expiration ledger; EVM: creation time plus the TTL) |
 | `Pause` | `crates/core/src/operator/store.rs` `set_pause`: account row `FOR UPDATE`, update |
 
-The retry after `pending_proposals_limit` (`prune_inactive`, then a second
-`ProposalStore::create` with the same admission) is a `Read*` deletion
+The retries after `pending_proposals_limit` (`prune_inactive`: after each
+page that deleted rows, and once after the last page, `ProposalStore::create`
+again with the same admission, its observed ledger raised to the latest one
+a page observed) are each a `Read*` deletion (or another request's)
 followed by a create whose `CreateRead` happened at the same moment as the
-first; the model covers it.
+first; the model covers such a step within its bounds (one deleting read),
+for a refusal by the cap or by the share. A later ledger only judges more
+rows expired, as a later `CreateRead` would, and observations only move
+forward.
 
 ## Bounds and assumptions
 
@@ -100,6 +105,13 @@ explore about 9.1 million (Stellar) and 4.8 million (EVM) distinct states.
 - Unpause, an approver approving twice, approve by the proposer, several
   accounts or replicas (they share Postgres, which is what the locks are),
   registration, storage encryption, rate limits.
+- A second proposer. The proposer's share (half the cap, at least 1) is
+  counted in `CreateCount` after the cap, in the same transaction under the
+  same `FOR UPDATE` lock, with the same expiry rule; `anchors.txt` pins that
+  order. With one proposer and a cap of 1 the share equals the cap, so
+  `CapHolds` is also the share's promise here. Telling the two apart needs a
+  second proposer and a cap of 2, several times the states, for no race the
+  lock does not already exclude.
 
 ## What `check.sh` cannot see
 

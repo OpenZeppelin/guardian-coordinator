@@ -697,6 +697,14 @@ impl Proposals for EvmFamily {
         }
     }
 
+    /// As for a `ttl_seconds` of zero: the lifetime asked for ran out before
+    /// the proposal was stored.
+    fn proposal_lifetime_ended(&self, _expiry: Expiry, _observed_ledger: Option<i64>) -> EvmError {
+        EvmError::InvalidProposal {
+            reason: "ttl_seconds",
+        }
+    }
+
     async fn verify_approval(
         &self,
         proposal: &Stored<Self>,

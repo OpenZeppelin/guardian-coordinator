@@ -185,7 +185,9 @@ impl WireError for CommonError {
             CommonError::ProposalNotFound => "The proposal was not found.",
             CommonError::ProposalAlreadySigned => "This signer has already signed the proposal.",
             CommonError::InvalidProposalSignature => "The signature did not verify.",
-            CommonError::PendingProposalsLimit => "The account has too many active proposals.",
+            CommonError::PendingProposalsLimit => {
+                "The account, or the proposer's share of it, holds too many active proposals."
+            }
             CommonError::AccountPaused { .. } => "The account is paused.",
             CommonError::RpcUnavailable => "The network's RPC service is unavailable.",
             CommonError::RpcValidationFailed => {
