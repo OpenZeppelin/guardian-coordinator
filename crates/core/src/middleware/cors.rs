@@ -38,17 +38,25 @@ impl CorsConfig {
     /// Unset: any origin, without credentials. Set, it must name at least
     /// one origin: an empty value is refused rather than read as unset.
     pub fn from_env() -> Result<Self, String> {
-        let allowed_origins = match std::env::var(ALLOWED_ORIGINS_ENV) {
-            Ok(value) => {
-                let origins = parse_allowed_origins(&value)?;
+        Self::from_value(std::env::var(ALLOWED_ORIGINS_ENV).ok().as_deref())
+    }
+
+    /// `from_env` for a given value of the variable (`None`: unset).
+    pub fn from_value(value: Option<&str>) -> Result<Self, String> {
+        let allowed_origins = match value {
+            Some(value) => {
+                let origins = parse_allowed_origins(value)?;
                 if origins.is_empty() {
+                    // Unsetting is no way out under GUARDIAN_ENV=prod, which
+                    // requires the variable, so the message does not offer it
+                    // without saying so.
                     return Err(format!(
-                        "{ALLOWED_ORIGINS_ENV} is set but names no origin; unset it to allow any origin without credentials"
+                        "{ALLOWED_ORIGINS_ENV} is set but names no origin; name at least one origin (outside GUARDIAN_ENV=prod, unsetting it allows any origin without credentials)"
                     ));
                 }
                 origins
             }
-            Err(_) => Vec::new(),
+            None => Vec::new(),
         };
 
         Ok(Self { allowed_origins })
@@ -103,7 +111,21 @@ fn parse_allowed_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
 mod tests {
     use axum::http::HeaderValue;
 
-    use super::parse_allowed_origins;
+    use super::{CorsConfig, parse_allowed_origins};
+
+    #[test]
+    fn a_value_that_names_no_origin_is_refused_and_unset_allows_any() {
+        for blank in ["", "  ", ",", " , ,"] {
+            let error = CorsConfig::from_value(Some(blank)).expect_err(blank);
+            assert!(error.contains("name at least one origin"), "{error}");
+            // Unsetting is offered only for outside production.
+            assert!(error.contains("outside GUARDIAN_ENV=prod"), "{error}");
+        }
+        assert_eq!(
+            CorsConfig::from_value(None).unwrap(),
+            CorsConfig::new(Vec::new())
+        );
+    }
 
     #[test]
     fn parses_explicit_origin_allowlist() {

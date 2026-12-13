@@ -9,7 +9,7 @@ Startup errors name the setting. The common ones:
 
 | Message contains | Cause and fix |
 |---|---|
-| `GUARDIAN_ENV is prod, and the configuration is not safe for production` | Each following line is one refused setting (database TLS, cookies, rate limits, `GUARDIAN_MAX_REPLICAS`, networks, storage encryption, origins). Fix them all; the list is complete |
+| `GUARDIAN_ENV is prod, and the configuration is not safe for production` | Each following line is one refused setting (database TLS, cookies, rate limits, `GUARDIAN_MAX_REPLICAS`, networks, storage encryption, origins: `GUARDIAN_CORS_ALLOWED_ORIGINS` must be set, to the coordinator's own public origin when no browser app calls it). Fix them all; the list is complete |
 | `GUARDIAN_ENV must be prod or dev` | A typo such as `production`; use `prod` or `dev` |
 | `GUARDIAN_LOG_FORMAT must be text or json`, `RUST_LOG is not valid` | Fix the value; logging is set up before anything else |
 | `... must be set` | `GUARDIAN_DATABASE_URL` or `GUARDIAN_DEPLOYMENT_ID` missing |
