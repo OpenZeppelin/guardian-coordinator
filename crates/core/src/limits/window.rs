@@ -21,8 +21,8 @@ const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 /// 48-byte entries in 131,072 buckets (about 6.4 MB), and the queue, compacted
 /// only past twice this many entries, grows to 262,144 slots of 32 bytes
 /// (about 8.4 MB). Neither shrinks afterwards, so a limiter that once filled
-/// keeps about 15 MB (about 150 bytes per key), and the ten in
-/// `RateLimits` about 150 MB if every table fills.
+/// keeps about 15 MB (about 150 bytes per key), and the eleven in
+/// `RateLimits` about 165 MB if every table fills.
 pub(super) const MAX_KEYS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy)]
