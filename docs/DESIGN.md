@@ -94,7 +94,7 @@ packages/
 | Login | nonce, times, deployment id; single-use challenges; bounds; sessions; cookies | challenge view, signer id syntax, proof verification, chain checks after the proof |
 | Acting signer | checks `signer_id` is a signer of the session | none |
 | Registration | idempotent record, pause fields | request body, chain checks, settings to store (EVM: the validator) |
-| Create | idempotency by id, atomic insert, payload size, pause gate | facts and proposal id, snapshot read, first-signature check |
+| Create | idempotency by id, atomic insert, payload size, pause gate, limits on active proposals | facts and proposal id, snapshot read, first-signature check, observation key |
 | Membership | through `SnapshotView` | snapshot contents |
 | Approve | one signature per signer, atomic insert, pause gate | signature structure, verification, chain checks |
 | Lifecycle | deletes the checked instance on load and in sweeps; keeps it on uncertainty | classifies active, expired or consumed under its finality policy |
@@ -210,15 +210,16 @@ checks it, and broken variants fail their invariants.
   concurrent create passes the per-account cap or a proposer's share of it:
   half the cap, at least one. Only the proposer can cancel, so without the
   share one signer could fill the account and keep the others from proposing
-  until its proposals expire (up to a week on EVM). Two signers together can
-  still fill it, and at a cap of 1 the share is the whole cap, so the first
-  proposer can. The share applies to single-signer accounts too: a Stellar
-  snapshot lists one rule's signers, not the account's, so it cannot show that
-  nobody else proposes. Returning an existing proposal takes no slot. Before
-  counting, a create deletes the account's expired proposals (those of the
-  network identity in use, as the sweep does), so short-lived proposals cannot
-  pile up outside the cap until the sweep. A create the cap or the share
-  refuses then removes the account's executed and expired proposals page by
+  for as long as it replaces its proposals as they expire (each lives up to
+  a week on EVM). Two signers together can still fill it, and at a cap of 1
+  the share is the whole cap, so the first proposer can. The share applies to
+  single-signer accounts too: a Stellar snapshot lists one rule's signers,
+  not the account's, so it cannot show that nobody else proposes. Returning
+  an existing proposal takes no slot. Before counting, a create deletes the
+  account's expired proposals (those of the network identity in use, as the
+  sweep does), so short-lived proposals cannot pile up outside the cap until
+  the sweep. A create a limit refuses (the cap, the share or the key limits
+  below) then removes the account's executed and expired proposals page by
   page (500 stored proposals each), trying the create again after each page
   that removed any and once after the last page (another request may have
   removed what held it back), until it fits or no page is left. A cleanup of
@@ -231,6 +232,26 @@ checks it, and broken variants fail their invariants.
   by the clock after the locks and again right before the insert; on Stellar
   as `stellar_entry_expired`, judged by the latest ledger the create
   observed (at admission or during the cleanup), which the answer reports.
+  A family can also bound the distinct keys of the chain reads its liveness
+  check makes (`Admission::observation_key`,
+  `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`): EVM allows 8 nonce keys
+  among an account's active proposals, and 4 (half, at least one) among one
+  proposer's, whether or not a cap is set. A list request (one page, at
+  most 500 proposals) is therefore one wave of at most 8 concurrent
+  `getNonce` reads however proposers chose their nonces, and the cleanup
+  above makes at most 8 per page it reads (one page at the default cap). A
+  proposer whose active proposals already span 4 keys cannot add a proposal
+  in any other key, even one another signer opened: it chooses its keys and
+  only it can cancel, so otherwise one signer could hold all 8 and keep the
+  others from opening the key their wallet uses. Two signers together can
+  still fill them. The rules bound how many keys a proposer holds, not how
+  long it holds them: it can replace its proposals as they expire. A create
+  in a key its proposer already holds is never refused by either rule.
+  Every refusal is `pending_proposals_limit`, and the cleanup above frees
+  the keys of the proposals it removes. Rows written before the key was
+  stored (or by a replica still on the previous release during a rollout)
+  have none and are not counted until they expire (at most 608,400 seconds
+  on EVM).
 - **Pause and revocation** are ordered against mutations by the same locks. A
   committed pause blocks later mutations; it cannot revoke signatures already
   collected or stop on-chain submission.
@@ -270,7 +291,7 @@ row that expired meanwhile as still active, which errs toward the cap.
 | Initial login | with no cookie: consume the challenge and create the session with its signer |
 | Logout | lock the session, recheck its token, remove the signer or revoke |
 | Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
-| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; refuse an admitted expiry that has passed; count against the cap, then the proposer's share; insert the instance and first signature together |
+| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; refuse an admitted expiry that has passed; count against the cap, then the proposer's share, then the proposer's distinct observation keys against half the family's limit and the account's against the limit; insert the instance and first signature together |
 | Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
 | Cancel | recheck session, pause and proposer; delete the loaded instance |
 | Lifecycle deletion | delete only the observed instance, on sufficient evidence |
@@ -373,6 +394,8 @@ affects.
   digest. Passkeys are not affected: WebAuthn binds the relying party.
 - EVM: no setting for the finality block tag on chains without `finalized`;
   no operator reset for an account whose validator changed; lifecycle reads
-  are not batched with multicall.
+  are not batched with multicall (one `getNonce` per nonce key in each
+  observed page, which is why an account's active proposals may hold at most
+  8 keys: Admission above).
 - A shared Postgres is the only coordination between replicas; rate limits are
   per process, divided by `GUARDIAN_MAX_REPLICAS`.

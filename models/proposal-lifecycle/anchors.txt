@@ -24,6 +24,15 @@ order|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|.filter(prop
 order|crates/core/src/proposals/store.rs|.filter(proposals::proposer.eq(&admission.first_signature.signer_id))|if own >= share {
 count|crates/core/src/proposals/store.rs|if own >= share {|1
 order|crates/core/src/proposals/store.rs|if own >= share {|let instance_id: i64 = diesel::insert_into(proposals::table)
+# The family's limits on distinct observation keys (EVM nonce keys), the
+# proposer's keys and then the account's, are counted after the share of
+# proposals and before the insert, in the same transaction and with the same
+# expiry rule (CreateCount; README, Left out)
+count|crates/core/src/proposals/store.rs|let own_keys: Vec<Option<Vec<u8>>> = unexpired()|1
+count|crates/core/src/proposals/store.rs|let keys: Vec<Option<Vec<u8>>> = unexpired()|1
+order|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|let own_keys: Vec<Option<Vec<u8>>> = unexpired()
+order|crates/core/src/proposals/store.rs|let own_keys: Vec<Option<Vec<u8>>> = unexpired()|let keys: Vec<Option<Vec<u8>>> = unexpired()
+order|crates/core/src/proposals/store.rs|let keys: Vec<Option<Vec<u8>>> = unexpired()|let instance_id: i64 = diesel::insert_into(proposals::table)
 # ApproveCommit / CancelCommit act on the loaded instance id
 count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Share).await?;|1
 count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Update).await?;|1

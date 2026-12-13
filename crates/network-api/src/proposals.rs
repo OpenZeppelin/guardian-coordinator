@@ -71,6 +71,12 @@ pub struct Admission<F, S> {
     pub created_at_ledger: Option<i64>,
     pub first_signature: AcceptedSignature,
     pub observed_ledger: Option<i64>,
+    /// The key of the chain read `Proposals::observe` makes for this
+    /// proposal, when proposals of one account that share it cost one read
+    /// together. Stored in plaintext and counted at create against
+    /// `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`, for the account and
+    /// for the proposer's own proposals; at most 32 bytes.
+    pub observation_key: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -134,6 +140,17 @@ pub trait Proposals: Network {
     type Bundle: Serialize + ToSchema + Send;
     type Facts: Serialize + DeserializeOwned + Clone + Send + Sync;
     type Snapshot: SnapshotView + Serialize + DeserializeOwned + Clone + Send + Sync;
+
+    /// The most distinct `Admission::observation_key`s an account's active
+    /// proposals may hold, so that `observe` makes a bounded number of chain
+    /// reads for any set of them whatever the proposers chose. One
+    /// proposer's active proposals may hold at most half of it (at least
+    /// one), so one signer cannot hold every key and keep the others from
+    /// opening theirs (two signers together still can). A create with a key
+    /// its proposer already holds is never refused by either limit; one
+    /// that would add a key past the proposer's half, or past this limit for
+    /// the account, is `pending_proposals_limit`. None: no limit.
+    const MAX_OBSERVATION_KEYS_PER_ACCOUNT: Option<usize> = None;
 
     fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, Self::Error>;
 

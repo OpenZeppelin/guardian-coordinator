@@ -10,7 +10,7 @@ import type { ScenarioState } from '@openzeppelin/guardian-qualification/vitest'
 import { type Address, keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import { type CoordinatorContext, env, evmChainId, expect, refusal } from '../context.ts';
+import { type CoordinatorContext, env, evmChainId, expect, nextNonce, refusal } from '../context.ts';
 
 const OPERATOR_COOKIE = 'guardian_coordinator_operator_session';
 
@@ -207,7 +207,7 @@ export async function operatorPauseAudit(
   const accountId = ca.accountId(chainId, accountAddress);
 
   const hash1 = keccak256(toHex(`qualification-op-1-${ctx.run.runId}-${Date.now()}`));
-  const nonce1 = (BigInt(Date.now()) << 64n) + 881n;
+  const nonce1 = nextNonce(ctx);
   const p1 = await ca.createProposal({
     accountId,
     signerId: a.signer.address,
@@ -417,7 +417,7 @@ export async function operatorSurvivesRestart(
           accountId: saved.accountId,
           signerId: a.signer.address,
           userOpHash: hash,
-          nonce: (BigInt(Date.now()) << 64n) + 991n,
+          nonce: nextNonce(ctx),
           ttlSeconds: 3600,
           payload: '{"kind":"post-restart-blocked"}',
           signature: await a.account.sign({ hash }),

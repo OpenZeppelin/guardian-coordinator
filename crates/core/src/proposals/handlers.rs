@@ -319,6 +319,7 @@ async fn create<N: Proposals>(
         created_at_ledger: admission.created_at_ledger,
         first_signature: admission.first_signature,
         observed_ledger: admission.observed_ledger,
+        observation_key: admission.observation_key,
     };
     let requested_payload = raw_admission.payload.clone();
     let (expiry, admitted) = (raw_admission.expiry, raw_admission.observed_ledger);
@@ -329,15 +330,20 @@ async fn create<N: Proposals>(
             observed_ledger,
             ..raw_admission.clone()
         };
-        state
-            .proposals
-            .create(&guard, &account, &actor.signer_kind, admission)
+        state.proposals.create(
+            &guard,
+            &account,
+            &actor.signer_kind,
+            admission,
+            N::MAX_OBSERVATION_KEYS_PER_ACCOUNT,
+        )
     };
     let (created, observed) = match attempt(admitted).await {
-        // The cap and the proposer's share count every stored proposal not
-        // yet expired, including ones executed on chain that no list has
-        // observed. Remove those, as a list would, trying again until the
-        // create fits or no page is left.
+        // The cap, the proposer's share and the family's limit on distinct
+        // observation keys count every stored proposal not yet expired,
+        // including ones executed on chain that no list has observed. Remove
+        // those, as a list would, trying again until the create fits or no
+        // page is left.
         Err(CommonError::PendingProposalsLimit) => {
             prune_inactive(&state, &account, admitted, attempt).await
         }
@@ -375,8 +381,9 @@ async fn create<N: Proposals>(
 }
 
 /// Removes the account's stored proposals the chain shows as expired or
-/// consumed, one page at a time in creation order, for a create the cap or
-/// the proposer's share refused, and tries the create again
+/// consumed, one page at a time in creation order, for a create the cap, the
+/// proposer's share or the family's limit on distinct observation keys
+/// refused, and tries the create again
 /// (`retry_after_pages`). Answers the last attempt's result, or the refusal,
 /// with the ledger the create was last judged by (`admitted` unless a page
 /// observed a later one).
@@ -448,8 +455,9 @@ struct Retried<T> {
 /// remove although the create now fits. It stops at the first
 /// attempt that is not refused by a limit and answers it, so a create that
 /// fits after one page reads no further, while a page that frees only other
-/// proposers' slots does not end it. When no page is left, the refusal is
-/// answered. Best effort: a failed read or delete (`page` answers `None`) ends
+/// proposers' slots, or removes proposals whose observation key other active
+/// proposals still hold, does not end it. When no page is left, the refusal
+/// is answered. Best effort: a failed read or delete (`page` answers `None`) ends
 /// the cleanup with the refusal and no further attempt.
 ///
 /// Each attempt is judged by the latest ledger seen so far: the admitted one,

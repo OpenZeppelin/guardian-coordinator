@@ -293,7 +293,24 @@ pub async fn mine(blocks: u64) {
     assert!(reply.get("error").is_none(), "anvil_mine failed: {reply}");
 }
 
+/// The nonce key of every proposal that is never executed. The fixture
+/// account is shared by every test of a run and the server refuses a create
+/// that adds a ninth distinct nonce key to an account's active proposals
+/// (and a fifth to one proposer's), so tests share one key unless they
+/// execute a nonce on chain, and those leave no active proposal in their own
+/// key when they end.
+pub const SHARED_KEY: u64 = 1 << 40;
+
+/// A nonce in the shared key, for a proposal no test executes. Proposal ids
+/// differ by their `user_op_hash` (`fresh_hash`).
 pub fn fresh_nonce(sequence: u64) -> u128 {
+    (u128::from(SHARED_KEY) << 64) + u128::from(sequence)
+}
+
+/// A nonce in a key of its own, for a test that executes it on chain
+/// (`set_entrypoint_nonce`), which would consume every other proposal in its
+/// key. Few tests may hold one at once: see `SHARED_KEY`.
+pub fn own_key_nonce(sequence: u64) -> u128 {
     let key = 1
         + (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
