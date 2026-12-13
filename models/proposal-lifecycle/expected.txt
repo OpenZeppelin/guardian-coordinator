@@ -7,3 +7,4 @@ DeleteById             stellar   FAIL:DeletionNeedsEvidence
 CountOutsideTx         stellar   FAIL:CapHolds
 CreateShareLock        stellar   FAIL:CapHolds
 ApproveNoLock          stellar   FAIL:NoMutationWhilePaused
+CreateDeletesLive      stellar   FAIL:DeletionNeedsEvidence

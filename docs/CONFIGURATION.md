@@ -108,7 +108,7 @@ Stellar network's `max_proposal_lifetime_ledgers` exceeds the network's
 |---|---|---|
 | `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (one for sessions and challenges, plus one per served family) and one for migrations at startup |
 | `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted. The first sweep runs 30 to 90 seconds after start |
-| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; a create at the cap first removes executed and expired ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
+| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; every create first deletes the account's expired ones, and a create at the cap also removes executed ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` | `k1` | Key id of `GUARDIAN_STORAGE_ENCRYPTION_KEY`; an error without it |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` | none | Owner-only (`0600`) key document `{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation |
@@ -121,10 +121,11 @@ that would change only the migration connection are refused at startup:
 `PGSSLCRLDIR`, `PGSSLNEGOTIATION`, `PGSERVICE`, `PGSERVICEFILE`, `PGOPTIONS`,
 and `PGPORT` when the URL names no port.
 
-Lists (`GET /<family>/proposals`) return pages of `limit` stored rows
-(default 100, at most 500) with a sealed `next_cursor`. Pages can include
-expired rows not yet swept, so read until `next_cursor` is null, as the
-clients do.
+Lists (`GET /<family>/proposals`) return pages of up to `limit` proposals
+the session can see (default 100, at most 500) with a sealed `next_cursor`.
+A page can be short while more follow, because executed and expired
+proposals are deleted and left out, and one request reads at most 1000
+stored rows; read until `next_cursor` is null, as the clients do.
 
 ### Storage encryption
 
@@ -155,7 +156,7 @@ startup.
 | `GUARDIAN_MAX_REPLICAS` | 1 | The most processes that can run at once; required under `GUARDIAN_ENV=prod`, where no limit may be below it, and at most 64 (the fixed operator challenge limit below) |
 | `GUARDIAN_RATE_BURST_PER_SEC` | 200 | Per client address and route, per second |
 | `GUARDIAN_RATE_PER_MIN` | 5000 | Per client address, per minute |
-| `GUARDIAN_RATE_VERIFY_PER_MIN` | 10 | Login verifications per address, network and signer |
+| `GUARDIAN_RATE_VERIFY_PER_MIN` | 10 | Login verifications per address, network and signer, counting those whose nonce names an open challenge for that network and signer (operator verify counts every attempt, per address and public key, in a count of its own) |
 | `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
 | `GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` | 30 | Registrations per client address, whatever the session or account |
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |

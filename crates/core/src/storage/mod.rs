@@ -192,6 +192,134 @@ pub async fn acquire(
     ))
 }
 
+/// Operations that wait on one deployment-wide advisory lock run at most this
+/// many at a time per process. The lock serializes them anyway, so a larger
+/// number adds no throughput, only waiters that each hold a pooled connection
+/// and starve every other store of the pool.
+pub const LOCKED_OPERATIONS: usize = 2;
+
+/// The turns of the two issuance gates on one pool: the family challenge
+/// gate and the operator challenge gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuingTurns {
+    pub challenges: usize,
+    /// `0`: the operator store queues at the challenge gate.
+    pub operator: usize,
+}
+
+/// How the two issuance gates of a pool of `max_size` split one budget of
+/// turns. A turn can hold a pooled connection while it waits on its advisory
+/// lock, so from a pool of 2 up the two gates together hold at most
+/// `max_size - 1` connections, and at most `LOCKED_OPERATIONS` each, leaving
+/// at least one connection for everything else. Where the budget has two
+/// turns or more (a pool of 3 up), the operator gate has its own, so an
+/// operator sign-in never queues behind family challenge requests waiting at
+/// their gate. A pool of 2 has one turn to give, and both stores share it in
+/// arrival order. A pool of 1 cannot keep a connection free: each gate keeps
+/// one turn, so an operator sign-in queues for the connection behind at most
+/// one family issuer, not behind every queued one.
+pub fn locked_operations(max_size: usize) -> IssuingTurns {
+    if max_size <= 1 {
+        return IssuingTurns {
+            challenges: 1,
+            operator: 1,
+        };
+    }
+    let budget = (2 * LOCKED_OPERATIONS).min(max_size - 1);
+    let operator = LOCKED_OPERATIONS.min(budget / 2);
+    IssuingTurns {
+        challenges: budget - operator,
+        operator,
+    }
+}
+
+/// The issuance gates of one pool. Every store issuing on the pool takes its
+/// gate from the same `IssuingGates`, so they share one budget.
+#[derive(Clone)]
+pub struct IssuingGates {
+    pub challenges: std::sync::Arc<tokio::sync::Semaphore>,
+    pub operator: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+impl IssuingGates {
+    pub fn new(pool: &PgPool) -> Self {
+        let turns = locked_operations(pool.status().max_size);
+        let challenges = std::sync::Arc::new(tokio::sync::Semaphore::new(turns.challenges));
+        let operator = match turns.operator {
+            0 => challenges.clone(),
+            turns => std::sync::Arc::new(tokio::sync::Semaphore::new(turns)),
+        };
+        Self {
+            challenges,
+            operator,
+        }
+    }
+}
+
+/// Whether the deadline of the request this task serves has passed. An
+/// issuance checks it again once it holds its advisory lock: the wait for the
+/// lock can outlast the deadline, and the caller then has its `504` already.
+pub fn request_deadline_passed() -> bool {
+    coordinator_network_api::pool::request_deadline().is_some_and(|at| Instant::now() >= at)
+}
+
+/// The error of an issuance whose request's deadline passed while it waited
+/// for its advisory lock; its transaction inserts nothing.
+pub const DEADLINE_PASSED_AT_LOCK: &str =
+    "the request's deadline passed while waiting for the lock";
+
+/// Runs `work` unless `deadline` passes first; `None` when it did, or had
+/// already passed, in which case `work` is never polled.
+async fn by<F: std::future::Future>(deadline: Option<Instant>, work: F) -> Option<F::Output> {
+    match deadline {
+        None => Some(work.await),
+        Some(at) if Instant::now() >= at => None,
+        Some(at) => tokio::time::timeout_at(at.into(), work).await.ok(),
+    }
+}
+
+/// A turn at `gate`, then a pooled connection, for an operation that waits on
+/// a global lock: queued requests hold no connection. The turn and the
+/// connection share one bound, the pool's wait timeout from now, so the
+/// operation starts no later than it would have without the gate. It is also
+/// bounded by the request's deadline (`pool::within_request`): a handler runs
+/// on after its request got `504`, and a challenge issued then would only
+/// fill the open-challenge caps for its lifetime, so none is started.
+pub async fn acquire_locked<'a>(
+    pool: &PgPool,
+    gate: &'a tokio::sync::Semaphore,
+    store: &'static str,
+    operation: &'static str,
+) -> Result<
+    (
+        tokio::sync::SemaphorePermit<'a>,
+        diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+        OperationTimer,
+    ),
+    String,
+> {
+    let request = coordinator_network_api::pool::request_deadline();
+    let deadline = match (
+        pool.timeouts().wait.map(|wait| Instant::now() + wait),
+        request,
+    ) {
+        (Some(waited), Some(request)) => Some(waited.min(request)),
+        (waited, request) => waited.or(request),
+    };
+    let turn = by(deadline, gate.acquire())
+        .await
+        .ok_or("timed out waiting for a turn at a locked operation")?
+        .map_err(|_| "the locked operation's gate is closed")?;
+    let (conn, timer) = by(deadline, acquire(pool, store, operation))
+        .await
+        .ok_or("timed out waiting for a connection for a locked operation")?
+        .map_err(|e| e.to_string())?;
+    if request.is_some_and(|at| Instant::now() >= at) {
+        return Err("the request's deadline passed before the locked operation started".into());
+    }
+    Ok((turn, conn, timer))
+}
+
 /// Counts a storage error of `store`.
 pub fn count_storage_error(store: &'static str) {
     metrics::counter!(coordinator_network_api::telemetry::STORAGE_ERRORS, "store" => store)
@@ -203,5 +331,96 @@ pub fn storage_error(store: &'static str, error: impl std::fmt::Display) -> crat
     count_storage_error(store);
     crate::CommonError::StorageError {
         detail: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_issuance_gates_together_leave_a_connection_free() {
+        // (pool, challenge turns, operator turns); 0 operator turns share the
+        // challenge gate.
+        for (max_size, challenges, operator) in [
+            (1, 1, 1),
+            (2, 1, 0),
+            (3, 1, 1),
+            (4, 2, 1),
+            (5, 2, 2),
+            (6, 2, 2),
+            (16, 2, 2),
+            (256, 2, 2),
+        ] {
+            let turns = locked_operations(max_size);
+            assert_eq!(
+                turns,
+                IssuingTurns {
+                    challenges,
+                    operator
+                },
+                "pool of {max_size}"
+            );
+            assert!(turns.challenges >= 1, "pool of {max_size}");
+            if max_size > 1 {
+                assert!(
+                    turns.challenges + turns.operator < max_size,
+                    "pool of {max_size}: one connection stays free"
+                );
+            }
+            if max_size >= 3 {
+                assert!(
+                    turns.operator >= 1,
+                    "pool of {max_size}: operators queue apart"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pool_of_two_shares_one_turn_between_both_stores() {
+        let url = CredentialUrl::new("postgres://test@127.0.0.1:1/test".into());
+        let gates = IssuingGates::new(&build_pool(&url, 2).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&gates.challenges, &gates.operator));
+        assert_eq!(gates.challenges.available_permits(), 1);
+        let gates = IssuingGates::new(&build_pool(&url, 4).unwrap());
+        assert!(!std::sync::Arc::ptr_eq(&gates.challenges, &gates.operator));
+        assert_eq!(gates.challenges.available_permits(), 2);
+        assert_eq!(gates.operator.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_locked_operation_never_starts_after_the_request_deadline() {
+        // Nothing listens there; no connection may even be attempted.
+        let url = CredentialUrl::new("postgres://test@127.0.0.1:1/test".into());
+        let pool = build_pool_with(&url, 4, Some(Duration::from_secs(30))).unwrap();
+        let gate = IssuingGates::new(&pool).challenges;
+        assert_eq!(gate.available_permits(), 2);
+        let held = gate.acquire_many(2).await.unwrap();
+
+        let started = Instant::now();
+        let queued = coordinator_network_api::pool::within_request(
+            started + Duration::from_millis(100),
+            acquire_locked(&pool, &gate, "test", "queued"),
+        )
+        .await;
+        assert_eq!(
+            queued.err().as_deref(),
+            Some("timed out waiting for a turn at a locked operation")
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the request's deadline, not the pool's wait, ended the wait"
+        );
+
+        drop(held);
+        let late = coordinator_network_api::pool::within_request(
+            Instant::now(),
+            acquire_locked(&pool, &gate, "test", "late"),
+        )
+        .await;
+        assert!(late.is_err());
+        assert_eq!(pool.status().size, 0, "no connection was taken");
+        assert_eq!(gate.available_permits(), 2, "no turn is kept");
     }
 }

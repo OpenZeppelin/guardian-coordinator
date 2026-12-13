@@ -40,6 +40,11 @@ implements three traits from `network-api`:
 - `Family`: the configuration variable and file, construction, a startup
   check, and the `/status` block.
 
+If a sign-in proof and an approval can be the same signature over the same
+digest (as on EVM), implement `Network::sign_in_digest` and
+`Proposals::approval_digest`, so core refuses a create that would make an
+approval double as a login (`DESIGN.md`, Sessions and login).
+
 The traits use associated types, so families are listed at compile time, not
 in a runtime registry (`DESIGN.md`, The network interface).
 

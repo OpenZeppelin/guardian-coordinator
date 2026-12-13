@@ -20,7 +20,8 @@ CONSTANTS Pids, Creates, Cap, Family, Mutation
 
 ASSUME Family \in {"stellar", "evm"}
 ASSUME Mutation \in {"none", "ApproveById", "ReadModifyWrite", "DeleteById",
-                     "CountOutsideTx", "CreateShareLock", "ApproveNoLock"}
+                     "CountOutsideTx", "CreateShareLock", "ApproveNoLock",
+                     "CreateDeletesLive"}
 
 Proposer == "a"
 Approvers == {"b", "c"}
@@ -93,7 +94,7 @@ Delete(ids) ==
 ----------------------------------------------------------------------------
 (* create: handlers.rs `create` runs admit before the transaction, then     *)
 (* store.rs `ProposalStore::create` locks the account row FOR UPDATE,       *)
-(* deletes this id's expired row, returns an existing row, counts the       *)
+(* deletes the account's expired rows, returns an existing row, counts the  *)
 (* unexpired rows against the cap, and inserts the instance and its first   *)
 (* signature                                                                *)
 
@@ -124,28 +125,37 @@ CreateLock(c) ==
                    ccount, creplace, apc, ainst, asigs, apaused, kpc, kinst, lpc,
                    linst, checked, acked, wrongDelete, afterPause>>
 
-\* the pause check, the expired-row delete, the existing-row lookup and the
-\* count: Stellar judges expiry by admit's observed ledger, EVM by the clock
-\* at this statement
+\* the pause check, the delete of the account's expired rows (every id, not
+\* only this one), the existing-row lookup and the count: Stellar judges
+\* expiry by admit's observed ledger, EVM by the clock at this statement. A
+\* refusal (pause, cap) rolls the delete back; returning an existing row
+\* commits it. The broken variant deletes the account's rows unexpired too.
 CreateCount(c) ==
     /\ cpc[c] = "locked"
     /\ LET p == cpid[c]
            seen == IF Family = "evm" THEN Expired ELSE cexp[c]
-           replaced == {i \in Stored : ipid[i] = p /\ i \in seen}
+           replaced == IF Mutation = "CreateDeletesLive"
+                       THEN {i \in Stored : ipid[i] # p}
+                       ELSE Stored \cap seen
            left == Stored \ replaced
            existing == \E i \in left : ipid[i] = p
            count == IF Mutation = "CountOutsideTx" THEN ccount[c]
                     ELSE Cardinality({i \in left : i \notin seen})
-       IN IF paused \/ existing \/ count >= Cap
+       IN IF paused \/ (~existing /\ count >= Cap)
           THEN /\ cpc' = [cpc EXCEPT ![c] = "done"]
+               /\ Release(c)
+               /\ UNCHANGED <<creplace, istate, wrongDelete>>
+          ELSE IF existing
+          THEN /\ cpc' = [cpc EXCEPT ![c] = "done"]
+               /\ Delete(replaced)
                /\ Release(c)
                /\ UNCHANGED creplace
           ELSE /\ cpc' = [cpc EXCEPT ![c] = "counted"]
                /\ creplace' = [creplace EXCEPT ![c] = replaced]
-               /\ UNCHANGED <<lockU, lockS>>
-    /\ UNCHANGED <<ipid, istate, isigs, iexp, nextI, nonce, paused, cpid, cexp,
+               /\ UNCHANGED <<lockU, lockS, istate, wrongDelete>>
+    /\ UNCHANGED <<ipid, isigs, iexp, nextI, nonce, paused, cpid, cexp,
                    ccount, apc, ainst, asigs, apaused, kpc, kinst, lpc, linst,
-                   checked, acked, wrongDelete, afterPause>>
+                   checked, acked, afterPause>>
 
 \* the insert of the instance and its first signature, and the commit
 CreateInsert(c) ==

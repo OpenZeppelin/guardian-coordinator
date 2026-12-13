@@ -32,9 +32,10 @@ pub struct AccountQuery {
 }
 
 /// Proposals per list page by default, equal to the default per-account cap
-/// (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`). Pages count stored rows,
-/// expired ones not yet removed included, so even an account within the cap
-/// can need a second page: clients read until `next_cursor` is null.
+/// (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`). Pages count proposals the
+/// session can see, expired ones not yet removed included (they are then
+/// left out of the response), so a page can be short while more follow:
+/// clients read until `next_cursor` is null.
 pub const DEFAULT_PROPOSAL_PAGE: i64 = 100;
 pub const MAX_PROPOSAL_PAGE: i64 = 500;
 
@@ -287,6 +288,18 @@ async fn create<N: Proposals>(
         .network
         .admit(&account, &settings, &actor, body)
         .await?;
+    // A digest the server derives at challenge issue from a random nonce can
+    // be named here only after its challenge exists, and approvals sign what
+    // create stores, so this one check keeps any approval from being a
+    // sign-in proof. It runs after admission, which authorized the caller.
+    if let Some(digest) = state.network.approval_digest(&admission.facts)
+        && state
+            .store
+            .sign_in_digest_unconsumed(N::FAMILY, &digest)
+            .await?
+    {
+        return Err(state.network.approval_digest_is_sign_in().into());
+    }
     let observed = admission.observed_ledger;
     let encode = |value: Result<Value, serde_json::Error>| {
         value.map_err(|e| CommonError::StorageError {
@@ -305,7 +318,7 @@ async fn create<N: Proposals>(
         observed_ledger: admission.observed_ledger,
     };
     let requested_payload = raw_admission.payload.clone();
-    let outcome = match state
+    let (outcome, expired) = match state
         .proposals
         .create(&guard, &account, &actor.signer_kind, raw_admission.clone())
         .await
@@ -322,12 +335,10 @@ async fn create<N: Proposals>(
         }
         other => other?,
     };
+    // The account's expired rows the create deleted, a replaced one included.
+    telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Expired, expired);
     let proposal = match outcome {
-        CreateOutcome::Created(raw) => decode::<N>(raw)?,
-        CreateOutcome::Replaced(raw) => {
-            telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Expired, 1);
-            decode::<N>(raw)?
-        }
+        CreateOutcome::Created(raw) | CreateOutcome::Replaced(raw) => decode::<N>(raw)?,
         CreateOutcome::Existing(raw) => {
             let existing = decode::<N>(raw)?;
             require_actor_member::<N>(&existing, &actor)?;
@@ -363,7 +374,7 @@ async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountT
         pages += 1;
         let Ok((page, next)) = state
             .proposals
-            .list(&account.account_id, after.as_ref(), MAX_PROPOSAL_PAGE)
+            .list_for_observation(&account.account_id, after.as_ref(), MAX_PROPOSAL_PAGE)
             .await
         else {
             return;
@@ -440,9 +451,26 @@ async fn list<N: Proposals>(
         .await?
         .reader(&state)?;
     require_registered(&state, &account).await?;
+    // Only proposals the session's signers belong to are read in full,
+    // observed and (when inactive) deleted, and pages and the cursor count
+    // only those: a session of another account's signer causes no payload
+    // read, no RPC call and no deletion here, and cannot count the rows it
+    // cannot see. Others' rows are left to their members' reads, to creates
+    // (which delete expired rows) and to the sweeper.
+    let member = |proposal_id: &str, snapshot: &Value| match N::Snapshot::deserialize(snapshot) {
+        Ok(snapshot) => require_session_member(&snapshot.members(), &session.signers).is_ok(),
+        Err(_) => {
+            tracing::error!(
+                family = N::FAMILY,
+                %proposal_id,
+                "a stored proposal snapshot cannot be decoded and is left out of the list"
+            );
+            false
+        }
+    };
     let (page, next) = state
         .proposals
-        .list(&account.account_id, after.as_ref(), limit)
+        .list_visible(&account.account_id, after.as_ref(), limit, member)
         .await?;
     let next_cursor =
         next.map(|position| state.proposals.seal_cursor(&account.account_id, &position));
@@ -460,14 +488,6 @@ async fn list<N: Proposals>(
                 })
                 .ok()
         })
-        .collect();
-    // Only proposals the session's signers belong to are observed (and, when
-    // inactive, deleted): a session of another account's signer causes no
-    // RPC call and no deletion here. Others' rows are left to their members'
-    // reads and to the sweeper.
-    let stored: Vec<Stored<N>> = stored
-        .into_iter()
-        .filter(|proposal| require_session_member_of::<N>(proposal, &session).is_ok())
         .collect();
     let refs: Vec<&Stored<N>> = stored.iter().collect();
     let observation = if refs.is_empty() {

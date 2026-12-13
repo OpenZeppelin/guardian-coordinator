@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use coordinator_network_api::{Challenge, CommonError};
 use diesel::prelude::*;
 use diesel_async::scoped_futures::ScopedFutureExt;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use tokio::sync::Semaphore;
 
 use crate::storage::PgPool;
 use crate::storage::schema::{challenges, session_signers, sessions};
@@ -83,11 +86,13 @@ impl From<diesel::result::Error> for TxError {
 /// Challenges are issued under one lock so both caps are exact. The counts it
 /// guards read partial indexes over open challenges only, so the lock is held
 /// for two index lookups and an insert.
-pub(crate) const CHALLENGE_ISSUE_LOCK_KEY: i64 = 0x4743_4348_414c_4c47;
+pub const CHALLENGE_ISSUE_LOCK_KEY: i64 = 0x4743_4348_414c_4c47;
 
 #[derive(Clone)]
 pub struct AuthStore {
     pool: PgPool,
+    /// Issuers queue here, not on the lock: `storage::acquire_locked`.
+    issuing: Arc<Semaphore>,
 }
 
 fn storage(error: impl std::fmt::Display) -> CommonError {
@@ -95,8 +100,18 @@ fn storage(error: impl std::fmt::Display) -> CommonError {
 }
 
 impl AuthStore {
+    /// A store alone on its pool. Stores sharing a pool take their gates
+    /// from one `IssuingGates` (`with_gates`).
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        let gates = crate::storage::IssuingGates::new(&pool);
+        Self::with_gates(pool, &gates)
+    }
+
+    pub fn with_gates(pool: PgPool, gates: &crate::storage::IssuingGates) -> Self {
+        Self {
+            issuing: gates.challenges.clone(),
+            pool,
+        }
     }
 
     async fn conn(
@@ -120,13 +135,17 @@ impl AuthStore {
         challenge: &Challenge,
         client_key: &str,
         payload: serde_json::Value,
+        sign_in_digest: Option<[u8; 32]>,
         limits: &IssueLimits,
     ) -> Result<(), CommonError> {
         let now =
             DateTime::from_timestamp(challenge.issued_at, 0).ok_or_else(|| storage("time"))?;
         let expires =
             DateTime::from_timestamp(challenge.expires_at, 0).ok_or_else(|| storage("time"))?;
-        let (mut conn, _timer) = self.conn("issue_challenge").await?;
+        let (_turn, mut conn, _timer) =
+            crate::storage::acquire_locked(&self.pool, &self.issuing, "auth", "issue_challenge")
+                .await
+                .map_err(storage)?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 diesel::sql_query(format!(
@@ -134,6 +153,9 @@ impl AuthStore {
                 ))
                 .execute(conn)
                 .await?;
+                if crate::storage::request_deadline_passed() {
+                    return Err(TxError(storage(crate::storage::DEADLINE_PASSED_AT_LOCK)));
+                }
                 let (open_for_client, earliest): (i64, Option<DateTime<Utc>>) = challenges::table
                     .filter(challenges::client_key.eq(client_key))
                     .filter(challenges::consumed_at.is_null())
@@ -171,6 +193,7 @@ impl AuthStore {
                         challenges::payload.eq(payload),
                         challenges::issued_at.eq(now),
                         challenges::expires_at.eq(expires),
+                        challenges::sign_in_digest.eq(sign_in_digest.map(|d| d.to_vec())),
                     ))
                     .execute(conn)
                     .await?;
@@ -204,6 +227,34 @@ impl AuthStore {
             .await
             .optional()
             .map_err(storage)
+    }
+
+    /// Whether an unconsumed challenge of the family has this sign-in digest.
+    /// Every network of the family is searched: the digest names its own
+    /// network, and a proposal on one chain must not collect a sign-in for
+    /// another. Expiry is not judged here: with replicas whose clocks differ,
+    /// one could take a challenge for expired and admit a create naming its
+    /// digest while another still accepts a verify for it. So a challenge
+    /// blocks its digest until it is consumed or deleted, and the auth sweep
+    /// (`sweep::sweep_auth`, every `GUARDIAN_SWEEP_INTERVAL_SECS`) deletes it
+    /// once it expired by the database's clock. No real `user_op_hash`
+    /// equals a digest over a random 256-bit nonce, so the longer block
+    /// refuses nothing legitimate.
+    pub async fn sign_in_digest_unconsumed(
+        &self,
+        family: &str,
+        digest: &[u8; 32],
+    ) -> Result<bool, CommonError> {
+        let (mut conn, _timer) = self.conn("sign_in_digest_unconsumed").await?;
+        diesel::select(diesel::dsl::exists(
+            challenges::table
+                .filter(challenges::sign_in_digest.eq(digest.to_vec()))
+                .filter(challenges::family.eq(family))
+                .filter(challenges::consumed_at.is_null()),
+        ))
+        .get_result(&mut conn)
+        .await
+        .map_err(storage)
     }
 
     pub async fn session_by_token(

@@ -189,7 +189,8 @@ pub async fn within_request<F: Future>(deadline: Instant, work: F) -> F::Output 
         .await
 }
 
-fn request_deadline() -> Option<Instant> {
+/// The deadline of the request this task serves (`within_request`), if any.
+pub fn request_deadline() -> Option<Instant> {
     REQUEST.try_with(|scope| scope.deadline).ok()
 }
 

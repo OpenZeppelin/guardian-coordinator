@@ -41,6 +41,7 @@ Each must fail on a broken variant, or it proves nothing:
 | `CountOutsideTx` | create counts the account's proposals before its transaction | `CapHolds` |
 | `CreateShareLock` | create locks the account row `FOR SHARE` instead of `FOR UPDATE` | `CapHolds` |
 | `ApproveNoLock` | approve reads the pause without locking the account row | `NoMutationWhilePaused` |
+| `CreateDeletesLive` | create deletes the account's other rows without checking their expiry | `DeletionNeedsEvidence` |
 
 ## What each action mirrors
 
@@ -48,7 +49,7 @@ Each must fail on a broken variant, or it proves nothing:
 |---|---|
 | `CreateRead` | `crates/core/src/proposals/handlers.rs` `create`: `admit` (chain reads, a used nonce refused; Stellar's observed ledger) |
 | `CreateLock` | `crates/core/src/proposals/store.rs` `ProposalStore::create`: `lock_active_account(.., AccountLock::Update)` |
-| `CreateCount` | the same transaction: pause check, delete of this id's expired row, existing-row lookup, count of unexpired rows. Stellar judges expiry by admit's observed ledger, EVM by `Utc::now()` |
+| `CreateCount` | the same transaction: pause check, delete of the account's expired rows of the current network identity (any id), existing-row lookup, count of unexpired rows. Stellar judges expiry by admit's observed ledger, EVM by `Utc::now()`. A refusal rolls the delete back; returning the existing row commits it |
 | `CreateInsert` | the same transaction: insert of the instance and its first signature, commit |
 | `ApproveLoad` | `handlers.rs` `approve` up to `verify_approval`: `load_active` loads the row and observes it; an inactive row is not approved |
 | `ApproveLock`, `ApproveCommit` | `store.rs` `append_signature`: account row `FOR SHARE` (pause), instance `FOR SHARE`, insert `(instance_id, signer_id)` (primary key; a duplicate is `proposal_already_signed`) |
@@ -69,7 +70,7 @@ Two proposal ids, three create requests (so a proposal can be created,
 cancelled and created again, and two creates can race), one approve request
 each from signers `b` and `c`, one cancel, one deleting read, a cap of one,
 and one pause. Creates and proposal ids are symmetric. The passing runs
-explore about 8.3 million (Stellar) and 4.5 million (EVM) distinct states.
+explore about 9.1 million (Stellar) and 4.8 million (EVM) distinct states.
 
 - **Observations are honest and only move forward.** A used nonce stays used
   and a passed expiry stays passed, so an observation can be stale (it then

@@ -23,6 +23,7 @@ export const GUARDIAN_EVM_ERROR_CODES = [
   'session_changed',
   'account_settings_conflict',
   'proposal_payload_conflict',
+  'proposal_network_conflict',
   'session_signer_limit',
   'unsupported_evm_chain',
   'invalid_evm_proposal',

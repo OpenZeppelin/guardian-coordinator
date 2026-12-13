@@ -3,6 +3,8 @@ use coordinator_network_api::{
     AcceptedSignature, AccountTarget, Admission, CommonError, Expiry, StoredProposal,
     StoredSignature,
 };
+use diesel::dsl::{InnerJoin, IntoBoxed};
+use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use diesel_async::scoped_futures::ScopedFutureExt;
@@ -117,6 +119,143 @@ const PROPOSAL_COLUMNS: ProposalColumns = (
     accounts::address,
 );
 
+/// A proposal row without its facts and payload: what membership needs.
+/// Lists read these first and load facts and payloads only for the rows they
+/// return (`list_visible`), or read facts alongside (`list_for_observation`).
+#[derive(Queryable)]
+struct HeadRecord {
+    instance_id: i64,
+    proposal_id: String,
+    account_id: String,
+    network: String,
+    network_identity: String,
+    proposer: String,
+    snapshot: Value,
+    created_at: DateTime<Utc>,
+    created_at_ledger: Option<i64>,
+    address: String,
+}
+
+impl HeadRecord {
+    fn position(&self) -> Position {
+        Position {
+            created_at_micros: self.created_at.timestamp_micros(),
+            id: self.proposal_id.clone(),
+        }
+    }
+
+    fn with_body(self, facts: Value, payload: String) -> ProposalRecord {
+        ProposalRecord {
+            instance_id: self.instance_id,
+            proposal_id: self.proposal_id,
+            account_id: self.account_id,
+            network: self.network,
+            network_identity: self.network_identity,
+            proposer: self.proposer,
+            payload,
+            facts,
+            snapshot: self.snapshot,
+            created_at: self.created_at,
+            created_at_ledger: self.created_at_ledger,
+            address: self.address,
+        }
+    }
+}
+
+type HeadColumns = (
+    proposals::instance_id,
+    proposals::proposal_id,
+    proposals::account_id,
+    proposals::network,
+    proposals::network_identity,
+    proposals::proposer,
+    proposals::snapshot,
+    proposals::created_at,
+    proposals::created_at_ledger,
+    accounts::address,
+);
+
+const HEAD_COLUMNS: HeadColumns = (
+    proposals::instance_id,
+    proposals::proposal_id,
+    proposals::account_id,
+    proposals::network,
+    proposals::network_identity,
+    proposals::proposer,
+    proposals::snapshot,
+    proposals::created_at,
+    proposals::created_at_ledger,
+    accounts::address,
+);
+
+/// Rows a list reads from storage at most per request, whatever its `limit`.
+/// With an account holding more, one list could otherwise read every row of
+/// an account whose operator raised or removed the cap. Ten times the
+/// default cap of 100, so an account at the default cap, its expired rows not
+/// yet deleted included, is read in one request. A list that reaches the
+/// bound before its page is full returns what it found, with a cursor after
+/// the last row it read. A non-member then gets empty pages with cursors,
+/// and by following them learns the account's row count to within the
+/// bound; below the bound it learns nothing.
+pub const LIST_SCAN_BOUND: usize = 1_000;
+
+/// Rows read per query while a list scans for visible proposals.
+const LIST_SCAN_CHUNK: usize = 250;
+
+/// One list page, built while rows are scanned in list order: up to `limit`
+/// visible items, and where the next page starts.
+struct PageScan<T> {
+    limit: usize,
+    found: Vec<(Position, T)>,
+    scanned: usize,
+    last_scanned: Option<Position>,
+    more_visible: bool,
+}
+
+impl<T> PageScan<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            found: Vec::new(),
+            scanned: 0,
+            last_scanned: None,
+            more_visible: false,
+        }
+    }
+
+    /// Takes the next row (`visible` is `None` for a row the caller cannot
+    /// see); false once the page is decided, because a visible row follows a
+    /// full page.
+    fn row(&mut self, position: Position, visible: Option<T>) -> bool {
+        if let Some(item) = visible {
+            if self.found.len() == self.limit {
+                self.more_visible = true;
+                return false;
+            }
+            self.found.push((position.clone(), item));
+        }
+        self.scanned += 1;
+        self.last_scanned = Some(position);
+        true
+    }
+
+    /// The page and its cursor. The cursor follows the last item returned
+    /// when another visible row follows it; when the scan stopped at
+    /// `LIST_SCAN_BOUND` with rows left (`rows_left`), it follows the last
+    /// row read, so the next request continues there. Otherwise the page is
+    /// the last.
+    fn finish(self, rows_left: bool) -> (Vec<T>, Option<Position>) {
+        let next = if self.more_visible {
+            self.found.last().map(|(position, _)| position.clone())
+        } else if rows_left {
+            self.last_scanned
+        } else {
+            None
+        };
+        (self.found.into_iter().map(|(_, item)| item).collect(), next)
+    }
+}
+
 type SignatureRow = (String, String, Vec<u8>, Value, DateTime<Utc>);
 
 async fn load_signatures(
@@ -220,18 +359,35 @@ async fn load_signatures_of(
     Ok(grouped)
 }
 
-/// One page of an account's proposals after `after` (creation time, id), one
-/// row more than `limit` when more remain.
-async fn list_page(
+/// The facts and payloads of several proposals.
+async fn load_bodies_of(
     conn: &mut AsyncPgConnection,
-    account_id: &str,
+    instance_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (Value, String)>, DieselError> {
+    if instance_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(i64, (Value, String))> = proposals::table
+        .filter(proposals::instance_id.eq_any(instance_ids))
+        .select((
+            proposals::instance_id,
+            (proposals::facts, proposals::payload),
+        ))
+        .load(conn)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// An account's proposals after `after` (creation time, id) in list order,
+/// one row more than `limit` when more remain; the caller picks the columns.
+fn page_query<'a>(
+    account_id: &'a str,
     after: Option<(DateTime<Utc>, String)>,
     limit: i64,
-) -> Result<Vec<ProposalRecord>, DieselError> {
+) -> IntoBoxed<'a, InnerJoin<proposals::table, accounts::table>, Pg> {
     let mut query = proposals::table
         .inner_join(accounts::table)
         .filter(proposals::account_id.eq(account_id))
-        .select(PROPOSAL_COLUMNS)
         .into_boxed();
     if let Some((created, id)) = after {
         query = query.filter(
@@ -243,8 +399,33 @@ async fn list_page(
     query
         .order((proposals::created_at.asc(), proposals::proposal_id.asc()))
         .limit(limit + 1)
+}
+
+/// One page of heads: neither facts nor payloads, which can be large (a
+/// Stellar auth entry), are read for rows the caller may not see.
+async fn list_page(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    after: Option<(DateTime<Utc>, String)>,
+    limit: i64,
+) -> Result<Vec<HeadRecord>, DieselError> {
+    page_query(account_id, after, limit)
+        .select(HEAD_COLUMNS)
         .load(conn)
         .await
+}
+
+/// The (creation time, id) key a list continues after.
+fn cursor_after(after: Option<&Position>) -> Result<Option<(DateTime<Utc>, String)>, CommonError> {
+    after
+        .map(|position| {
+            DateTime::from_timestamp_micros(position.created_at_micros)
+                .map(|created| (created, position.id.clone()))
+                .ok_or_else(|| CommonError::InvalidInput {
+                    detail: "cursor time out of range".into(),
+                })
+        })
+        .transpose()
 }
 
 async fn load_instance(
@@ -363,31 +544,64 @@ impl ProposalStore {
         self
     }
 
-    fn open(&self, mut proposal: RawProposal) -> Result<RawProposal, CommonError> {
-        let aad = |column| Aad::Proposal {
-            account_id: &proposal.account.account_id,
-            proposal_id: &proposal.proposal_id,
-            column,
-        };
-        let facts = self
-            .columns
-            .open_json(&aad(ProposalColumn::Facts), proposal.facts.take())
-            .map_err(storage)?;
-        let snapshot = self
-            .columns
-            .open_json(&aad(ProposalColumn::Snapshot), proposal.snapshot.take())
-            .map_err(storage)?;
-        let payload = self
-            .columns
-            .open_text(
-                &aad(ProposalColumn::Payload),
-                std::mem::take(&mut proposal.payload),
-            )
-            .map_err(storage)?;
-        proposal.facts = facts;
-        proposal.snapshot = snapshot;
-        proposal.payload = payload;
+    fn open(&self, proposal: RawProposal) -> Result<RawProposal, CommonError> {
+        self.open_columns(
+            proposal,
+            &[
+                ProposalColumn::Facts,
+                ProposalColumn::Snapshot,
+                ProposalColumn::Payload,
+            ],
+        )
+    }
+
+    /// Opens the named columns of `proposal` and leaves the others as read.
+    fn open_columns(
+        &self,
+        mut proposal: RawProposal,
+        columns: &[ProposalColumn],
+    ) -> Result<RawProposal, CommonError> {
+        for &column in columns {
+            let aad = Aad::Proposal {
+                account_id: &proposal.account.account_id,
+                proposal_id: &proposal.proposal_id,
+                column,
+            };
+            match column {
+                ProposalColumn::Facts => {
+                    proposal.facts = self
+                        .columns
+                        .open_json(&aad, proposal.facts.take())
+                        .map_err(storage)?;
+                }
+                ProposalColumn::Snapshot => {
+                    proposal.snapshot = self
+                        .columns
+                        .open_json(&aad, proposal.snapshot.take())
+                        .map_err(storage)?;
+                }
+                ProposalColumn::Payload => {
+                    proposal.payload = self
+                        .columns
+                        .open_text(&aad, std::mem::take(&mut proposal.payload))
+                        .map_err(storage)?;
+                }
+            }
+        }
         Ok(proposal)
+    }
+
+    fn open_snapshot(&self, head: &mut HeadRecord) -> Result<(), CommonError> {
+        let aad = Aad::Proposal {
+            account_id: &head.account_id,
+            proposal_id: &head.proposal_id,
+            column: ProposalColumn::Snapshot,
+        };
+        head.snapshot = self
+            .columns
+            .open_json(&aad, head.snapshot.take())
+            .map_err(storage)?;
+        Ok(())
     }
 
     async fn conn(
@@ -517,13 +731,18 @@ impl ProposalStore {
         .transpose()
     }
 
+    /// Stores a proposal, or returns the stored one with its id, and says
+    /// how many expired rows of the account it deleted on the way (they are
+    /// deleted also when an existing proposal is returned; a refusal deletes
+    /// nothing). An id stored under another network identity is refused with
+    /// `ProposalNetworkConflict`, and that row is left as it is.
     pub async fn create(
         &self,
         guard: &SessionGuard,
         account: &AccountTarget,
         proposer_kind: &str,
         admission: Admission<Value, Value>,
-    ) -> Result<CreateOutcome, CommonError> {
+    ) -> Result<(CreateOutcome, u64), CommonError> {
         let limit = self.limits.max_active_per_account;
         let aad = |column| Aad::Proposal {
             account_id: &account.account_id,
@@ -549,22 +768,32 @@ impl ProposalStore {
                 let session = lock_session_share(conn, guard).await?;
                 lock_active_account(conn, &account.account_id, AccountLock::Update).await?;
                 let now_ms = now.timestamp_millis();
-                let same_id = proposals::table
+                // Every expired row of the account goes before the cap is
+                // counted, not only one with this id: expired rows do not
+                // count against the cap, so short-lived proposals created in
+                // a loop would otherwise pile up until the sweep. Expiry is
+                // judged as the count below judges it, and, as the sweep
+                // does, only rows of the network identity in use are deleted.
+                let current_rows = proposals::table
                     .filter(proposals::account_id.eq(&account.account_id))
-                    .filter(proposals::proposal_id.eq(&admission.proposal_id));
-                let replaced = match (&admission.expiry, admission.observed_ledger) {
+                    .filter(proposals::network_identity.eq(&admission.network_identity));
+                let expired: Vec<String> = match (&admission.expiry, admission.observed_ledger) {
                     (Expiry::UnixMs(_), _) => {
-                        diesel::delete(same_id.filter(proposals::expires_at_ms.le(now_ms)))
-                            .execute(conn)
+                        diesel::delete(current_rows.filter(proposals::expires_at_ms.le(now_ms)))
+                            .returning(proposals::proposal_id)
+                            .get_results(conn)
                             .await?
                     }
                     (Expiry::Ledger(_), Some(latest)) => {
-                        diesel::delete(same_id.filter(proposals::expires_at_ledger.le(latest)))
-                            .execute(conn)
+                        diesel::delete(current_rows.filter(proposals::expires_at_ledger.le(latest)))
+                            .returning(proposals::proposal_id)
+                            .get_results(conn)
                             .await?
                     }
-                    (Expiry::Ledger(_), None) => 0,
-                } > 0;
+                    (Expiry::Ledger(_), None) => Vec::new(),
+                };
+                let deleted = expired.len() as u64;
+                let replaced = expired.contains(&admission.proposal_id);
                 let existing: Option<ProposalRecord> = proposals::table
                     .inner_join(accounts::table)
                     .filter(proposals::account_id.eq(&account.account_id))
@@ -574,7 +803,21 @@ impl ProposalStore {
                     .await
                     .optional()?;
                 if let Some(record) = existing {
-                    return Ok(CreateOutcome::Existing(assemble(conn, record).await?));
+                    // A row of another network identity (the network was
+                    // configured with another identity when it was stored) is
+                    // absent to every read under this one, so it is not
+                    // returned. It is kept, as the cleanup above keeps it, and
+                    // still holds the id, so the create is refused.
+                    if record.network_identity != admission.network_identity {
+                        return Err(TxError(CommonError::ProposalNetworkConflict));
+                    }
+                    // Returning commits the delete above, so the session must
+                    // still be live, as for the insert below.
+                    session.still_live()?;
+                    return Ok((
+                        CreateOutcome::Existing(assemble(conn, record).await?),
+                        deleted,
+                    ));
                 }
                 if let Some(limit) = limit {
                     let mut counted = proposals::table
@@ -632,22 +875,24 @@ impl ProposalStore {
                 let created = load_instance(conn, instance_id)
                     .await?
                     .ok_or(TxError(CommonError::ProposalNotFound))?;
-                Ok(if replaced {
+                let outcome = if replaced {
                     CreateOutcome::Replaced(created)
                 } else {
                     CreateOutcome::Created(created)
-                })
+                };
+                Ok((outcome, deleted))
             }
             .scope_boxed()
         })
         .await
         .map_err(|TxError(error)| error)
-        .and_then(|outcome| {
-            Ok(match outcome {
+        .and_then(|(outcome, deleted)| {
+            let outcome = match outcome {
                 CreateOutcome::Created(proposal) => CreateOutcome::Created(self.open(proposal)?),
                 CreateOutcome::Replaced(proposal) => CreateOutcome::Replaced(self.open(proposal)?),
                 CreateOutcome::Existing(proposal) => CreateOutcome::Existing(self.open(proposal)?),
-            })
+            };
+            Ok((outcome, deleted))
         })
     }
 
@@ -685,64 +930,116 @@ impl ProposalStore {
         proposal.map(|proposal| self.open(proposal)).transpose()
     }
 
-    /// One page of the account's stored proposals in creation order, after
-    /// `after`, and the position to continue from when more remain. The
-    /// page's signatures are read in one query.
-    pub async fn list(
+    /// One page of the account's proposals that `visible` accepts, in
+    /// creation order after `after`: up to `limit` of them, and the position
+    /// to continue from (`PageScan::finish`). `visible` sees only a row's
+    /// proposal id and opened snapshot; a row it refuses is never returned,
+    /// and its facts, payload and signatures are not read or opened, so the
+    /// page and its cursor depend only on the rows the caller can see. At
+    /// most `LIST_SCAN_BOUND` rows are read.
+    pub async fn list_visible(
         &self,
         account_id: &str,
         after: Option<&Position>,
         limit: i64,
+        visible: impl Fn(&str, &Value) -> bool + Send + Sync,
     ) -> Result<(Vec<RawProposal>, Option<Position>), CommonError> {
-        let after = match after {
-            None => None,
-            Some(position) => Some((
-                DateTime::from_timestamp_micros(position.created_at_micros).ok_or_else(|| {
-                    CommonError::InvalidInput {
-                        detail: "cursor time out of range".into(),
-                    }
-                })?,
-                position.id.clone(),
-            )),
-        };
+        let after = cursor_after(after)?;
+        let limit = usize::try_from(limit).map_err(|_| CommonError::InvalidInput {
+            detail: "limit out of range".into(),
+        })?;
+        let visible = &visible;
         let (mut conn, _timer) = self.conn("list").await?;
-        // One snapshot for the page and its signatures, as in `load`.
-        let (records, mut signatures) = conn
+        // One snapshot for the scan, the facts and payloads and the
+        // signatures, as in `load`. What runs inside it besides queries is
+        // opening snapshots and the membership check, both quick and local.
+        let (heads, next, mut bodies, mut signatures) = conn
             .build_transaction()
             .read_only()
             .repeatable_read()
             .run(|conn| {
                 async move {
-                    let records = list_page(conn, account_id, after, limit).await?;
-                    // Not the lookahead row past `limit`: it only says more remain.
-                    let ids: Vec<i64> = records
-                        .iter()
-                        .take(limit as usize)
-                        .map(|record| record.instance_id)
-                        .collect();
+                    let mut scan = PageScan::new(limit);
+                    let mut from = after;
+                    let rows_left = loop {
+                        let take = LIST_SCAN_CHUNK.min(LIST_SCAN_BOUND - scan.scanned);
+                        let mut rows =
+                            list_page(conn, account_id, from.take(), take as i64).await?;
+                        let more = rows.len() > take;
+                        rows.truncate(take);
+                        let mut decided = false;
+                        for mut head in rows {
+                            self.open_snapshot(&mut head).map_err(TxError)?;
+                            let position = head.position();
+                            let key = (head.created_at, head.proposal_id.clone());
+                            let shown = visible(&head.proposal_id, &head.snapshot).then_some(head);
+                            if !scan.row(position, shown) {
+                                decided = true;
+                                break;
+                            }
+                            from = Some(key);
+                        }
+                        if decided || !more {
+                            break false;
+                        }
+                        if scan.scanned >= LIST_SCAN_BOUND {
+                            break true;
+                        }
+                    };
+                    let (heads, next) = scan.finish(rows_left);
+                    let ids: Vec<i64> = heads.iter().map(|head| head.instance_id).collect();
+                    let bodies = load_bodies_of(conn, &ids).await?;
                     let signatures = load_signatures_of(conn, &ids).await?;
-                    Ok::<_, DieselError>((records, signatures))
+                    Ok::<_, TxError>((heads, next, bodies, signatures))
                 }
                 .scope_boxed()
             })
             .await
+            .map_err(|TxError(error)| error)?;
+        let mut out = Vec::with_capacity(heads.len());
+        for head in heads {
+            let (facts, payload) = bodies.remove(&head.instance_id).unwrap_or_default();
+            let own = signatures.remove(&head.instance_id).unwrap_or_default();
+            let proposal = stored(head.with_body(facts, payload), own);
+            out.push(
+                self.open_columns(proposal, &[ProposalColumn::Facts, ProposalColumn::Payload])?,
+            );
+        }
+        Ok((out, next))
+    }
+
+    /// One page of the account's stored proposals, every row whatever its
+    /// snapshot, in creation order after `after`, and the position to
+    /// continue from when more remain. For deciding which rows are inactive:
+    /// the proposals come without their payload (empty) and signatures.
+    pub async fn list_for_observation(
+        &self,
+        account_id: &str,
+        after: Option<&Position>,
+        limit: i64,
+    ) -> Result<(Vec<RawProposal>, Option<Position>), CommonError> {
+        let after = cursor_after(after)?;
+        let (mut conn, _timer) = self.conn("list_for_observation").await?;
+        // Facts with every row: each family's `observe` reads them.
+        let mut heads: Vec<(HeadRecord, Value)> = page_query(account_id, after, limit)
+            .select((HEAD_COLUMNS, proposals::facts))
+            .load(&mut conn)
+            .await
             .map_err(storage)?;
-        let mut records = records;
-        let next = if records.len() as i64 > limit {
-            records.truncate(limit as usize);
-            records.last().map(|record| Position {
-                created_at_micros: record.created_at.timestamp_micros(),
-                id: record.proposal_id.clone(),
-            })
+        let next = if heads.len() as i64 > limit {
+            heads.truncate(limit as usize);
+            heads.last().map(|(head, _)| head.position())
         } else {
             None
         };
-        let mut out = Vec::with_capacity(records.len());
-        for record in records {
-            let own = signatures.remove(&record.instance_id).unwrap_or_default();
-            out.push(self.open(stored(record, own))?);
-        }
-        Ok((out, next))
+        heads
+            .into_iter()
+            .map(|(head, facts)| {
+                let proposal = stored(head.with_body(facts, String::new()), Vec::new());
+                self.open_columns(proposal, &[ProposalColumn::Facts, ProposalColumn::Snapshot])
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|page| (page, next))
     }
 
     pub async fn append_signature(
@@ -824,5 +1121,68 @@ impl ProposalStore {
         })
         .await
         .map_err(|TxError(error)| error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(n: i64) -> Position {
+        Position {
+            created_at_micros: n,
+            id: format!("p{n}"),
+        }
+    }
+
+    /// Scans rows 0.. in order, `visible` deciding which the caller sees,
+    /// until the page is decided or the rows run out.
+    fn scan(limit: usize, rows: i64, visible: impl Fn(i64) -> bool) -> (PageScan<i64>, bool) {
+        let mut scan = PageScan::new(limit);
+        for n in 0..rows {
+            if !scan.row(at(n), visible(n).then_some(n)) {
+                return (scan, true);
+            }
+        }
+        (scan, false)
+    }
+
+    #[test]
+    fn a_full_page_continues_after_its_last_item_only_when_a_visible_row_follows() {
+        let (page, decided) = scan(2, 10, |n| n % 3 == 0);
+        assert!(decided, "the third visible row decides the page");
+        assert_eq!(page.finish(true), (vec![0, 3], Some(at(3))));
+
+        let (page, decided) = scan(2, 10, |n| n == 1 || n == 4);
+        assert!(!decided);
+        assert_eq!(
+            page.finish(false),
+            (vec![1, 4], None),
+            "rows the caller cannot see after a full page add no cursor"
+        );
+    }
+
+    #[test]
+    fn a_caller_who_sees_nothing_gets_an_empty_last_page() {
+        let (page, _) = scan(1, 50, |_| false);
+        assert_eq!(page.finish(false), (vec![], None));
+    }
+
+    #[test]
+    fn a_scan_stopped_at_the_bound_continues_after_the_last_row_read() {
+        let (page, decided) = scan(5, 8, |n| n == 2);
+        assert!(!decided);
+        assert_eq!(page.scanned, 8);
+        assert_eq!(page.finish(true), (vec![2], Some(at(7))));
+
+        let (page, _) = scan(5, 8, |_| false);
+        assert_eq!(page.finish(true), (vec![], Some(at(7))));
+    }
+
+    #[test]
+    fn the_scan_bound_covers_twice_the_default_cap_and_one_chunk() {
+        // The default cap, and as many expired rows not yet deleted.
+        const _: () = assert!(LIST_SCAN_BOUND >= 2 * 100);
+        const _: () = assert!(LIST_SCAN_BOUND >= LIST_SCAN_CHUNK);
     }
 }

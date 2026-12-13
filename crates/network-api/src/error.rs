@@ -51,6 +51,11 @@ pub enum CommonError {
     /// A create for an existing proposal id whose payload differs from the
     /// stored one: the id is not the proposal the caller described.
     ProposalPayloadConflict,
+    /// A create for an id stored under another network identity: the network
+    /// was configured with another identity when that proposal was created.
+    /// Every read under the current identity treats that row as absent, and
+    /// it keeps the id.
+    ProposalNetworkConflict,
     SessionSignerLimit {
         limit: usize,
     },
@@ -79,6 +84,7 @@ pub const COMMON_ERROR_CODES: &[&str] = &[
     "session_changed",
     "account_settings_conflict",
     "proposal_payload_conflict",
+    "proposal_network_conflict",
     "session_signer_limit",
 ];
 
@@ -129,6 +135,7 @@ impl WireError for CommonError {
             CommonError::SessionChanged
             | CommonError::AccountSettingsConflict
             | CommonError::ProposalPayloadConflict
+            | CommonError::ProposalNetworkConflict
             | CommonError::SessionSignerLimit { .. } => StatusCode::CONFLICT,
         }
     }
@@ -157,6 +164,7 @@ impl WireError for CommonError {
             CommonError::SessionChanged => "session_changed",
             CommonError::AccountSettingsConflict => "account_settings_conflict",
             CommonError::ProposalPayloadConflict => "proposal_payload_conflict",
+            CommonError::ProposalNetworkConflict => "proposal_network_conflict",
             CommonError::SessionSignerLimit { .. } => "session_signer_limit",
         }
     }
@@ -199,6 +207,9 @@ impl WireError for CommonError {
             }
             CommonError::ProposalPayloadConflict => {
                 "A proposal with this id exists with a different payload."
+            }
+            CommonError::ProposalNetworkConflict => {
+                "A proposal with this id is stored for another configuration of this network."
             }
             CommonError::SessionSignerLimit { .. } => {
                 "The session holds the maximum number of signers."
@@ -256,7 +267,8 @@ impl WireError for CommonError {
             | CommonError::InternalError
             | CommonError::SessionChanged
             | CommonError::AccountSettingsConflict
-            | CommonError::ProposalPayloadConflict => {}
+            | CommonError::ProposalPayloadConflict
+            | CommonError::ProposalNetworkConflict => {}
         }
         meta
     }
@@ -305,6 +317,7 @@ mod tests {
             CommonError::SessionChanged,
             CommonError::AccountSettingsConflict,
             CommonError::ProposalPayloadConflict,
+            CommonError::ProposalNetworkConflict,
             CommonError::SessionSignerLimit { limit: 16 },
         ];
         for variant in &variants {
@@ -332,6 +345,7 @@ mod tests {
                 | CommonError::SessionChanged
                 | CommonError::AccountSettingsConflict
                 | CommonError::ProposalPayloadConflict
+                | CommonError::ProposalNetworkConflict
                 | CommonError::SessionSignerLimit { .. } => {}
             }
         }

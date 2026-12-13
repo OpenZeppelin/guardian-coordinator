@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
 
+use crate::error::CommonError;
 use crate::network::Network;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +170,22 @@ pub trait Proposals: Network {
         actor: &Actor,
         request: Self::CreateRequest,
     ) -> impl Future<Output = Result<Admission<Self::Facts, Self::Snapshot>, Self::Error>> + Send;
+
+    /// The digest every approval of an admitted proposal signs, when it can
+    /// equal a `Network::sign_in_digest`; none otherwise. Approvals sign what
+    /// create stored, so checking it at create covers them all.
+    fn approval_digest(&self, _facts: &Self::Facts) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// The refusal of a create whose approval digest is the sign-in digest of
+    /// an unconsumed challenge.
+    fn approval_digest_is_sign_in(&self) -> Self::Error {
+        CommonError::InvalidInput {
+            detail: "the signed digest is a sign-in challenge".into(),
+        }
+        .into()
+    }
 
     fn verify_approval(
         &self,

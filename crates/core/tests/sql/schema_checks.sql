@@ -120,6 +120,32 @@ BEGIN
     END IF;
 END $$;
 
+DO $$
+DECLARE
+    line TEXT;
+    plan TEXT := '';
+BEGIN
+    BEGIN
+        INSERT INTO challenges (nonce, family, network, signer_id, client_key, payload, issued_at,
+            expires_at, sign_in_digest)
+        VALUES (decode(repeat('cd', 32), 'hex'), 'evm', '31337', '0xaa', '203.0.113.7', '{}', now(),
+            now() + interval '300 seconds', decode(repeat('ef', 31), 'hex'));
+        RAISE EXCEPTION 'a sign-in digest that is not 32 bytes was accepted';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'ok: a sign-in digest is 32 bytes';
+    END;
+    SET LOCAL enable_seqscan = off;
+    FOR line IN EXECUTE 'EXPLAIN SELECT 1 FROM challenges WHERE sign_in_digest = '
+        || 'decode(repeat(''ef'', 32), ''hex'') AND family = ''evm'' AND consumed_at IS NULL'
+    LOOP
+        plan := plan || line || E'\n';
+    END LOOP;
+    IF plan NOT LIKE '%challenges_open_by_sign_in_digest%' THEN
+        RAISE EXCEPTION 'the unconsumed sign-in digest lookup does not use its index: %', plan;
+    END IF;
+    RAISE NOTICE 'ok: the unconsumed sign-in digest lookup reads its partial index';
+END $$;
+
 
 DO $$
 BEGIN

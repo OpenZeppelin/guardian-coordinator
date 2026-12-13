@@ -631,6 +631,9 @@ const actions = {
   },
   async 'evm-approve'() {
     const p = needs(state.evmProposal, 'EVM');
+    // The payload here is a placeholder, so there is nothing to derive the hash
+    // from. A real app recomputes userOpHash from the user operation and never
+    // signs a hash as the proposal states it (packages/evm-client/README.md).
     show('approved', await evm.approveProposal({ accountId: evmAccount, proposalId: p.proposalId, signerId: E.signers[1], signature: await evmHashSignature(1, p.userOpHash) }));
   },
   async 'evm-list'() {

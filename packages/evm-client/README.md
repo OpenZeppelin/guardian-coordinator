@@ -227,6 +227,13 @@ await client.cancelProposal({ accountId, proposalId: proposal.proposalId, signer
   A create that names an existing proposal id with a different payload is
   refused with `proposal_payload_conflict`, and a proposal the caller's
   signers are not members of answers `proposal_not_found`.
+- Never sign a `userOpHash` supplied by a proposer or returned by the
+  coordinator without recomputing it from the user operation. A wallet's
+  signature over a bare 32-byte hash is also what a sign-in proof is, so a
+  hash a proposer chose could be another signer's sign-in challenge. As a
+  backstop only, the coordinator refuses a create whose `userOpHash` is the
+  sign-in digest of a challenge not yet used (`invalid_evm_proposal`,
+  `meta.reason` "user_op_hash_is_sign_in").
 - The bundle holds every signature collected so far, whatever their number.
   `proposal.signerSnapshot.threshold` is the validator's threshold when the
   proposal was created; the app decides when the bundle is enough to submit.

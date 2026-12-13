@@ -63,6 +63,10 @@ pub struct RateLimits {
     burst: WindowLimiter,
     sustained: WindowLimiter,
     verify: WindowLimiter,
+    /// Operator verify, apart from `verify`: it is limited before any lookup,
+    /// so its keys (any well-formed public key) are client-chosen, and a
+    /// flood of them in a shared table would evict family verify windows.
+    operator_verify: WindowLimiter,
     register_session: WindowLimiter,
     register_account: WindowLimiter,
     register_address: WindowLimiter,
@@ -91,6 +95,7 @@ impl RateLimits {
             burst: WindowLimiter::new(config.share(config.burst_per_sec), SECOND),
             sustained: WindowLimiter::new(config.share(config.per_min), MINUTE),
             verify: WindowLimiter::new(config.share(config.verify_per_min), MINUTE),
+            operator_verify: WindowLimiter::new(config.share(config.verify_per_min), MINUTE),
             register_session: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
             register_account: WindowLimiter::new(config.share(config.register_per_min), MINUTE),
             register_address: WindowLimiter::new(
@@ -182,6 +187,19 @@ impl RateLimits {
             &self.verify,
             "verify",
             &format!("{}|{family}|{network}|{signer_id}", client.0),
+        )
+    }
+
+    /// Operator verify per client address and public key, in its own table.
+    pub fn check_operator_verify(
+        &self,
+        client: &ClientKey,
+        public_key: &str,
+    ) -> Result<(), CommonError> {
+        self.apply(
+            &self.operator_verify,
+            "operator_verify",
+            &format!("{}|{public_key}", client.0),
         )
     }
 
@@ -281,6 +299,28 @@ mod tests {
             .check_verify(&key("a"), "stellar", "n", "other")
             .unwrap();
         limits.check_verify(&key("a"), "evm", "n", "s").unwrap();
+    }
+
+    #[test]
+    fn operator_verify_neither_counts_against_nor_evicts_family_verify() {
+        let limits = RateLimits::new(RateLimitConfig {
+            verify_per_min: 1,
+            ..RateLimitConfig::default()
+        });
+        let client = key("a");
+        limits.check_verify(&client, "stellar", "n", "s").unwrap();
+        // Same client and signer string: still a separate count.
+        limits.check_operator_verify(&client, "s").unwrap();
+        assert!(limits.check_operator_verify(&client, "s").is_err());
+        // More fresh operator keys than a table holds: in a shared table they
+        // would have evicted the family window and admitted the next verify.
+        for i in 0..=window::MAX_KEYS {
+            let _ = limits.check_operator_verify(&client, &format!("{i:064x}"));
+        }
+        assert!(
+            limits.check_verify(&client, "stellar", "n", "s").is_err(),
+            "the family verify window survives an operator verify flood"
+        );
     }
 
     #[test]

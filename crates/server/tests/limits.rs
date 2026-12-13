@@ -14,6 +14,7 @@ struct Reply {
     status: StatusCode,
     body: Value,
     set_cookie: Option<String>,
+    cache_control: Option<String>,
 }
 
 async fn send(
@@ -38,9 +39,14 @@ async fn send(
         .headers()
         .get("set-cookie")
         .map(|v| v.to_str().unwrap().to_owned());
+    let cache_control = response
+        .headers()
+        .get("cache-control")
+        .map(|v| v.to_str().unwrap().to_owned());
     Reply {
         status,
         set_cookie,
+        cache_control,
         body: response.json().await.unwrap_or(Value::Null),
     }
 }
@@ -91,7 +97,7 @@ async fn verify_is_limited_per_address_and_signer_and_a_refusal_consumes_nothing
     let base = start(limits(|l| l.verify_per_min = 2)).await;
     let k = key(0x44);
     let challenge = challenge(&base, &k).await;
-    let mut wrong = verify_body(&k, &challenge, b"not the message");
+    let wrong = verify_body(&k, &challenge, b"not the message");
     for _ in 0..2 {
         let reply = send(
             &base,
@@ -129,16 +135,111 @@ async fn verify_is_limited_per_address_and_signer_and_a_refusal_consumes_nothing
         other_address.body
     );
 
-    wrong["signer_id"] = json!(key(0x45).signer_id);
+    // The key names the signer: from the address that is limited for 0x44, a
+    // verify for 0x45's own open challenge is still judged, and the wrong
+    // proof is refused with 401, not 429.
+    let other = key(0x45);
+    let other_challenge = common::challenge(&base, &other).await;
     let other_signer = send(
         &base,
         "/stellar/auth/verify",
-        Some(wrong),
+        Some(verify_body(&other, &other_challenge, b"not the message")),
         "203.0.113.7",
         None,
     )
     .await;
-    assert_ne!(other_signer.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        other_signer.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        other_signer.body
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_verify_that_names_no_open_challenge_for_its_signer_is_not_counted() {
+    let base = start(limits(|l| l.verify_per_min = 1)).await;
+    let from = "203.0.113.9";
+    let k = key(0x44);
+    let open = challenge(&base, &k).await;
+    // A nonce no challenge was issued for, and the open challenge's nonce
+    // under another signer: both stop at the lookup, before the limiter.
+    let mut unknown = verify_body(&k, &open, b"not the message");
+    unknown["nonce"] = json!("ab".repeat(32));
+    let mut other_signer = verify_body(&k, &open, b"not the message");
+    other_signer["signer_id"] = json!(key(0x45).signer_id);
+    for body in [unknown.clone(), other_signer.clone(), unknown, other_signer] {
+        let reply = send(&base, "/stellar/auth/verify", Some(body), from, None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    }
+    // Had any of them been counted, this would be the second verify for
+    // (address, network, 0x44) in the window and refused with 429.
+    let judged = send(
+        &base,
+        "/stellar/auth/verify",
+        Some(verify_body(&k, &open, b"not the message")),
+        from,
+        None,
+    )
+    .await;
+    assert_eq!(judged.status, StatusCode::UNAUTHORIZED, "{}", judged.body);
+    assert_limited(
+        &send(
+            &base,
+            "/stellar/auth/verify",
+            Some(verify_body(&k, &open, &message(&open))),
+            from,
+            None,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn errors_and_rate_limit_refusals_are_not_cached() {
+    let base = start(limits(|l| l.per_min = 2)).await;
+    let from = "192.0.2.60";
+    let unauthenticated = send(
+        &base,
+        &format!(
+            "/stellar/proposals?account_id={}",
+            common::stellar::account_id()
+        ),
+        None,
+        from,
+        None,
+    )
+    .await;
+    assert_eq!(unauthenticated.status, StatusCode::UNAUTHORIZED);
+    let rejected = send(
+        &base,
+        "/stellar/auth/challenge",
+        Some(json!({"unknown": true})),
+        from,
+        None,
+    )
+    .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    let limited = send(
+        &base,
+        "/stellar/auth/challenge",
+        Some(json!({"network": NETWORK, "signer_id": key(0x44).signer_id})),
+        from,
+        None,
+    )
+    .await;
+    assert_limited(&limited);
+    for reply in [unauthenticated, rejected, limited] {
+        assert_eq!(
+            reply.cache_control.as_deref(),
+            Some("no-store"),
+            "{} {}",
+            reply.status,
+            reply.body
+        );
+    }
 }
 
 #[tokio::test]
@@ -323,6 +424,7 @@ async fn behind_cloudflare_the_limits_key_on_the_cloudflare_client_header() {
             Reply {
                 status,
                 set_cookie: None,
+                cache_control: None,
                 body: response.json().await.unwrap_or(Value::Null),
             }
         }

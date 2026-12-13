@@ -175,6 +175,7 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
         .create(&guard, &account, "ed25519", admission("p1"))
         .await
         .unwrap()
+        .0
     {
         CreateOutcome::Created(p) => p,
         _ => panic!("expected a new proposal"),
@@ -188,12 +189,25 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
         .unwrap();
     assert_eq!(loaded.payload, SECRET_XDR);
     assert_eq!(loaded.snapshot, json!({"secret_signers": ["s1"]}));
-    let (listed, _) = store.list(&account.account_id, None, 100).await.unwrap();
+    let (listed, _) = store
+        .list_visible(&account.account_id, None, 100, |proposal_id, snapshot| {
+            proposal_id == "p1" && snapshot == &json!({"secret_signers": ["s1"]})
+        })
+        .await
+        .unwrap();
     assert_eq!(listed[0].payload, SECRET_XDR);
+    assert_eq!(listed[0].facts, json!({"secret_fact": 7}));
+    let (observed, _) = store
+        .list_for_observation(&account.account_id, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(observed[0].snapshot, json!({"secret_signers": ["s1"]}));
+    assert_eq!(observed[0].facts, json!({"secret_fact": 7}));
     match store
         .create(&guard, &account, "ed25519", admission("p1"))
         .await
         .unwrap()
+        .0
     {
         CreateOutcome::Existing(p) => assert_eq!(p.payload, SECRET_XDR),
         _ => panic!("expected the existing proposal"),
