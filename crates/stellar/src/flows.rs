@@ -558,6 +558,29 @@ impl Proposals for StellarFamily {
         })
     }
 
+    /// The answer `admit` gives for the same condition: a create attempted
+    /// again after its cleanup observed a later ledger is judged by that
+    /// ledger, and its entry has expired by it.
+    fn proposal_lifetime_ended(
+        &self,
+        expiry: Expiry,
+        observed_ledger: Option<i64>,
+    ) -> StellarError {
+        match (expiry, observed_ledger.and_then(|l| u32::try_from(l).ok())) {
+            (Expiry::Ledger(signature_expiration_ledger), Some(latest_ledger)) => {
+                StellarError::EntryExpired {
+                    signature_expiration_ledger,
+                    latest_ledger,
+                }
+            }
+            // Not reached: the store judges a ledger expiry only by an
+            // observed ledger, and Stellar admits no other expiry.
+            _ => StellarError::Common(CommonError::InvalidInput {
+                detail: "the proposal's lifetime ended before it was stored".into(),
+            }),
+        }
+    }
+
     async fn verify_approval(
         &self,
         proposal: &Stored<Self>,
@@ -943,5 +966,33 @@ mod rule_scan_tests {
         );
         assert!(rules_left_unread(max + 1, 3, 4));
         assert!(!rules_left_unread(max + 1, 4, 4));
+    }
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use coordinator_network_api::WireError;
+
+    use super::*;
+    use crate::config::StellarConfig;
+
+    #[test]
+    fn a_lifetime_ended_by_a_later_ledger_is_the_expired_entry_error() {
+        let family = StellarFamily::new(StellarConfig {
+            networks: BTreeMap::new(),
+        })
+        .unwrap();
+        // Admitted at ledger 100 with expiration 101; the cleanup observed 101.
+        let refused = family.proposal_lifetime_ended(Expiry::Ledger(101), Some(101));
+        assert_eq!(
+            refused,
+            StellarError::EntryExpired {
+                signature_expiration_ledger: 101,
+                latest_ledger: 101,
+            }
+        );
+        assert_eq!(refused.code(), "stellar_entry_expired");
+        // What admit answers for the same condition.
+        assert_eq!(Err(refused), check_create_window(101, 101, 1_000));
     }
 }

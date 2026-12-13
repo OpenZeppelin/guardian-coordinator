@@ -207,10 +207,30 @@ checks it, and broken variants fail their invariants.
   reference it. An approval checked against a deleted instance cannot attach to
   a recreated one.
 - **Admission.** Creates for one account serialize on the account row, so no
-  concurrent create passes the per-account cap. Returning an existing proposal
-  takes no slot. Before counting, a create deletes the account's expired
-  proposals (those of the network identity in use, as the sweep does), so
-  short-lived proposals cannot pile up outside the cap until the sweep.
+  concurrent create passes the per-account cap or a proposer's share of it:
+  half the cap, at least one. Only the proposer can cancel, so without the
+  share one signer could fill the account and keep the others from proposing
+  until its proposals expire (up to a week on EVM). Two signers together can
+  still fill it, and at a cap of 1 the share is the whole cap, so the first
+  proposer can. The share applies to single-signer accounts too: a Stellar
+  snapshot lists one rule's signers, not the account's, so it cannot show that
+  nobody else proposes. Returning an existing proposal takes no slot. Before
+  counting, a create deletes the account's expired proposals (those of the
+  network identity in use, as the sweep does), so short-lived proposals cannot
+  pile up outside the cap until the sweep. A create the cap or the share
+  refuses then removes the account's executed and expired proposals page by
+  page (500 stored proposals each), trying the create again after each page
+  that removed any and once after the last page (another request may have
+  removed what held it back), until it fits or no page is left. A cleanup of
+  several pages that still ends refused pauses the account's next one for 30
+  seconds, so creates cannot keep every stored proposal under chain reads;
+  the default cap fits one page and is never paused. A new proposal whose
+  admitted expiry has passed by the insert (waiting for the account lock and
+  the cleanup's chain reads take time) is refused, so no proposal is stored
+  already expired: on EVM as `invalid_evm_proposal` (`ttl_seconds`), judged
+  by the clock after the locks and again right before the insert; on Stellar
+  as `stellar_entry_expired`, judged by the latest ledger the create
+  observed (at admission or during the cleanup), which the answer reports.
 - **Pause and revocation** are ordered against mutations by the same locks. A
   committed pause blocks later mutations; it cannot revoke signatures already
   collected or stop on-chain submission.
@@ -250,7 +270,7 @@ row that expired meanwhile as still active, which errs toward the cap.
 | Initial login | with no cookie: consume the challenge and create the session with its signer |
 | Logout | lock the session, recheck its token, remove the signer or revoke |
 | Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
-| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; insert the instance and first signature together |
+| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; refuse an admitted expiry that has passed; count against the cap, then the proposer's share; insert the instance and first signature together |
 | Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
 | Cancel | recheck session, pause and proposer; delete the loaded instance |
 | Lifecycle deletion | delete only the observed instance, on sufficient evidence |
@@ -326,7 +346,7 @@ affects.
 |---|---|
 | SESS-6, SESS-11, SESS-16 | A verify with a stale session cookie answers `409 session_changed` without replacing the cookie; logout always answers 200 and clears the cookie (Sessions above) |
 | PROP-22 | Lists are paged (`limit`, sealed `cursor`, `next_cursor`); pages count the proposals visible to the session, and a client reads until `next_cursor` is null, because inactive proposals are deleted and left out of a page and one request reads at most 1000 stored rows |
-| PROP-17 | A default cap of 100 active proposals per account; a create at the cap first removes executed and expired proposals |
+| PROP-17 | A default cap of 100 active proposals per account, of which each proposer may hold half (at a cap of 1, the whole cap); a refused create first removes executed and expired proposals, page by page until it fits, and either refusal is `pending_proposals_limit` (409) at step 13 of PROP-19 |
 | REG-4, LIM-9, STATUS-4 | For account code listed in `account_wasm_hashes`, registration reads rules from contract storage, ids up to 1000, not only 0 to 31; `/status` lists the hashes |
 | REG-3 | `stellar_account_code_unsupported` with reason `too_many_rules` when listed code has rule ids past 1000 |
 | REG-7 | `409 account_settings_conflict` when an account is registered again with different settings |
