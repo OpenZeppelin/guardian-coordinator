@@ -125,6 +125,7 @@ fn admission(proposal_id: &str) -> Admission<Value, Value> {
         created_at_ledger: Some(1),
         first_signature: signature("a"),
         observed_ledger: Some(1),
+        observation_key: None,
     }
 }
 
@@ -172,7 +173,7 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
     );
 
     let created = match store
-        .create(&guard, &account, "ed25519", admission("p1"))
+        .create(&guard, &account, "ed25519", admission("p1"), None)
         .await
         .unwrap()
         .0
@@ -204,7 +205,7 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
     assert_eq!(observed[0].snapshot, json!({"secret_signers": ["s1"]}));
     assert_eq!(observed[0].facts, json!({"secret_fact": 7}));
     match store
-        .create(&guard, &account, "ed25519", admission("p1"))
+        .create(&guard, &account, "ed25519", admission("p1"), None)
         .await
         .unwrap()
         .0

@@ -176,7 +176,7 @@ async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
         session(&base, &e).await,
     );
 
-    let base_nonce = fresh_nonce(0);
+    let base_nonce = own_key_nonce(0);
     for round in 0..3u64 {
         let hash = fresh_hash(round);
         let nonce = base_nonce + u128::from(round);
@@ -295,7 +295,7 @@ async fn evm_wide_nonces_use_their_key_and_overflow_is_refused() {
     let token = session(&base, &a).await;
     assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
 
-    let nonce = fresh_nonce(7);
+    let nonce = own_key_nonce(7);
     let key = key_of(nonce);
     let hash = fresh_hash(500);
     let created = create(&base, &a, &token, &hash, nonce).await;
@@ -714,6 +714,18 @@ async fn evm_nonce_keys_above_64_bits_are_kept_apart() {
     )
     .await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    // Cancelled, so a does not hold this key for the rest of the run.
+    let cancelled = post(
+        &base,
+        &format!(
+            "/evm/proposals/{}/cancel",
+            next.body["proposal_id"].as_str().unwrap()
+        ),
+        json!({"account_id": account_id(), "signer_id": a.address}),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
 }
 
 #[tokio::test]

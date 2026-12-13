@@ -555,6 +555,7 @@ impl Proposals for StellarFamily {
             created_at_ledger: Some(i64::from(latest)),
             first_signature,
             observed_ledger: Some(i64::from(latest)),
+            observation_key: None,
         })
     }
 

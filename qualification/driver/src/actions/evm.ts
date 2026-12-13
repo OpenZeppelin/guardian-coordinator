@@ -25,7 +25,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
 
-import { type CoordinatorContext, env, evmChainId, expect, refusal } from '../context.ts';
+import { type CoordinatorContext, env, evmChainId, expect, nextNonce, refusal } from '../context.ts';
 
 function wallet(seed: string) {
   return signerFor(privateKeyToAccount(`0x${seed.repeat(32)}`));
@@ -92,7 +92,7 @@ export async function proposalFlow(ctx: CoordinatorContext, _s: unknown, state: 
 
   const propose = async (label: string) => {
     const userOpHash = keccak256(toHex(`qualification-${label}-${Date.now()}-${Math.random()}`));
-    const nonce = (BigInt(Date.now()) << 64n) + BigInt(Math.floor(Math.random() * 1000));
+    const nonce = nextNonce(ctx);
     const created = await ca.createProposal({
       accountId,
       signerId: a.signer.address,
@@ -310,7 +310,7 @@ async function registeredFixture(ctx: CoordinatorContext) {
   const accountId = ca.accountId(chainId, accountAddress);
   const request = async (label: string, ttlSeconds = 3600, payload = '{}') => {
     const userOpHash = keccak256(toHex(`rules-${label}-${Date.now()}-${Math.random()}`));
-    const nonce = (BigInt(Date.now()) << 64n) + BigInt(Math.floor(Math.random() * 1_000_000));
+    const nonce = nextNonce(ctx);
     return {
       userOpHash,
       body: {
