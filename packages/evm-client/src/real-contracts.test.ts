@@ -113,7 +113,9 @@ describe.skipIf(!url || !rpcUrl)('against the deployed OpenZeppelin account cont
         functionName: 'execute',
         args: [zeroHash, encodePacked(['address', 'uint256', 'bytes'], [recipient, 1n, '0x'])],
       }),
-      accountGasLimits: pack128(600_000n, 200_000n),
+      // Call gas with headroom: under Anvil 1.9's default hardfork the transfer
+      // runs out at 200,000, and handleOps still succeeds without paying.
+      accountGasLimits: pack128(600_000n, 500_000n),
       preVerificationGas: 100_000n,
       gasFees: pack128(fees.maxPriorityFeePerGas, fees.maxFeePerGas * 2n),
       paymasterAndData: '0x' as Hex,

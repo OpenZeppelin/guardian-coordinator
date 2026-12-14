@@ -224,7 +224,11 @@ export async function executeOnChain(ctx: CoordinatorContext): Promise<void> {
       functionName: 'execute',
       args: [zeroHash, encodePacked(['address', 'uint256', 'bytes'], [recipient, 1n, '0x'])],
     }),
-    accountGasLimits: pack128(600_000n, 200_000n),
+    // The call sends value to a new address. Under the gas rules of the
+    // newest hardfork that needs more than 200,000 gas (it passes at
+    // 250,000), and an inner call that runs out fails without reverting
+    // handleOps, so leave room.
+    accountGasLimits: pack128(600_000n, 500_000n),
     preVerificationGas: 100_000n,
     gasFees: pack128(fees.maxPriorityFeePerGas, fees.maxFeePerGas * 2n),
     paymasterAndData: '0x' as Hex,
