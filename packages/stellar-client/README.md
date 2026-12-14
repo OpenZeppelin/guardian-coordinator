@@ -229,7 +229,11 @@ commits only to the digest. Before an approval, recompute the auth digest from
 `authEntryXdr` (and the context rule ids) and confirm it equals `authDigest`,
 and that the payload you show describes that entry. A create that names an
 existing proposal id with a different payload is refused with
-`proposal_payload_conflict`.
+`proposal_payload_conflict`. A create whose id is stored for an earlier
+configuration of the network (the deployment changed its passphrase since) is
+refused with `proposal_network_conflict`: the stored proposal cannot be read,
+approved or cancelled under the current configuration, and only the
+deployment's operator can remove it.
 
 - A proposal the caller's signers are not members of answers
   `proposal_not_found`, the same as an id that does not exist. Only the

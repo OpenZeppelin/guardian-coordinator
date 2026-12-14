@@ -56,6 +56,16 @@ pub trait Network: Send + Sync + 'static {
 
     fn challenge_view(&self, challenge: &Challenge) -> Result<Self::ChallengeView, Self::Error>;
 
+    /// The digest a sign-in proof for this challenge signs, for a family whose
+    /// approvals sign the same kind of digest. Core stores it with the
+    /// challenge and refuses a create whose `Proposals::approval_digest`
+    /// matches an open one, so an approval cannot double as a sign-in proof.
+    /// A family whose sign-in and approval formats cannot collide returns
+    /// none.
+    fn sign_in_digest(&self, _challenge: &Challenge) -> Result<Option<[u8; 32]>, Self::Error> {
+        Ok(None)
+    }
+
     fn decode_login_proof(
         &self,
         network: &str,

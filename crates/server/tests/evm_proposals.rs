@@ -617,3 +617,54 @@ async fn evm_list_pages_follow_the_cursor() {
         assert_eq!(reply.body["code"], "invalid_input");
     }
 }
+
+/// An approval and a sign-in proof are both ECDSA over a
+/// 32-byte digest, so a proposer who states a co-signer's open session digest
+/// as `user_op_hash` would turn that co-signer's approval into a login.
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_create_refuses_a_hash_that_is_an_open_sign_in_digest() {
+    let base = start().await;
+    let (a, v) = (wallet(0x44), wallet(0x45));
+    let token = session(&base, &a).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+
+    // Everything in V's session digest comes back in the challenge response.
+    let challenge = post(
+        &base,
+        "/evm/auth/challenge",
+        json!({"network": CHAIN, "signer_id": v.address}),
+        None,
+    )
+    .await;
+    assert_eq!(challenge.status, StatusCode::OK, "{}", challenge.body);
+    let sign_in = digest(&challenge.body, common::DEPLOYMENT, &v);
+
+    let nonce = fresh_nonce(0);
+    let lure = create(&base, &a, &token, &sign_in, nonce).await;
+    refused(&lure, StatusCode::BAD_REQUEST, "invalid_evm_proposal");
+    assert_eq!(lure.body["meta"]["reason"], "user_op_hash_is_sign_in");
+
+    let unrelated = create(&base, &a, &token, &fresh_hash(0), nonce + 1).await;
+    assert_eq!(unrelated.status, StatusCode::OK, "{}", unrelated.body);
+
+    // What the refusal prevents: V's signature over the digest logs V in.
+    let login = post(
+        &base,
+        "/evm/auth/verify",
+        json!({
+            "network": CHAIN,
+            "signer_id": v.address,
+            "nonce": challenge.body["nonce"],
+            "proof": {"kind": "eip712", "value": sign(&v, &sign_in)},
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(login.status, StatusCode::OK, "{}", login.body);
+
+    // A consumed challenge can no longer be logged in with, so its digest is
+    // an ordinary hash again.
+    let after = create(&base, &a, &token, &sign_in, nonce + 2).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.body);
+}

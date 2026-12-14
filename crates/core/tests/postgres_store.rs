@@ -164,6 +164,7 @@ async fn created(store: &ProposalStore, fixture: &Fixture, proposer: &str) -> (S
         )
         .await
         .unwrap()
+        .0
     {
         CreateOutcome::Created(p) => (id, p.instance_id),
         _ => panic!("fresh id already existed"),
@@ -273,6 +274,7 @@ async fn an_approval_cannot_attach_to_a_recreated_instance() {
         .create(&f.guard("a"), &f.account, "ed25519", admission(&id, "a"))
         .await
         .unwrap()
+        .0
     {
         CreateOutcome::Created(p) => p.instance_id,
         _ => panic!("deleted proposal still existed"),
@@ -320,7 +322,7 @@ async fn concurrent_creates_never_exceed_the_limit() {
     let mut refused = 0;
     for attempt in attempts {
         match attempt.await.unwrap() {
-            Ok(CreateOutcome::Created(p)) => created_ids.push(p.proposal_id),
+            Ok((CreateOutcome::Created(p), _)) => created_ids.push(p.proposal_id),
             Err(CommonError::PendingProposalsLimit) => refused += 1,
             other => panic!("unexpected create outcome: {:?}", other.err()),
         }
@@ -335,7 +337,8 @@ async fn concurrent_creates_never_exceed_the_limit() {
             admission(&created_ids[0], "a"),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert!(
         matches!(again, CreateOutcome::Existing(_)),
         "returning an existing proposal does not need a free slot"
@@ -356,7 +359,12 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
             observed_ledger: latest,
             ..admission(id, proposer)
         };
-        async move { store.create(&guard, &account, "ed25519", admission).await }
+        async move {
+            store
+                .create(&guard, &account, "ed25519", admission)
+                .await
+                .map(|(outcome, _)| outcome)
+        }
     };
 
     let id = unique("p");
@@ -415,18 +423,35 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
     let past = Utc::now().timestamp_millis() - 1;
     let future = past + 3_600_000;
     let timed = unique("p");
-    let CreateOutcome::Created(old) = create(&timed, "a", Expiry::UnixMs(past), None)
+    let CreateOutcome::Created(old) = create(&timed, "a", Expiry::UnixMs(future), None)
         .await
         .unwrap()
     else {
         panic!("fresh id already existed");
     };
-    let CreateOutcome::Created(other) = create(&unique("p"), "a", Expiry::UnixMs(future), None)
+    let (CreateOutcome::Created(other), _) = f
+        .store(None)
+        .create(
+            &f.guard("a"),
+            &f.account,
+            "ed25519",
+            Admission {
+                expiry: Expiry::UnixMs(future),
+                observed_ledger: None,
+                ..admission(&unique("p"), "a")
+            },
+        )
         .await
         .unwrap()
     else {
-        panic!("an expired proposal does not count against the limit of 1");
+        panic!("fresh id already existed");
     };
+    // `old` expires while `other` holds the only slot.
+    f.sql(&format!(
+        "UPDATE proposals SET expires_at_ms = {past} WHERE instance_id = {}",
+        old.instance_id
+    ))
+    .await;
     let full = create(&unique("p"), "a", Expiry::UnixMs(future), None).await;
     assert!(matches!(full, Err(CommonError::PendingProposalsLimit)));
     let refused = create(&timed, "a", Expiry::UnixMs(future), None).await;
@@ -439,9 +464,300 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
         .await
         .unwrap()
     else {
-        panic!("a proposal past its expiry time is replaced");
+        panic!("a proposal past its expiry time is replaced, a refused create kept it");
     };
     assert_ne!(new.instance_id, old.instance_id);
+}
+
+/// A create with `expiry` judged at `latest`, of a row of network identity
+/// `identity` and signer snapshot `snapshot`.
+async fn create_with(
+    store: &ProposalStore,
+    f: &Fixture,
+    id: &str,
+    expiry: Expiry,
+    latest: Option<i64>,
+    identity: &str,
+    snapshot: Value,
+) -> Result<(CreateOutcome, u64), CommonError> {
+    let admission = Admission {
+        expiry,
+        observed_ledger: latest,
+        network_identity: identity.into(),
+        snapshot,
+        ..admission(id, "a")
+    };
+    store
+        .create(&f.guard("a"), &f.account, "ed25519", admission)
+        .await
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_deletes_the_accounts_expired_rows_before_counting() {
+    let f = Fixture::new(&["a"]).await;
+    let setup = f.store(None);
+    let store = f.store(Some(2));
+    let at = |id: &str, expiry: u32, latest: i64| {
+        let id = id.to_owned();
+        let (store, f) = (&store, &f);
+        async move {
+            create_with(
+                store,
+                f,
+                &id,
+                Expiry::Ledger(expiry),
+                Some(latest),
+                "test",
+                json!({}),
+            )
+            .await
+        }
+    };
+    let exists = |id: String| {
+        let store = store.clone();
+        let account_id = f.account.account_id.clone();
+        async move {
+            ProposalStore::load(&store, &account_id, &id)
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    let (p1, p2, p3, p4, p5, old) = (
+        unique("p"),
+        unique("p"),
+        unique("p"),
+        unique("p"),
+        unique("p"),
+        unique("p"),
+    );
+    at(&p1, 10, 1).await.unwrap();
+    at(&p2, 20, 1).await.unwrap();
+    // A row of another network identity (a reset or reconfigured network)
+    // is never deleted for expiry here, as the sweep leaves it too.
+    create_with(
+        &setup,
+        &f,
+        &old,
+        Expiry::Ledger(5),
+        Some(1),
+        "old",
+        json!({}),
+    )
+    .await
+    .unwrap();
+
+    let (outcome, deleted) = at(&p3, 100, 15).await.unwrap();
+    assert!(matches!(outcome, CreateOutcome::Created(_)));
+    assert_eq!(deleted, 1, "only p1 expired by ledger 15");
+    assert!(!exists(p1.clone()).await);
+    assert!(exists(p2.clone()).await);
+    assert!(exists(old.clone()).await, "another identity's row stays");
+
+    let (outcome, deleted) = at(&p3, 100, 25).await.unwrap();
+    assert!(matches!(outcome, CreateOutcome::Existing(_)));
+    assert_eq!(deleted, 1, "returning an existing proposal also deletes p2");
+    assert!(!exists(p2.clone()).await);
+
+    at(&p4, 200, 25).await.unwrap();
+    // p5 expires at 30; a refused create at ledger 40 rolls its deletion back.
+    create_with(
+        &setup,
+        &f,
+        &p5,
+        Expiry::Ledger(30),
+        Some(25),
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let full = at(&unique("p"), 300, 40).await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+    assert!(exists(p5.clone()).await, "a refused create deletes nothing");
+
+    // At ledger 150 both p3 and p5 have expired.
+    let (outcome, deleted) = at(&p5, 300, 150).await.unwrap();
+    let CreateOutcome::Replaced(_) = outcome else {
+        panic!("a create of an expired proposal's id still reports a replacement");
+    };
+    assert_eq!(deleted, 2);
+    assert!(!exists(p3.clone()).await);
+    assert!(exists(old).await);
+
+    let timed = Fixture::new(&["a"]).await;
+    let store = timed.store(Some(1));
+    let future = Utc::now().timestamp_millis() + 3_600_000;
+    for _ in 0..3 {
+        create_with(
+            &timed.store(None),
+            &timed,
+            &unique("p"),
+            Expiry::UnixMs(future),
+            None,
+            "test",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    }
+    // All three expire at once (a create would delete each expired one).
+    timed
+        .sql(&format!(
+            "UPDATE proposals SET expires_at_ms = 0 WHERE account_id = '{}'",
+            timed.account.account_id
+        ))
+        .await;
+    let (outcome, deleted) = create_with(
+        &store,
+        &timed,
+        &unique("p"),
+        Expiry::UnixMs(future),
+        None,
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, CreateOutcome::Created(_)));
+    assert_eq!(deleted, 3, "every row past its expiry time is deleted");
+}
+
+fn shown_to(who: &'static str) -> impl Fn(&str, &Value) -> bool + Send + Sync {
+    move |_, snapshot| snapshot["m"] == who
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_list_pages_only_the_rows_the_caller_can_see() {
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    let mut ids = Vec::new();
+    for owner in ["me", "other", "other", "me", "other", "me", "other"] {
+        let id = unique("p");
+        create_with(
+            &store,
+            &f,
+            &id,
+            Expiry::Ledger(1_000),
+            Some(1),
+            "test",
+            json!({ "m": owner }),
+        )
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let listed = |page: &[coordinator_core::proposals::store::RawProposal]| {
+        page.iter()
+            .map(|p| p.proposal_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let account = &f.account.account_id;
+
+    let (page, next) = store
+        .list_visible(account, None, 2, shown_to("me"))
+        .await
+        .unwrap();
+    assert_eq!(listed(&page), vec![ids[0].clone(), ids[3].clone()]);
+    assert!(
+        page.iter()
+            .all(|p| p.payload == "{}" && p.facts == json!({}) && p.signatures.len() == 1)
+    );
+    let next = next.expect("a visible proposal follows the full page");
+    assert_eq!(
+        next.id, ids[3],
+        "the cursor follows the last proposal returned"
+    );
+    let (page, next) = store
+        .list_visible(account, Some(&next), 2, shown_to("me"))
+        .await
+        .unwrap();
+    assert_eq!(listed(&page), vec![ids[5].clone()]);
+    assert_eq!(next, None, "rows the caller cannot see add no page");
+
+    let (page, next) = store
+        .list_visible(account, None, 3, shown_to("me"))
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 3);
+    assert_eq!(next, None);
+
+    let (page, next) = store
+        .list_visible(account, None, 1, shown_to("nobody"))
+        .await
+        .unwrap();
+    assert!(page.is_empty());
+    assert_eq!(next, None, "a non-member cannot count the account's rows");
+
+    let (page, next) = store.list_for_observation(account, None, 5).await.unwrap();
+    assert_eq!(listed(&page), ids[..5].to_vec());
+    assert!(
+        page.iter()
+            .all(|p| p.payload.is_empty() && p.facts == json!({}) && p.signatures.is_empty())
+    );
+    assert_eq!(page[1].snapshot, json!({ "m": "other" }));
+    let (rest, next) = store
+        .list_for_observation(account, next.as_ref(), 5)
+        .await
+        .unwrap();
+    assert_eq!(listed(&rest), ids[5..].to_vec());
+    assert_eq!(next, None);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_list_stops_at_the_scan_bound_and_continues_after_it() {
+    use coordinator_core::proposals::store::LIST_SCAN_BOUND;
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    f.sql(&format!(
+        "INSERT INTO proposals (account_id, proposal_id, family, network, network_identity, \
+         proposer, proposer_kind, facts, snapshot, payload, representation_version, \
+         expires_at_ledger, created_at, created_at_ledger) \
+         SELECT '{}', 'bulk-' || lpad(n::text, 6, '0'), '{FAMILY}', '{NETWORK}', 'test', 'b', \
+         'ed25519', '{{}}'::jsonb, '{{\"m\": \"other\"}}'::jsonb, '{{}}', 1, 1000, \
+         now() - interval '1 hour', 1 FROM generate_series(1, {}) AS n",
+        f.account.account_id,
+        LIST_SCAN_BOUND + 5
+    ))
+    .await;
+    let mine = unique("p");
+    create_with(
+        &store,
+        &f,
+        &mine,
+        Expiry::Ledger(1_000),
+        Some(1),
+        "test",
+        json!({ "m": "me" }),
+    )
+    .await
+    .unwrap();
+    let account = &f.account.account_id;
+
+    let (page, next) = store
+        .list_visible(account, None, 10, shown_to("me"))
+        .await
+        .unwrap();
+    assert!(
+        page.is_empty(),
+        "the bound was reached before any visible row"
+    );
+    let next = next.expect("the scan continues where it stopped");
+    assert_eq!(next.id, format!("bulk-{LIST_SCAN_BOUND:06}"));
+    let (page, next) = store
+        .list_visible(account, Some(&next), 10, shown_to("me"))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.iter()
+            .map(|p| p.proposal_id.clone())
+            .collect::<Vec<_>>(),
+        vec![mine]
+    );
+    assert_eq!(next, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -618,6 +934,7 @@ async fn mixed_concurrent_joins_and_mutations_never_deadlock() {
                         &challenge,
                         &unique("client"),
                         json!({}),
+                        None,
                         &IssueLimits {
                             per_client: 64,
                             total: 100_000,
@@ -683,6 +1000,7 @@ async fn a_challenge_that_expires_during_verification_is_refused() {
         &challenge,
         &unique("client"),
         json!({}),
+        None,
         &IssueLimits {
             per_client: 64,
             total: 1_000_000,
@@ -738,6 +1056,7 @@ async fn the_global_challenge_cap_holds_across_clients() {
                     &challenge,
                     &unique("client"),
                     json!({}),
+                    None,
                     &IssueLimits { ..limits },
                 )
                 .await
@@ -755,6 +1074,95 @@ async fn the_global_challenge_cap_holds_across_clients() {
     assert_eq!(
         issued, 1,
         "six clients at once must not exceed a global capacity of one"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_sign_in_digest_is_found_until_its_challenge_is_consumed() {
+    let auth_pool = pool().await;
+    let auth = AuthStore::new(auth_pool.clone());
+    let limits = IssueLimits {
+        per_client: 64,
+        total: 1_000_000,
+    };
+    let challenge = challenge_for(&unique("digest"), 1_100, 300);
+    let digest = test_nonce(1_101);
+    auth.issue_challenge(
+        "evm",
+        &challenge,
+        &unique("client"),
+        json!({}),
+        Some(digest),
+        &limits,
+    )
+    .await
+    .unwrap();
+    let without = challenge_for(&unique("digest"), 1_102, 300);
+    auth.issue_challenge("evm", &without, &unique("client"), json!({}), None, &limits)
+        .await
+        .unwrap();
+    assert!(
+        auth.sign_in_digest_unconsumed("evm", &digest)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !auth
+            .sign_in_digest_unconsumed(FAMILY, &digest)
+            .await
+            .unwrap(),
+        "another family's challenge does not match"
+    );
+    assert!(
+        !auth
+            .sign_in_digest_unconsumed("evm", &test_nonce(1_103))
+            .await
+            .unwrap(),
+        "an unrelated digest does not match"
+    );
+    let mut conn = auth_pool.get().await.unwrap();
+    diesel::sql_query(format!(
+        "UPDATE challenges SET issued_at = now() - interval '600 seconds', \
+         expires_at = now() - interval '300 seconds' WHERE nonce = decode('{}', 'hex')",
+        hex::encode(challenge.nonce)
+    ))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert!(
+        auth.sign_in_digest_unconsumed("evm", &digest)
+            .await
+            .unwrap(),
+        "an expired challenge still matches: no replica's clock decides"
+    );
+    diesel::sql_query(format!(
+        "UPDATE challenges SET issued_at = now(), expires_at = now() + interval '300 seconds' \
+         WHERE nonce = decode('{}', 'hex')",
+        hex::encode(challenge.nonce)
+    ))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+
+    auth.commit_login(LoginCommit {
+        family: "evm",
+        challenge: &challenge,
+        signer_kind: "ecdsa",
+        presented_token_hash: None,
+        new_token_hash: session_digest(&unique("token")),
+        session_ttl: chrono::Duration::hours(1),
+        max_signers: 16,
+    })
+    .await
+    .unwrap();
+    assert!(
+        !auth
+            .sign_in_digest_unconsumed("evm", &digest)
+            .await
+            .unwrap(),
+        "a consumed challenge does not match"
     );
 }
 
@@ -806,4 +1214,402 @@ async fn a_session_that_expires_while_waiting_for_a_lock_cannot_write() {
         CommonError::AuthenticationFailed,
         "the session expired while the approval waited for the account lock"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_returning_an_existing_proposal_for_an_expired_session_deletes_nothing() {
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    let (expiring, existing) = (unique("p"), unique("p"));
+    for (id, expiry) in [(&expiring, 10), (&existing, 1_000)] {
+        create_with(
+            &store,
+            &f,
+            id,
+            Expiry::Ledger(expiry),
+            Some(1),
+            "test",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    }
+    f.sql(&format!(
+        "UPDATE sessions SET expires_at = now() + interval '1 second' WHERE token_hash = decode('{}', 'hex')",
+        hex::encode(session_digest(&f.token))
+    ))
+    .await;
+
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let pool = f.pool.clone();
+    let account_id = f.account.account_id.clone();
+    let holder = tokio::spawn(async move {
+        let mut conn = pool.get().await.unwrap();
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            async move {
+                diesel::sql_query(format!(
+                    "SELECT 1 FROM accounts WHERE account_id = '{account_id}' FOR UPDATE"
+                ))
+                .execute(conn)
+                .await?;
+                let _ = locked_tx.send(());
+                tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+                Ok(())
+            }
+            .scope_boxed()
+        })
+        .await
+        .unwrap();
+    });
+    locked_rx.await.unwrap();
+    // Judged at ledger 15, `expiring` has expired: the create deletes it,
+    // then finds `existing` and would return it.
+    let waited = create_with(
+        &store,
+        &f,
+        &existing,
+        Expiry::Ledger(1_000),
+        Some(15),
+        "test",
+        json!({}),
+    )
+    .await;
+    holder.await.unwrap();
+    assert_eq!(
+        waited.err(),
+        Some(CommonError::AuthenticationFailed),
+        "the session expired while the create waited for the account lock"
+    );
+    assert!(
+        ProposalStore::load(&store, &f.account.account_id, &expiring)
+            .await
+            .unwrap()
+            .is_some(),
+        "the refused create committed no delete"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn challenge_issuers_waiting_on_the_lock_leave_the_pool_to_other_work() {
+    let url = CredentialUrl::new(
+        std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("COORDINATOR_TEST_DATABASE_URL must be set; run scripts/test-postgres.sh"),
+    );
+    run_migrations(&url).await.unwrap();
+    // A pool of 2 gets one turn, so the issuers never hold the whole pool.
+    for max_size in [4, 2] {
+        let pool = build_pool(&url, max_size).unwrap();
+        let auth = AuthStore::new(pool.clone());
+
+        // Another process holds the issue lock, so every issuer has to wait.
+        let mut holder = coordinator_core::storage::connect(&url).await.unwrap();
+        diesel::sql_query(format!(
+            "SELECT pg_advisory_lock({})",
+            coordinator_core::auth::store::CHALLENGE_ISSUE_LOCK_KEY
+        ))
+        .execute(&mut holder)
+        .await
+        .unwrap();
+        let issuers: Vec<_> = (0..8u32)
+            .map(|i| {
+                let auth = auth.clone();
+                let challenge = challenge_for(&unique("queued"), 2_000 + i, 300);
+                tokio::spawn(async move {
+                    auth.issue_challenge(
+                        FAMILY,
+                        &challenge,
+                        &unique("client"),
+                        json!({}),
+                        None,
+                        &IssueLimits {
+                            per_client: 64,
+                            total: 1_000_000,
+                        },
+                    )
+                    .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let status = pool.status();
+        assert!(
+            status.size - status.available
+                <= coordinator_core::storage::locked_operations(max_size).challenges,
+            "only the issuers whose turn it is hold a connection: {status:?}"
+        );
+        assert!(
+            status.size - status.available <= max_size / 2,
+            "issuers hold at most half the pool: {status:?}"
+        );
+        let other_work = tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await;
+        assert!(
+            matches!(other_work, Ok(Ok(_))),
+            "other work still gets a connection from a pool of {max_size}"
+        );
+        drop(other_work);
+
+        diesel::sql_query(format!(
+            "SELECT pg_advisory_unlock({})",
+            coordinator_core::auth::store::CHALLENGE_ISSUE_LOCK_KEY
+        ))
+        .execute(&mut holder)
+        .await
+        .unwrap();
+        for issuer in issuers {
+            issuer.await.unwrap().unwrap();
+        }
+    }
+}
+
+fn test_url() -> CredentialUrl {
+    CredentialUrl::new(
+        std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("COORDINATOR_TEST_DATABASE_URL must be set; run scripts/test-postgres.sh"),
+    )
+}
+
+/// Both challenge issue locks, held by another connection until released.
+async fn hold_issue_locks(url: &CredentialUrl) -> diesel_async::AsyncPgConnection {
+    let mut holder = coordinator_core::storage::connect(url).await.unwrap();
+    for key in issue_lock_keys() {
+        diesel::sql_query(format!("SELECT pg_advisory_lock({key})"))
+            .execute(&mut holder)
+            .await
+            .unwrap();
+    }
+    holder
+}
+
+async fn release_issue_locks(holder: &mut diesel_async::AsyncPgConnection) {
+    for key in issue_lock_keys() {
+        diesel::sql_query(format!("SELECT pg_advisory_unlock({key})"))
+            .execute(holder)
+            .await
+            .unwrap();
+    }
+}
+
+fn issue_lock_keys() -> [i64; 2] {
+    [
+        coordinator_core::auth::store::CHALLENGE_ISSUE_LOCK_KEY,
+        coordinator_core::sweep::lock_key(coordinator_core::operator::store::CHALLENGE_LOCK_NAME),
+    ]
+}
+
+const OPEN_LIMITS: IssueLimits = IssueLimits {
+    per_client: 64,
+    total: 1_000_000,
+};
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn both_issuance_gates_full_leave_a_connection_in_a_pool_of_four() {
+    let url = test_url();
+    run_migrations(&url).await.unwrap();
+    let pool = build_pool(&url, 4).unwrap();
+    let gates = coordinator_core::storage::IssuingGates::new(&pool);
+    let auth = AuthStore::with_gates(pool.clone(), &gates);
+    let operator =
+        coordinator_core::operator::store::OperatorStore::with_gates(pool.clone(), &gates);
+
+    let mut holder = hold_issue_locks(&url).await;
+    let mut issuers = Vec::new();
+    for i in 0..6u32 {
+        let auth = auth.clone();
+        let challenge = challenge_for(&unique("both"), 3_000 + i, 300);
+        issuers.push(tokio::spawn(async move {
+            auth.issue_challenge(
+                FAMILY,
+                &challenge,
+                &unique("client"),
+                json!({}),
+                None,
+                &OPEN_LIMITS,
+            )
+            .await
+        }));
+        let operator = operator.clone();
+        let nonce = test_nonce(3_100 + i);
+        issuers.push(tokio::spawn(async move {
+            let now = Utc::now();
+            operator
+                .issue_challenge(
+                    &operator_key(),
+                    &unique("client"),
+                    nonce,
+                    now,
+                    now + chrono::Duration::seconds(300),
+                )
+                .await
+        }));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        gates.challenges.available_permits(),
+        0,
+        "every challenge turn is taken"
+    );
+    assert_eq!(
+        gates.operator.available_permits(),
+        0,
+        "every operator turn is taken"
+    );
+    let other_work = tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await;
+    assert!(
+        matches!(other_work, Ok(Ok(_))),
+        "other work still gets a connection while both gates wait on their locks: {:?}",
+        pool.status()
+    );
+    drop(other_work);
+
+    release_issue_locks(&mut holder).await;
+    for issuer in issuers {
+        issuer.await.unwrap().unwrap();
+    }
+}
+
+#[derive(diesel::QueryableByName)]
+struct Rows {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    n: i64,
+}
+
+async fn rows_with_nonce(pool: &PgPool, table: &str, nonce: &[u8; 32]) -> i64 {
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query(format!(
+        "SELECT count(*) AS n FROM {table} WHERE nonce = $1"
+    ))
+    .bind::<diesel::sql_types::Bytea, _>(nonce.to_vec())
+    .get_result::<Rows>(&mut conn)
+    .await
+    .unwrap()
+    .n
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn an_issuance_whose_deadline_passes_while_it_waits_for_the_lock_inserts_nothing() {
+    let url = test_url();
+    let pool = pool().await;
+    let auth = AuthStore::new(pool.clone());
+    let operator = coordinator_core::operator::store::OperatorStore::new(pool.clone());
+
+    let mut holder = hold_issue_locks(&url).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    let challenge = challenge_for(&unique("deadline"), 4_000, 300);
+    let family_nonce = challenge.nonce;
+    let family = tokio::spawn(coordinator_network_api::pool::within_request(
+        deadline,
+        async move {
+            auth.issue_challenge(
+                FAMILY,
+                &challenge,
+                &unique("client"),
+                json!({}),
+                None,
+                &OPEN_LIMITS,
+            )
+            .await
+        },
+    ));
+    let operator_nonce = test_nonce(4_001);
+    let operator = tokio::spawn(coordinator_network_api::pool::within_request(
+        deadline,
+        async move {
+            let now = Utc::now();
+            operator
+                .issue_challenge(
+                    &operator_key(),
+                    &unique("client"),
+                    operator_nonce,
+                    now,
+                    now + chrono::Duration::seconds(300),
+                )
+                .await
+        },
+    ));
+    // Both hold a connection and wait on their lock past the deadline.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    release_issue_locks(&mut holder).await;
+
+    for (store, outcome) in [
+        ("family", family.await.unwrap()),
+        ("operator", operator.await.unwrap()),
+    ] {
+        match outcome {
+            Err(CommonError::StorageError { detail }) => assert!(
+                detail.contains(coordinator_core::storage::DEADLINE_PASSED_AT_LOCK),
+                "{store}: {detail}"
+            ),
+            other => panic!("{store}: a challenge was issued after the deadline: {other:?}"),
+        }
+    }
+    assert_eq!(rows_with_nonce(&pool, "challenges", &family_nonce).await, 0);
+    assert_eq!(
+        rows_with_nonce(&pool, "operator_challenges", &operator_nonce).await,
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_refuses_an_id_stored_under_another_network_identity() {
+    use coordinator_core::storage::schema::{proposal_signatures, proposals};
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    let id = unique("p");
+    let stored = |pool: PgPool, account: String, id: String| async move {
+        let mut conn = pool.get().await.unwrap();
+        proposals::table
+            .inner_join(proposal_signatures::table)
+            .filter(proposals::account_id.eq(account))
+            .filter(proposals::proposal_id.eq(id))
+            .select((
+                proposals::instance_id,
+                proposals::network_identity,
+                proposals::payload,
+                proposals::created_at,
+                proposal_signatures::signer_id,
+            ))
+            .load::<(i64, String, String, chrono::DateTime<Utc>, String)>(&mut conn)
+            .await
+            .unwrap()
+    };
+
+    let first = store
+        .create(&f.guard("a"), &f.account, "ed25519", admission(&id, "a"))
+        .await
+        .unwrap()
+        .0;
+    assert!(matches!(first, CreateOutcome::Created(_)));
+    let before = stored(f.pool.clone(), f.account.account_id.clone(), id.clone()).await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].1, "test");
+
+    let mut elsewhere = admission(&id, "a");
+    elsewhere.network_identity = "another".into();
+    let refused = store
+        .create(&f.guard("a"), &f.account, "ed25519", elsewhere)
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(CommonError::ProposalNetworkConflict),
+        "a row of another network identity is neither returned nor replaced"
+    );
+    assert_eq!(
+        stored(f.pool.clone(), f.account.account_id.clone(), id.clone()).await,
+        before,
+        "the row of the other identity is kept unchanged"
+    );
+}
+
+/// A well-formed operator public key, distinct per call.
+fn operator_key() -> String {
+    format!(
+        "{:032x}{:032x}",
+        std::process::id(),
+        UNIQUE.fetch_add(1, Ordering::Relaxed)
+    )
 }

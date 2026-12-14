@@ -24,7 +24,10 @@ count|crates/core/src/operator/store.rs|.select(accounts::paused_at)|1
 count|crates/*/src|insert_into(proposals::table|1
 count|crates/*/src|insert_into(proposal_signatures::table|1
 count|crates/*/src|insert_signature(|3
-count|crates/*/src|diesel::delete(same_id|2
+# CreateCount deletes the account's expired rows (any id) before the count
+count|crates/*/src|diesel::delete(current_rows.filter(proposals::expires_at_|2
+order|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|let current_rows = proposals::table
+order|crates/core/src/proposals/store.rs|let current_rows = proposals::table|let active: i64 = counted.count().get_result(conn).await?;
 count|crates/*/src|delete(proposals::table|2
 count|crates/*/src|delete(proposal_signatures|0
 count|crates/*/src|DELETE FROM proposal|1

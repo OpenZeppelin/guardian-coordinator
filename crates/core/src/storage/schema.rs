@@ -80,6 +80,7 @@ diesel::table! {
         issued_at -> Timestamptz,
         expires_at -> Timestamptz,
         consumed_at -> Nullable<Timestamptz>,
+        sign_in_digest -> Nullable<Bytea>,
     }
 }
 

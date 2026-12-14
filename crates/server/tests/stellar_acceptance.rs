@@ -222,6 +222,18 @@ impl Account {
         )
         .await
     }
+
+    /// One list page of `limit`, from `cursor` when given.
+    async fn page(&self, limit: u32, cursor: Option<&str>, cookie: &str) -> Reply {
+        let from = cursor.map(|c| format!("&cursor={c}")).unwrap_or_default();
+        let path = format!(
+            "/stellar/proposals?account_id={}&limit={limit}{from}",
+            self.id()
+        );
+        let reply = get(&self.base, &path, cookie).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply
+    }
 }
 
 fn ed25519_verifier() -> ContractAddress {
@@ -1078,6 +1090,59 @@ async fn a_repeated_create_returns_the_stored_proposal() {
 
 #[tokio::test]
 #[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_create_of_an_id_stored_under_another_network_identity_is_refused() {
+    use diesel_async::RunQueryDsl;
+    let base = start().await;
+    let a = key(0x44);
+    let ca = session(&base, &a).await;
+    let account = Account::fixture(&base, "STELLAR_LOCAL_ACCOUNT");
+    assert_eq!(
+        account.register(&a.signer_id, &ca).await.status,
+        StatusCode::OK
+    );
+    let facts = opaque_facts().await;
+    let id = id_of(&account.create_as(&a, &ca, 0, &facts).await);
+
+    // As if the network had been configured with another passphrase when the
+    // proposal was stored.
+    let url = coordinator_core::secret::CredentialUrl::new(env("COORDINATOR_TEST_DATABASE_URL"));
+    let pool = coordinator_core::storage::build_pool(&url, 1).unwrap();
+    let mut conn = pool.get().await.unwrap();
+    let moved = diesel::sql_query(
+        "UPDATE proposals SET network_identity = 'another' \
+         WHERE account_id = $1 AND proposal_id = $2",
+    )
+    .bind::<diesel::sql_types::Text, _>(account.id())
+    .bind::<diesel::sql_types::Text, _>(&id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(moved, 1);
+    assert_code(
+        &account.get(&id, &ca).await,
+        StatusCode::NOT_FOUND,
+        "proposal_not_found",
+    );
+
+    assert_code(
+        &account.create_as(&a, &ca, 0, &facts).await,
+        StatusCode::CONFLICT,
+        "proposal_network_conflict",
+    );
+    let kept = diesel::sql_query(
+        "SELECT 1 FROM proposals \
+         WHERE account_id = $1 AND proposal_id = $2 AND network_identity = 'another'",
+    )
+    .bind::<diesel::sql_types::Text, _>(account.id())
+    .bind::<diesel::sql_types::Text, _>(&id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(kept, 1, "the row of the other identity is kept");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
 async fn list_shows_only_proposals_on_the_signers_rules() {
     let base = start().await;
     let t = two_rule_account(&base).await;
@@ -1120,6 +1185,100 @@ async fn list_shows_only_proposals_on_the_signers_rules() {
         StatusCode::NOT_FOUND,
         "proposal_not_found",
     );
+}
+
+/// A page counts only proposals the session can see, so a member's page of
+/// one skips proposals on other rules, and its cursor appears only when
+/// another visible proposal follows.
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_members_pages_skip_proposals_of_other_snapshots() {
+    let base = start().await;
+    let t = two_rule_account(&base).await;
+    let ca = session(&base, &t.a).await;
+    let cc = session(&base, &t.c).await;
+    let reply = passkey_login(&base, &t.b, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let cb = token_of(&reply.set_cookie.unwrap());
+    for (signer, cookie) in [(&t.a.signer_id, &ca), (&t.b.signer_id, &cb)] {
+        let registered = t.account.register(signer, cookie).await;
+        assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    }
+    let first = id_of(
+        &t.account
+            .create_as(&t.c, &cc, 0, &opaque_facts().await)
+            .await,
+    );
+    let facts = opaque_facts().await;
+    let on_one = id_of(
+        &t.account
+            .create(
+                &t.b.signer_id,
+                &cb,
+                1,
+                &facts,
+                webauthn(t.b.assert(&facts.digest)),
+            )
+            .await,
+    );
+    let last = id_of(
+        &t.account
+            .create_as(&t.c, &cc, 0, &opaque_facts().await)
+            .await,
+    );
+
+    let page = t.account.page(1, None, &cb).await;
+    assert_eq!(listed_ids(&page), vec![on_one]);
+    assert_eq!(
+        page.body["next_cursor"],
+        Value::Null,
+        "proposals on rule 0 neither fill the page nor add a cursor"
+    );
+
+    let page = t.account.page(1, None, &ca).await;
+    assert_eq!(listed_ids(&page), vec![first]);
+    let cursor = page.body["next_cursor"]
+        .as_str()
+        .expect("another proposal on rule 0 follows")
+        .to_owned();
+    let page = t.account.page(1, Some(&cursor), &ca).await;
+    assert_eq!(
+        listed_ids(&page),
+        vec![last],
+        "the rule 1 proposal is skipped"
+    );
+    assert_eq!(page.body["next_cursor"], Value::Null);
+}
+
+/// A session that is a member of none of the account's proposals gets one
+/// empty page with a null cursor, however many proposals the account holds,
+/// so it cannot count them by paging.
+#[tokio::test]
+#[ignore = "needs Postgres and a local Stellar network: scripts/test-e2e.sh"]
+async fn a_non_member_pages_nothing_and_gets_a_null_cursor() {
+    let base = start().await;
+    let (a, outsider) = (key(0x44), key(0x46));
+    let ca = session(&base, &a).await;
+    let co = session(&base, &outsider).await;
+    let account = Account::fixture(&base, "STELLAR_LOCAL_ACCOUNT");
+    assert_eq!(
+        account.register(&a.signer_id, &ca).await.status,
+        StatusCode::OK
+    );
+    for _ in 0..2 {
+        id_of(&account.create_as(&a, &ca, 0, &opaque_facts().await).await);
+    }
+    for limit in [1, 100] {
+        let page = account.page(limit, None, &co).await;
+        assert_eq!(
+            page.body,
+            json!({ "proposals": [], "next_cursor": null }),
+            "limit {limit}"
+        );
+    }
+    let page = account.page(1, None, &ca).await;
+    assert_eq!(listed_ids(&page).len(), 1);
+    assert!(page.body["next_cursor"].is_string(), "the member pages on");
 }
 
 #[tokio::test]

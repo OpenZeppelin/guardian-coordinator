@@ -321,6 +321,14 @@ impl Network for EvmFamily {
         })
     }
 
+    /// A sign-in proof and an approval are both ECDSA over a 32-byte digest,
+    /// and a create states its `user_op_hash`; without this a proposer could
+    /// state a co-signer's session digest and log in with their approval.
+    fn sign_in_digest(&self, challenge: &Challenge) -> Result<Option<[u8; 32]>, EvmError> {
+        let wallet = self.parse_login_signer(&challenge.signer_id)?;
+        Ok(Some(session_message(challenge, wallet)?.digest()))
+    }
+
     fn decode_login_proof(
         &self,
         _network: &str,
@@ -679,6 +687,16 @@ impl Proposals for EvmFamily {
         })
     }
 
+    fn approval_digest(&self, facts: &Facts) -> Option<[u8; 32]> {
+        parse_hash(&facts.user_op_hash)
+    }
+
+    fn approval_digest_is_sign_in(&self) -> EvmError {
+        EvmError::InvalidProposal {
+            reason: "user_op_hash_is_sign_in",
+        }
+    }
+
     async fn verify_approval(
         &self,
         proposal: &Stored<Self>,
@@ -892,6 +910,65 @@ mod tests {
         assert_eq!(error.code(), "authentication_failed");
         assert_eq!(error.status().as_u16(), 401);
         assert!(error.meta().get("session_network").is_none());
+    }
+
+    #[test]
+    fn the_reported_sign_in_digest_is_what_a_login_proof_signs() {
+        use coordinator_network_api::WireError;
+
+        let family = EvmFamily::new(EvmConfig::default()).unwrap();
+        let key = SigningKey::from_slice(&[0x44; 32]).unwrap();
+        let wallet = address_of(key.verifying_key());
+        let challenge = Challenge {
+            deployment_id: "coordinator.local".into(),
+            network: "31337".into(),
+            signer_id: format_address(&wallet),
+            nonce: [7; 32],
+            issued_at: 1_700_000_000,
+            expires_at: 1_700_000_300,
+        };
+        let digest = family.sign_in_digest(&challenge).unwrap().unwrap();
+        let (signature, recovery) = key.sign_prehash_recoverable(&digest).unwrap();
+        let mut proof = [0u8; 65];
+        proof[..64].copy_from_slice(&signature.to_bytes());
+        proof[64] = recovery.to_byte() + 27;
+        family
+            .verify_login_proof(&challenge, &wallet, &proof)
+            .unwrap();
+
+        // The same signature is a valid approval of a proposal stating this
+        // digest as its hash, which is why create looks the digest up.
+        let user_op_hash = format!("0x{}", hex::encode(digest));
+        let actor = Actor {
+            signer_id: challenge.signer_id.clone(),
+            signer_kind: SIGNER_KIND.into(),
+        };
+        approval(
+            &actor,
+            &digest,
+            &ProofInput {
+                kind: SIGNER_KIND.into(),
+                value: format!("0x{}", hex::encode(proof)),
+            },
+        )
+        .unwrap();
+        let facts = Facts {
+            validator: format_address(&[1; 20]),
+            user_op_hash,
+            nonce: "0".into(),
+            expires_at_ms: 0,
+        };
+        assert_eq!(family.approval_digest(&facts), Some(digest));
+
+        let refused = family.approval_digest_is_sign_in();
+        assert_eq!(refused.code(), "invalid_evm_proposal");
+        assert_eq!(refused.meta()["reason"], "user_op_hash_is_sign_in");
+
+        let other = Challenge {
+            nonce: [8; 32],
+            ..challenge
+        };
+        assert_ne!(family.sign_in_digest(&other).unwrap(), Some(digest));
     }
 
     #[test]

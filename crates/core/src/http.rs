@@ -220,6 +220,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
@@ -301,6 +302,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap_or(Value::Null);
@@ -408,5 +410,16 @@ mod tests {
         let (status, body) = call(Request::get("/nope").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_envelope(&body, "not_found");
+    }
+
+    #[tokio::test]
+    async fn the_fallbacks_are_no_store() {
+        for request in [
+            Request::get("/nope").body(Body::empty()).unwrap(),
+            Request::get("/echo").body(Body::empty()).unwrap(),
+        ] {
+            let response = app().oneshot(request).await.unwrap();
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
     }
 }

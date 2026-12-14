@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 pub use coordinator_network_api::error::{COMMON_ERROR_CODES, CommonError, WireError};
 use serde::Serialize;
@@ -56,6 +56,13 @@ impl IntoResponse for ApiError {
             Some(secs) => (status, [("Retry-After", secs.to_string())], body).into_response(),
             None => (status, body).into_response(),
         };
+        // Every error, wherever it is answered (the timeout and panic
+        // answers in `http::bounded` and the 404 and 405 fallbacks sit outside
+        // the routers' `no_store_layer`), says something about one request
+        // at one moment, so no copy may be kept.
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
             .extensions_mut()
             .insert(crate::metrics::ErrorCode(self.0.code()));
@@ -105,6 +112,23 @@ mod tests {
         .into_response();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(response.headers()["Retry-After"], "7");
+    }
+
+    #[test]
+    fn every_error_response_is_no_store() {
+        for variant in samples().into_iter().chain([
+            CommonError::RequestTimeout,
+            CommonError::InternalError,
+            CommonError::RouteNotFound,
+            CommonError::MethodNotAllowed,
+        ]) {
+            let response = ApiError::from(variant.clone()).into_response();
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "no-store",
+                "{variant:?}"
+            );
+        }
     }
 
     #[test]

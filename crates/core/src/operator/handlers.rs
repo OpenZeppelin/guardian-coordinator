@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::cookie::{clear_cookie, read_cookie, set_cookie};
-use crate::auth::handlers::{ClientKey, SuccessResponse, client_key_layer, no_store};
+use crate::auth::handlers::{
+    ClientKey, SuccessResponse, client_key_layer, no_store, no_store_layer,
+};
 use crate::cursor;
 use crate::error::ApiError;
 use crate::extract::{ApiJson, ApiPath, ApiQuery};
@@ -252,9 +254,14 @@ async fn verify_login(
     ApiJson(body): ApiJson<VerifyRequest>,
 ) -> Result<Response, ApiError> {
     let key = parse_key(&body.public_key)?;
+    // Before the challenge lookup, unlike family verify: only listed keys
+    // have stored challenges, so a limit applied after it would answer 429
+    // for listed keys alone and tell a caller which keys are operators. So
+    // any well-formed key is counted, and the limiter is operator verify's
+    // own: a flood of made-up keys cannot evict family verify windows.
     state
         .limits
-        .check_verify(&client, "operator", "operator", &body.public_key)?;
+        .check_operator_verify(&client, &body.public_key)?;
     let nonce: [u8; 32] = parse_hex(&body.nonce, "nonce")?;
     let signature: [u8; 64] = parse_hex(&body.signature, "signature")?;
     let (stored_key, issued_at, expires_at) = state
@@ -563,6 +570,7 @@ pub fn router(state: OperatorState) -> Router {
             state.limits.clone(),
             address_limit_layer,
         ))
+        .layer(axum::middleware::from_fn(no_store_layer))
         .layer(axum::middleware::from_fn(client_key_layer))
         .with_state(state)
 }
@@ -570,6 +578,44 @@ pub fn router(state: OperatorState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn errors_and_rate_limit_refusals_are_not_cached() {
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        let pool = crate::storage::build_pool(
+            &crate::secret::CredentialUrl::new("postgres://u:p@127.0.0.1:9/none".into()),
+            1,
+        )
+        .unwrap();
+        let app = router(OperatorState {
+            store: OperatorStore::new(pool),
+            config: Arc::new(OperatorConfig {
+                allowlist_path: PathBuf::from("/nonexistent"),
+                origins: Vec::new(),
+                session_ttl: chrono::Duration::hours(1),
+                secure_cookies: false,
+                deployment_id: "test".into(),
+            }),
+            limits: Arc::new(RateLimits::new(crate::limits::RateLimitConfig {
+                burst_per_sec: 1,
+                ..crate::limits::RateLimitConfig::default()
+            })),
+        });
+        let get = || {
+            axum::http::Request::get("/operator/session")
+                .header("x-forwarded-for", "203.0.113.9")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let unauthenticated = app.clone().oneshot(get()).await.unwrap();
+        let limited = app.oneshot(get()).await.unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        for response in [unauthenticated, limited] {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+    }
 
     #[test]
     fn origins_are_exact_and_never_wildcards() {

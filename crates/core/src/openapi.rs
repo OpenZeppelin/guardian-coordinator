@@ -179,9 +179,11 @@ pub fn family_openapi<N: Proposals>(version: &str) -> OpenApi {
                     ]))
                     .description(Some(
                         "Pass as `cursor` for the next page; null on the last page. \
-                         Opaque and bound to the account. Pages count stored rows, \
-                         including expired ones not yet removed, so a page can be \
-                         short or empty while more follow: read until null.",
+                         Opaque and bound to the account. Pages count the proposals \
+                         the session can see; inactive ones are deleted and left \
+                         out, and one request reads a bounded number of stored \
+                         rows, so a page can be short or empty while more follow: \
+                         read until null.",
                     ))
                     .into(),
                 true,

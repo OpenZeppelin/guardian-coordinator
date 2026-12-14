@@ -406,8 +406,10 @@ pub async fn build_app(config: AppConfig) -> Result<Router, String> {
     )?;
     let ready = ready_router(pool.clone());
     let refresher_pool = pool.clone();
-    let store = AuthStore::new(pool.clone());
-    let operator_store = OperatorStore::new(pool.clone());
+    // Both stores issue challenges on this pool, so they share one budget.
+    let gates = coordinator_core::storage::IssuingGates::new(&pool);
+    let store = AuthStore::with_gates(pool.clone(), &gates);
+    let operator_store = OperatorStore::with_gates(pool.clone(), &gates);
     let columns = encryption::prepare(&pool, config.storage_encryption).await?;
     if columns.is_enabled() {
         tracing::info!("sensitive columns are encrypted at rest");

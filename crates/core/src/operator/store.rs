@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use coordinator_network_api::CommonError;
 use diesel::prelude::*;
@@ -5,6 +7,7 @@ use diesel_async::scoped_futures::ScopedFutureExt;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 
 use crate::cursor::Position;
@@ -154,6 +157,8 @@ pub struct PauseOutcome {
 #[derive(Clone)]
 pub struct OperatorStore {
     pool: PgPool,
+    /// Issuers queue here, not on the lock: `storage::acquire_locked`.
+    issuing: Arc<Semaphore>,
 }
 
 async fn audit(
@@ -187,8 +192,18 @@ fn count_action(action: Action) {
 }
 
 impl OperatorStore {
+    /// A store alone on its pool. Stores sharing a pool take their gates
+    /// from one `IssuingGates` (`with_gates`).
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        let gates = crate::storage::IssuingGates::new(&pool);
+        Self::with_gates(pool, &gates)
+    }
+
+    pub fn with_gates(pool: PgPool, gates: &crate::storage::IssuingGates) -> Self {
+        Self {
+            issuing: gates.operator.clone(),
+            pool,
+        }
     }
 
     async fn conn(
@@ -214,13 +229,23 @@ impl OperatorStore {
         issued_at: DateTime<Utc>,
         expires_at: DateTime<Utc>,
     ) -> Result<(), CommonError> {
-        let (mut conn, _timer) = self.conn("issue_challenge").await?;
+        let (_turn, mut conn, _timer) = crate::storage::acquire_locked(
+            &self.pool,
+            &self.issuing,
+            "operator",
+            "issue_challenge",
+        )
+        .await
+        .map_err(storage)?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
                 diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
                     .bind::<diesel::sql_types::BigInt, _>(lock_key(CHALLENGE_LOCK_NAME))
                     .execute(conn)
                     .await?;
+                if crate::storage::request_deadline_passed() {
+                    return Err(TxError(storage(crate::storage::DEADLINE_PASSED_AT_LOCK)));
+                }
                 let open = || {
                     operator_challenges::table
                         .filter(operator_challenges::consumed_at.is_null())

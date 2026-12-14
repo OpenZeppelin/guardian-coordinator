@@ -163,6 +163,20 @@ enabled families explicitly, each behind a Cargo feature. Adding one:
 - **Challenges** are single-use, expire after 300 seconds, and are bounded per
   client address (IPv6 by /64) and in total. An unexpired challenge is never
   evicted.
+- **Sign-in and approvals stay apart.** On EVM a sign-in proof and an
+  approval are both ECDSA over a 32-byte digest, and a create states its
+  `user_op_hash` instead of the server deriving it. Each EVM challenge stores
+  its EIP-712 session digest, and a create whose `user_op_hash` equals the
+  digest of an unconsumed challenge is `invalid_evm_proposal`
+  (`user_op_hash_is_sign_in`), so a co-signer's approval cannot log in as
+  them. An expired challenge keeps blocking its digest until the sweep
+  deletes it, so no replica's clock decides when the check stops. The digest
+  depends on a nonce drawn at issue, so its challenge always exists before a
+  create can name it, and approvals sign the hash create stored: checking at
+  create suffices. This is a backstop; clients recompute the hash from the
+  user operation before signing. It covers one deployment's
+  challenges only. Stellar's sign-in and approval formats differ, so it stores
+  no digest.
 
 `models/session-auth` is a TLA+ model of join, rotation and revocation; CI
 checks it, and broken variants fail their invariants.
@@ -173,18 +187,33 @@ checks it, and broken variants fail their invariants.
   digest. A create for an existing id returns the stored proposal to a member
   and does not store the request's signature; create never merges signatures.
   A create with the same id and a different payload is
-  `409 proposal_payload_conflict`.
+  `409 proposal_payload_conflict`. A create whose id is stored under another
+  network identity (the network's passphrase or chain id was configured
+  differently when it was created) is `409 proposal_network_conflict`: every
+  read under the current identity treats that row as absent, so it is never
+  returned, and it is kept unchanged.
 - **Instances.** Each insertion gets an internal `instance_id`; signatures
   reference it. An approval checked against a deleted instance cannot attach to
   a recreated one.
 - **Admission.** Creates for one account serialize on the account row, so no
   concurrent create passes the per-account cap. Returning an existing proposal
-  takes no slot.
+  takes no slot. Before counting, a create deletes the account's expired
+  proposals (those of the network identity in use, as the sweep does), so
+  short-lived proposals cannot pile up outside the cap until the sweep.
 - **Pause and revocation** are ordered against mutations by the same locks. A
   committed pause blocks later mutations; it cannot revoke signatures already
   collected or stop on-chain submission.
 - **Lists** are paged with a sealed cursor; clients read until `next_cursor`
-  is null.
+  is null. A page counts only proposals the session is a member of: rows
+  are read without facts and payloads, filtered by their signer snapshot,
+  and only the visible ones are read in full and observed. The cursor
+  follows the last
+  proposal returned, and only when another visible one follows. One
+  request reads at most 1000 rows (`LIST_SCAN_BOUND`); a scan that reaches it
+  returns what it found with a cursor to go on. So on an account of up to
+  1000 stored rows a non-member gets one empty page and cannot count its
+  proposals; on a larger one it gets empty pages with cursors and, following
+  them, learns the row count to within 1000.
 
 `models/proposal-lifecycle` is a TLA+ model of create (with the cap), approve,
 cancel, lazy deletion and pause racing with chain events; CI checks it, and
@@ -210,7 +239,7 @@ row that expired meanwhile as still active, which errs toward the cap.
 | Initial login | with no cookie: consume the challenge and create the session with its signer |
 | Logout | lock the session, recheck its token, remove the signer or revoke |
 | Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
-| Create | recheck session and pause; lock the account; return an existing proposal before the cap; insert the instance and first signature together |
+| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; insert the instance and first signature together |
 | Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
 | Cancel | recheck session, pause and proposer; delete the loaded instance |
 | Lifecycle deletion | delete only the observed instance, on sufficient evidence |
@@ -285,7 +314,7 @@ affects.
 | Spec | Coordinator |
 |---|---|
 | SESS-6, SESS-11, SESS-16 | A verify with a stale session cookie answers `409 session_changed` without replacing the cookie; logout always answers 200 and clears the cookie (Sessions above) |
-| PROP-22 | Lists are paged (`limit`, sealed `cursor`, `next_cursor`); pages count stored rows, so a client reads until `next_cursor` is null |
+| PROP-22 | Lists are paged (`limit`, sealed `cursor`, `next_cursor`); pages count the proposals visible to the session, and a client reads until `next_cursor` is null, because inactive proposals are deleted and left out of a page and one request reads at most 1000 stored rows |
 | PROP-17 | A default cap of 100 active proposals per account; a create at the cap first removes executed and expired proposals |
 | REG-4, LIM-9, STATUS-4 | For account code listed in `account_wasm_hashes`, registration reads rules from contract storage, ids up to 1000, not only 0 to 31; `/status` lists the hashes |
 | REG-3 | `stellar_account_code_unsupported` with reason `too_many_rules` when listed code has rule ids past 1000 |
@@ -293,11 +322,13 @@ affects.
 | ERR-1 | `404 not_found` for a path that is no operation; every rejected body is `400 invalid_input`, including a wrong `Content-Type` |
 | PROP read and approve errors | A non-member gets `404 proposal_not_found`, not `403 signer_not_authorized`, so proposal ids cannot be probed |
 | PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
+| PROP-3, create after a network reconfiguration | `409 proposal_network_conflict` when a create names an id stored under another network identity, instead of returning a proposal that every read then treats as absent |
 | LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset) |
 | Error codes | The common `session_signer_limit` replaces `stellar_session_signer_limit` once the spec adopts it; until then Stellar keeps the spec's code |
 | STATUS-2 | `GET /status` reports each family under `domains.<family>`, without Guardian's `environment` and `sessions` |
 | CHAIN-11, Table 6-2 | A delegated create reads the classic account and nonce in a separate call after the signature check, keeping PROP-19's error order at the cost of one call |
 | NET-7 | An RPC URL that answers an HTTP 4xx (for example an expired API key) or a malformed 200 also moves the read to the next URL; a well-formed answer never falls back |
+| LIM-17 | Verify counts against the per (client address, network, signer id) limit only when its nonce names an open challenge for that network and signer; any other verify is refused `401 authentication_failed` without being counted, so it cannot add limiter keys for signers nobody asked to log in. Such a request stops at the challenge lookup, before the proof check and the chain read the limit protects, so leaving it uncounted costs nothing the limit bounds |
 | Session message format | The login message names no web origin (Known limitations) |
 
 ## Known limitations

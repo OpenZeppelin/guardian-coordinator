@@ -45,7 +45,9 @@ impl<N: Network> Clone for FamilyState<N> {
 pub struct ClientKey(pub String);
 
 pub fn client_key(ip: Option<IpAddr>) -> ClientKey {
-    ClientKey(match ip {
+    // An IPv4-mapped address (::ffff:a.b.c.d) is an IPv4 client; keyed by its
+    // /64, every such client would share the key 0:0:0:0::/64.
+    ClientKey(match ip.map(|ip| ip.to_canonical()) {
         Some(IpAddr::V6(v6)) => {
             let s = v6.segments();
             format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
@@ -130,6 +132,12 @@ pub fn no_store(mut response: Response) -> Response {
     response
 }
 
+/// Marks every response `no-store`, errors and rejections included: these
+/// routes answer about one session or login, and no copy may be kept.
+pub async fn no_store_layer(request: Request, next: Next) -> Response {
+    no_store(next.run(request).await)
+}
+
 async fn challenge<N: Network>(
     State(state): State<FamilyState<N>>,
     Extension(client): Extension<ClientKey>,
@@ -150,6 +158,7 @@ async fn challenge<N: Network>(
     let payload = serde_json::to_value(&view).map_err(|e| CommonError::StorageError {
         detail: e.to_string(),
     })?;
+    let sign_in_digest = state.network.sign_in_digest(&challenge)?;
     state
         .store
         .issue_challenge(
@@ -157,6 +166,7 @@ async fn challenge<N: Network>(
             &challenge,
             &client.0,
             payload,
+            sign_in_digest,
             &IssueLimits {
                 per_client: state.config.max_open_challenges_per_client,
                 total: state.config.max_open_challenges_total,
@@ -174,12 +184,6 @@ async fn verify<N: Network>(
 ) -> Result<Response, ApiError> {
     state.network.check_network(&body.network)?;
     let signer = state.network.parse_login_signer(&body.signer_id)?;
-    state.limits.check_verify(
-        &client,
-        N::FAMILY,
-        &body.network,
-        &state.network.signer_id(&signer),
-    )?;
     let nonce = parse_nonce(&body.nonce)?;
     let proof = state
         .network
@@ -195,6 +199,12 @@ async fn verify<N: Network>(
     if network != body.network || stored_signer != signer_id {
         return Err(CommonError::AuthenticationFailed.into());
     }
+    // Limited only once an open challenge names this network and signer, so
+    // a request cannot add a limiter key for a signer nobody asked to log in,
+    // and still before the proof check and the chain read it bounds.
+    state
+        .limits
+        .check_verify(&client, N::FAMILY, &network, &signer_id)?;
     let challenge = Challenge {
         deployment_id: state.config.deployment_id.clone(),
         network,
@@ -314,4 +324,23 @@ pub fn routes<N: Network>() -> Router<FamilyState<N>> {
         .route(&format!("/{family}/auth/challenge"), post(challenge::<N>))
         .route(&format!("/{family}/auth/verify"), post(verify::<N>))
         .route(&format!("/{family}/auth/logout"), post(logout::<N>))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_of(ip: &str) -> String {
+        client_key(Some(ip.parse().unwrap())).0
+    }
+
+    #[test]
+    fn ipv6_clients_are_keyed_by_their_64_and_mapped_ipv4_by_the_address() {
+        assert_eq!(key_of("203.0.113.9"), "203.0.113.9");
+        assert_eq!(key_of("::ffff:203.0.113.9"), "203.0.113.9");
+        assert_ne!(key_of("::ffff:203.0.113.9"), key_of("::ffff:203.0.113.10"));
+        assert_eq!(key_of("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+        assert_eq!(key_of("2001:db8:1:2::9"), "2001:db8:1:2::/64");
+        assert_eq!(client_key(None).0, "unknown");
+    }
 }

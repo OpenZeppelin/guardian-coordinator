@@ -25,7 +25,55 @@ use it.
   rate limits from Cloudflare's `CF-Connecting-IP`, for a server behind
   Cloudflare whose load balancer admits only Cloudflare's ranges. Unset, the
   rightmost `X-Forwarded-For` entry is used, as before.
+- A full rate-limit table no longer answers `429` to every new key: it
+  drops the windows that started first. A few addresses can no longer lock
+  new logins out.
+- Login verify counts against `GUARDIAN_RATE_VERIFY_PER_MIN` only once its
+  nonce names an open challenge for that network and signer. Operator verify
+  still counts every attempt.
+- Every response of the family and operator routes carries
+  `Cache-Control: no-store`, and so does every error response of the
+  service, including rate-limit refusals, `504 request_timeout`, the `500`
+  for a failed handler, and the `404` and `405` for unknown routes and
+  methods.
+- IPv4-mapped IPv6 client addresses are rate-limited as their IPv4 address,
+  instead of all sharing one key.
+- Login challenge issuance queues in the process instead of holding a
+  database connection while it waits, so a flood of challenge requests
+  cannot starve other requests of the pool.
+- A create deletes the account's expired proposals before it counts the
+  per-account cap, so short-lived proposals no longer pile up outside the
+  cap until the sweep.
+- A create that names an existing proposal answers `401
+  authentication_failed` when the session expired while the request waited
+  for the account; before, it returned the proposal.
+- Proposal lists read facts, payloads and signatures only for proposals the
+  session is a member of, and pages and `next_cursor` count only those. A session
+  that is a member of none gets an empty page and a null cursor on an
+  account of up to 1000 stored rows. One list request reads at most 1000
+  stored rows and continues with a cursor beyond that, so on a larger
+  account a non-member gets empty pages with cursors and, by following
+  them, learns the number of rows to within 1000. Clients read until `next_cursor` is null, as before.
+- EVM: a create whose `user_op_hash` equals the sign-in digest of an EVM
+  challenge not yet used (an expired one counts until the sweep deletes it)
+  is refused with `invalid_evm_proposal` (`meta.reason`
+  "user_op_hash_is_sign_in"), so an approval cannot double as a sign-in
+  proof. This adds the migration `2026-12-12-000001_challenge_sign_in_digest`.
+  During a rolling deploy, creates on tasks still running the previous
+  release are not checked.
+- A create whose proposal id is stored under another network identity (the
+  network was configured with another passphrase or chain id when it was
+  stored) answers the new `409 proposal_network_conflict`; before, it
+  returned that proposal, which get, approve and cancel then reported as
+  `proposal_not_found`.
 
 ### Stellar client
 
+- `proposal_network_conflict` is a known error code.
+
 ### EVM client
+
+- `proposal_network_conflict` is a known error code.
+- The README states the rule the server-side check only backs up: never sign
+  a `userOpHash` that a proposer or the coordinator supplies without
+  recomputing it from the user operation.
