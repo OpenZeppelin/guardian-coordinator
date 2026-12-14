@@ -95,6 +95,10 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
             limits.proposal_writes_per_min,
         ),
         (
+            "GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN",
+            limits.proposal_writes_per_address_per_min,
+        ),
+        (
             "the operator challenges per client",
             // Without the operator API there is no such limit to share.
             if inputs.operator_enabled {
@@ -234,6 +238,7 @@ mod tests {
         l.register_per_min = 1_000;
         l.register_per_address_per_min = 1_000;
         l.proposal_writes_per_min = 1_000;
+        l.proposal_writes_per_address_per_min = 1_000;
         let problems = production_problems(&good(&l));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("operator challenges"), "{problems:?}");

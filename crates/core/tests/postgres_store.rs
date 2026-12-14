@@ -2,7 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
 use coordinator_core::auth::guard::SessionGuard;
-use coordinator_core::auth::store::{AuthStore, IssueLimits, LoginCommit};
+use coordinator_core::auth::store::{
+    AuthStore, ClientCooldown, IssueLimits, IssueRefused, LoginCommit, NoCooldown,
+};
 use coordinator_core::proposals::store::{CreateOutcome, ProposalLimits, ProposalStore};
 use coordinator_core::secret::{CredentialUrl, session_digest};
 use coordinator_core::storage::schema::{accounts, session_signers, sessions};
@@ -939,6 +941,7 @@ async fn mixed_concurrent_joins_and_mutations_never_deadlock() {
                             per_client: 64,
                             total: 100_000,
                         },
+                        &NoCooldown,
                     )
                     .await?;
                     auth.commit_login(LoginCommit {
@@ -1005,6 +1008,7 @@ async fn a_challenge_that_expires_during_verification_is_refused() {
             per_client: 64,
             total: 1_000_000,
         },
+        &NoCooldown,
     )
     .await
     .unwrap();
@@ -1058,6 +1062,7 @@ async fn the_global_challenge_cap_holds_across_clients() {
                     json!({}),
                     None,
                     &IssueLimits { ..limits },
+                    &NoCooldown,
                 )
                 .await
             })
@@ -1067,7 +1072,9 @@ async fn the_global_challenge_cap_holds_across_clients() {
     for attempt in attempts {
         match attempt.await.unwrap() {
             Ok(()) => issued += 1,
-            Err(CommonError::RateLimitExceeded { .. }) => {}
+            // Not `ClientCap`: the total cap is not the client's doing, so
+            // the handler starts no cooldown for it.
+            Err(IssueRefused::Other(CommonError::RateLimitExceeded { .. })) => {}
             Err(other) => panic!("unexpected: {other:?}"),
         }
     }
@@ -1075,6 +1082,56 @@ async fn the_global_challenge_cap_holds_across_clients() {
         issued, 1,
         "six clients at once must not exceed a global capacity of one"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn the_per_client_challenge_cap_is_told_apart_with_its_retry_time() {
+    let auth = AuthStore::new(pool().await);
+    let client = unique("client");
+    let limits = IssueLimits {
+        per_client: 2,
+        total: 1_000_000,
+    };
+    for (round, ttl) in [(1_050, 100), (1_051, 300)] {
+        auth.issue_challenge(
+            FAMILY,
+            &challenge_for(&unique("own"), round, ttl),
+            &client,
+            json!({}),
+            None,
+            &limits,
+            &NoCooldown,
+        )
+        .await
+        .unwrap();
+    }
+    let refused = auth
+        .issue_challenge(
+            FAMILY,
+            &challenge_for(&unique("own"), 1_052, 300),
+            &client,
+            json!({}),
+            None,
+            &limits,
+            &NoCooldown,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(IssueRefused::ClientCap { retry_after_secs }) if (99..=100).contains(&retry_after_secs)),
+        "the earliest open challenge decides the retry time: {refused:?}"
+    );
+    auth.issue_challenge(
+        FAMILY,
+        &challenge_for(&unique("own"), 1_053, 300),
+        &unique("client"),
+        json!({}),
+        None,
+        &limits,
+        &NoCooldown,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1095,13 +1152,22 @@ async fn a_sign_in_digest_is_found_until_its_challenge_is_consumed() {
         json!({}),
         Some(digest),
         &limits,
+        &NoCooldown,
     )
     .await
     .unwrap();
     let without = challenge_for(&unique("digest"), 1_102, 300);
-    auth.issue_challenge("evm", &without, &unique("client"), json!({}), None, &limits)
-        .await
-        .unwrap();
+    auth.issue_challenge(
+        "evm",
+        &without,
+        &unique("client"),
+        json!({}),
+        None,
+        &limits,
+        &NoCooldown,
+    )
+    .await
+    .unwrap();
     assert!(
         auth.sign_in_digest_unconsumed("evm", &digest)
             .await
@@ -1327,6 +1393,7 @@ async fn challenge_issuers_waiting_on_the_lock_leave_the_pool_to_other_work() {
                             per_client: 64,
                             total: 1_000_000,
                         },
+                        &NoCooldown,
                     )
                     .await
                 })
@@ -1427,8 +1494,10 @@ async fn both_issuance_gates_full_leave_a_connection_in_a_pool_of_four() {
                 json!({}),
                 None,
                 &OPEN_LIMITS,
+                &NoCooldown,
             )
             .await
+            .map_err(CommonError::from)
         }));
         let operator = operator.clone();
         let nonce = test_nonce(3_100 + i);
@@ -1510,8 +1579,10 @@ async fn an_issuance_whose_deadline_passes_while_it_waits_for_the_lock_inserts_n
                 json!({}),
                 None,
                 &OPEN_LIMITS,
+                &NoCooldown,
             )
             .await
+            .map_err(CommonError::from)
         },
     ));
     let operator_nonce = test_nonce(4_001);
@@ -1551,6 +1622,193 @@ async fn an_issuance_whose_deadline_passes_while_it_waits_for_the_lock_inserts_n
         rows_with_nonce(&pool, "operator_challenges", &operator_nonce).await,
         0
     );
+}
+
+/// A cooldown that counts the refusals at the per-client cap that started it.
+#[derive(Default)]
+struct CountingCooldown {
+    started: std::sync::atomic::AtomicUsize,
+}
+
+impl ClientCooldown for CountingCooldown {
+    fn check(&self) -> Result<(), CommonError> {
+        match std::sync::atomic::AtomicUsize::load(&self.started, Ordering::SeqCst) {
+            0 => Ok(()),
+            _ => Err(CommonError::RateLimitExceeded {
+                retry_after_secs: 1,
+            }),
+        }
+    }
+
+    fn start(&self, _retry_after_secs: u32) {
+        self.started.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn requests_queued_before_a_cap_refusal_are_refused_without_the_database() {
+    let url = test_url();
+    run_migrations(&url).await.unwrap();
+    let pool = build_pool(&url, 4).unwrap();
+    let gates = coordinator_core::storage::IssuingGates::new(&pool);
+    let auth = AuthStore::with_gates(pool.clone(), &gates);
+    let turns = coordinator_core::storage::locked_operations(4).challenges;
+    let client = unique("client");
+    let limits = IssueLimits {
+        per_client: 1,
+        total: 1_000_000,
+    };
+    auth.issue_challenge(
+        FAMILY,
+        &challenge_for(&unique("own"), 5_000, 300),
+        &client,
+        json!({}),
+        None,
+        &limits,
+        &NoCooldown,
+    )
+    .await
+    .unwrap();
+
+    // The client is at its cap. Every request passes the cooldown before it
+    // queues; those with a turn wait on the lock, the rest at the gate.
+    let cooldown = std::sync::Arc::new(CountingCooldown::default());
+    let mut holder = hold_issue_locks(&url).await;
+    let requests: Vec<_> = (0..6u32)
+        .map(|i| {
+            let (auth, client, cooldown) = (auth.clone(), client.clone(), cooldown.clone());
+            let challenge = challenge_for(&unique("own"), 5_001 + i, 300);
+            tokio::spawn(async move {
+                auth.issue_challenge(
+                    FAMILY,
+                    &challenge,
+                    &client,
+                    json!({}),
+                    None,
+                    &IssueLimits {
+                        per_client: 1,
+                        total: 1_000_000,
+                    },
+                    cooldown.as_ref(),
+                )
+                .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        gates.challenges.available_permits(),
+        0,
+        "every turn is taken"
+    );
+    release_issue_locks(&mut holder).await;
+
+    let (mut at_cap, mut cooling) = (0, 0);
+    for request in requests {
+        match request.await.unwrap() {
+            Err(IssueRefused::ClientCap { .. }) => at_cap += 1,
+            Err(IssueRefused::Other(CommonError::RateLimitExceeded { .. })) => cooling += 1,
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    assert_eq!(
+        (at_cap, cooling),
+        (turns, 6 - turns),
+        "only the requests already holding a turn asked the database"
+    );
+    assert_eq!(
+        std::sync::atomic::AtomicUsize::load(&cooldown.started, Ordering::SeqCst),
+        turns
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_challenge_that_expires_while_an_issuer_waits_frees_its_slot() {
+    let url = test_url();
+    let pool = pool().await;
+    let auth = AuthStore::new(pool.clone());
+    let operator = coordinator_core::operator::store::OperatorStore::new(pool.clone());
+    let client = unique("client");
+    let limits = IssueLimits {
+        per_client: 1,
+        total: 1_000_000,
+    };
+    // The client is at its cap with a challenge that expires within 2
+    // seconds; at the operator store, with as many such challenges.
+    auth.issue_challenge(
+        FAMILY,
+        &challenge_for(&unique("own"), 6_000, 2),
+        &client,
+        json!({}),
+        None,
+        &limits,
+        &NoCooldown,
+    )
+    .await
+    .unwrap();
+    let now = Utc::now();
+    for _ in 0..coordinator_core::operator::store::CHALLENGES_PER_CLIENT {
+        operator
+            .issue_challenge(
+                &operator_key(),
+                &client,
+                test_nonce(6_001),
+                now,
+                now + chrono::Duration::seconds(2),
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut holder = hold_issue_locks(&url).await;
+    let family = tokio::spawn({
+        let (auth, client) = (auth.clone(), client.clone());
+        let challenge = challenge_for(&unique("own"), 6_002, 300);
+        async move {
+            auth.issue_challenge(
+                FAMILY,
+                &challenge,
+                &client,
+                json!({}),
+                None,
+                &IssueLimits {
+                    per_client: 1,
+                    total: 1_000_000,
+                },
+                &NoCooldown,
+            )
+            .await
+            .map_err(CommonError::from)
+        }
+    });
+    let operator = tokio::spawn({
+        let client = client.clone();
+        async move {
+            let now = Utc::now();
+            operator
+                .issue_challenge(
+                    &operator_key(),
+                    &client,
+                    test_nonce(6_003),
+                    now,
+                    now + chrono::Duration::seconds(300),
+                )
+                .await
+        }
+    });
+    // Both wait on their lock until the earlier challenges have expired.
+    tokio::time::sleep(std::time::Duration::from_millis(3_000)).await;
+    release_issue_locks(&mut holder).await;
+    family
+        .await
+        .unwrap()
+        .expect("family: the expired challenge freed the slot");
+    operator
+        .await
+        .unwrap()
+        .expect("operator: the expired challenges freed the slots");
 }
 
 #[tokio::test]

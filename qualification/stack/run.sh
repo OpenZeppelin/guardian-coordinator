@@ -298,6 +298,7 @@ app_args=(
   -e GUARDIAN_RATE_REGISTER_PER_MIN=1000
   -e GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN=1000
   -e GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN=1000
+  -e GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN=1000
   -v "${run_dir}/config:/config:ro"
 )
 [[ -f "${run_dir}/config/stellar.json" ]] && app_args+=(-e GUARDIAN_STELLAR_CONFIG=/config/stellar.json)

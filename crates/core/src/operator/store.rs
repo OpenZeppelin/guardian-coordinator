@@ -246,10 +246,13 @@ impl OperatorStore {
                 if crate::storage::request_deadline_passed() {
                     return Err(TxError(storage(crate::storage::DEADLINE_PASSED_AT_LOCK)));
                 }
+                // Read after the lock, as in `AuthStore::issue_challenge`;
+                // the new challenge keeps the times it was signed with.
+                let now = Utc::now();
                 let open = || {
                     operator_challenges::table
                         .filter(operator_challenges::consumed_at.is_null())
-                        .filter(operator_challenges::expires_at.gt(issued_at))
+                        .filter(operator_challenges::expires_at.gt(now))
                 };
                 let (for_client, earliest): (i64, Option<DateTime<Utc>>) = open()
                     .filter(operator_challenges::client_key.eq(client_key))
@@ -260,9 +263,9 @@ impl OperatorStore {
                     .get_result(conn)
                     .await?;
                 if for_client >= CHALLENGES_PER_CLIENT {
-                    let retry = earliest.map_or(1, |at| (at - issued_at).num_seconds().max(1));
                     return Err(TxError(CommonError::RateLimitExceeded {
-                        retry_after_secs: retry as u32,
+                        retry_after_secs: earliest
+                            .map_or(1, |at| crate::storage::secs_until(now, at)),
                     }));
                 }
                 let total: i64 = open().count().get_result(conn).await?;

@@ -274,13 +274,16 @@ async fn register<N: Proposals>(
 
 async fn create<N: Proposals>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiJson(body): ApiJson<N::CreateRequest>,
 ) -> Result<Response, ApiError> {
     let (account, signer_raw) = state.network.create_target(&body)?;
     let acting = state.network.parse_acting_signer(&signer_raw)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
-    state.limits.check_proposal_write(auth.session.session_id)?;
+    state
+        .limits
+        .check_proposal_write(&client, auth.session.session_id)?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     let settings = require_registered(&state, &account).await?;
@@ -570,6 +573,7 @@ async fn executable<N: Proposals>(
 
 async fn approve<N: Proposals>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<ApproveRequest<N::SignatureInput>>,
@@ -578,7 +582,9 @@ async fn approve<N: Proposals>(
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
     let account = state.network.parse_account_id(&body.account_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
-    state.limits.check_proposal_write(auth.session.session_id)?;
+    state
+        .limits
+        .check_proposal_write(&client, auth.session.session_id)?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;

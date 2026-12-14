@@ -290,14 +290,33 @@ pub async fn acquire_locked<'a>(
     gate: &'a tokio::sync::Semaphore,
     store: &'static str,
     operation: &'static str,
-) -> Result<
-    (
-        tokio::sync::SemaphorePermit<'a>,
-        diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
-        OperationTimer,
-    ),
-    String,
-> {
+) -> Result<Locked<'a>, String> {
+    acquire_locked_if(pool, gate, store, operation, || {
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .await?
+    .map_err(|never| match never {})
+}
+
+/// A turn at an issuance gate, the pooled connection and the operation's timer.
+pub type Locked<'a> = (
+    tokio::sync::SemaphorePermit<'a>,
+    diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>,
+    OperationTimer,
+);
+
+/// `acquire_locked`, asking `admit` once the turn is held and before a
+/// connection is taken. A request that waited for its turn can have been
+/// refused meanwhile for a reason known outside the database; `Ok(Err(_))`
+/// then answers it with `admit`'s refusal, without a connection, and hands
+/// the turn on.
+pub async fn acquire_locked_if<'a, E>(
+    pool: &PgPool,
+    gate: &'a tokio::sync::Semaphore,
+    store: &'static str,
+    operation: &'static str,
+    admit: impl FnOnce() -> Result<(), E>,
+) -> Result<Result<Locked<'a>, E>, String> {
     let request = coordinator_network_api::pool::request_deadline();
     let deadline = match (
         pool.timeouts().wait.map(|wait| Instant::now() + wait),
@@ -310,6 +329,9 @@ pub async fn acquire_locked<'a>(
         .await
         .ok_or("timed out waiting for a turn at a locked operation")?
         .map_err(|_| "the locked operation's gate is closed")?;
+    if let Err(refused) = admit() {
+        return Ok(Err(refused));
+    }
     let (conn, timer) = by(deadline, acquire(pool, store, operation))
         .await
         .ok_or("timed out waiting for a connection for a locked operation")?
@@ -317,7 +339,14 @@ pub async fn acquire_locked<'a>(
     if request.is_some_and(|at| Instant::now() >= at) {
         return Err("the request's deadline passed before the locked operation started".into());
     }
-    Ok((turn, conn, timer))
+    Ok(Ok((turn, conn, timer)))
+}
+
+/// Whole seconds from `now` until `at`, rounded up and at least 1: a retry
+/// time that never sends a client back before `at`.
+pub fn secs_until(now: chrono::DateTime<chrono::Utc>, at: chrono::DateTime<chrono::Utc>) -> u32 {
+    let millis = (at - now).num_milliseconds().max(1);
+    u32::try_from((millis + 999) / 1000).unwrap_or(u32::MAX)
 }
 
 /// Counts a storage error of `store`.
