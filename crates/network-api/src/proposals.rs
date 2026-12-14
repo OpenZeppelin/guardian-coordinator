@@ -187,6 +187,21 @@ pub trait Proposals: Network {
         .into()
     }
 
+    /// The refusal of a create whose admitted expiry passed before the
+    /// proposal could be stored: the lifetime asked for was too short.
+    /// `observed_ledger` is the ledger the expiry was judged by, when it is
+    /// a ledger: the admission's, or a later one the create observed.
+    fn proposal_lifetime_ended(
+        &self,
+        _expiry: Expiry,
+        _observed_ledger: Option<i64>,
+    ) -> Self::Error {
+        CommonError::InvalidInput {
+            detail: "the proposal's lifetime ended before it was stored".into(),
+        }
+        .into()
+    }
+
     fn verify_approval(
         &self,
         proposal: &Stored<Self>,

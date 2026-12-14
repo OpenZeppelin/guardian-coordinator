@@ -130,6 +130,9 @@ CreateLock(c) ==
 \* expiry by admit's observed ledger, EVM by the clock at this statement. A
 \* refusal (pause, cap) rolls the delete back; returning an existing row
 \* commits it. The broken variant deletes the account's rows unexpired too.
+\* The code's second count, of the proposer's own rows against its share
+\* (half the cap, at least 1), is this count here: every row is a's, and a
+\* cap of 1 is also a's share.
 CreateCount(c) ==
     /\ cpc[c] = "locked"
     /\ LET p == cpid[c]

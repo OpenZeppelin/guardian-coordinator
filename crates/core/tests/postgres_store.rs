@@ -5,7 +5,9 @@ use coordinator_core::auth::guard::SessionGuard;
 use coordinator_core::auth::store::{
     AuthStore, ClientCooldown, IssueLimits, IssueRefused, LoginCommit, NoCooldown,
 };
-use coordinator_core::proposals::store::{CreateOutcome, ProposalLimits, ProposalStore};
+use coordinator_core::proposals::store::{
+    CreateOutcome, ProposalLimits, ProposalStore, lifetime_ended,
+};
 use coordinator_core::secret::{CredentialUrl, session_digest};
 use coordinator_core::storage::schema::{accounts, session_signers, sessions};
 use coordinator_core::storage::{PgPool, build_pool, run_migrations};
@@ -119,6 +121,7 @@ impl Fixture {
             self.pool.clone(),
             ProposalLimits {
                 max_active_per_account: limit,
+                observation_page: None,
             },
         )
     }
@@ -306,37 +309,54 @@ async fn an_approval_cannot_attach_to_a_recreated_instance() {
 #[tokio::test]
 #[ignore = "needs Postgres: scripts/test-postgres.sh"]
 async fn concurrent_creates_never_exceed_the_limit() {
-    let f = Fixture::new(&["a"]).await;
-    let store = f.store(Some(3));
-    let attempts: Vec<_> = (0..12)
-        .map(|_| {
+    // A cap of 4 gives each proposer a share of 2: three proposers could
+    // hold 6, so the cap binds as well as each share.
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let store = f.store(Some(4));
+    let attempts: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .flat_map(|proposer| std::iter::repeat_n(proposer, 4))
+        .map(|proposer| {
             let store = store.clone();
-            let guard = f.guard("a");
+            let guard = f.guard(proposer);
             let account = f.account.clone();
             tokio::spawn(async move {
                 store
-                    .create(&guard, &account, "ed25519", admission(&unique("p"), "a"))
+                    .create(
+                        &guard,
+                        &account,
+                        "ed25519",
+                        admission(&unique("p"), proposer),
+                    )
                     .await
             })
         })
         .collect();
     let mut created_ids = Vec::new();
+    let mut proposers = Vec::new();
     let mut refused = 0;
     for attempt in attempts {
         match attempt.await.unwrap() {
-            Ok((CreateOutcome::Created(p), _)) => created_ids.push(p.proposal_id),
+            Ok((CreateOutcome::Created(p), _)) => {
+                proposers.push(p.proposer.clone());
+                created_ids.push(p.proposal_id);
+            }
             Err(CommonError::PendingProposalsLimit) => refused += 1,
             other => panic!("unexpected create outcome: {:?}", other.err()),
         }
     }
-    assert_eq!((created_ids.len(), refused), (3, 9));
+    assert_eq!((created_ids.len(), refused), (4, 8));
+    for proposer in ["a", "b", "c"] {
+        let held = proposers.iter().filter(|p| *p == proposer).count();
+        assert!(held <= 2, "{proposer} holds {held}, more than its share");
+    }
 
     let again = store
         .create(
-            &f.guard("a"),
+            &f.guard(&proposers[0]),
             &f.account,
             "ed25519",
-            admission(&created_ids[0], "a"),
+            admission(&created_ids[0], &proposers[0]),
         )
         .await
         .unwrap()
@@ -345,6 +365,106 @@ async fn concurrent_creates_never_exceed_the_limit() {
         matches!(again, CreateOutcome::Existing(_)),
         "returning an existing proposal does not need a free slot"
     );
+}
+
+/// A create by `proposer` judged at ledger `latest`, of a row of network
+/// identity `identity` expiring at ledger `expiry`, and what it did.
+async fn create_as(
+    store: &ProposalStore,
+    f: &Fixture,
+    id: &str,
+    proposer: &str,
+    expiry: u32,
+    latest: i64,
+    identity: &str,
+) -> Result<&'static str, CommonError> {
+    let admission = Admission {
+        expiry: Expiry::Ledger(expiry),
+        observed_ledger: Some(latest),
+        network_identity: identity.into(),
+        ..admission(id, proposer)
+    };
+    store
+        .create(&f.guard(proposer), &f.account, "ed25519", admission)
+        .await
+        .map(|(outcome, _)| match outcome {
+            CreateOutcome::Created(_) => "created",
+            CreateOutcome::Replaced(_) => "replaced",
+            CreateOutcome::Existing(_) => "existing",
+        })
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_proposer_stops_at_its_share_while_another_can_still_create() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    // A share of 2 of a cap of 4.
+    let store = f.store(Some(4));
+    let (a1, a2) = (unique("p"), unique("p"));
+    for id in [&a1, &a2] {
+        let created = create_as(&store, &f, id, "a", 1_000, 10, "test").await;
+        assert_eq!(created, Ok("created"));
+    }
+    let over = create_as(&store, &f, &unique("p"), "a", 1_000, 10, "test").await;
+    assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
+    let again = create_as(&store, &f, &a1, "a", 1_000, 10, "test").await;
+    assert_eq!(
+        again,
+        Ok("existing"),
+        "an existing proposal is returned at the share"
+    );
+
+    let b1 = create_as(&store, &f, &unique("p"), "b", 1_000, 10, "test").await;
+    assert_eq!(b1, Ok("created"));
+    let b2 = create_as(&store, &f, &unique("p"), "b", 1_000, 10, "test").await;
+    assert_eq!(b2, Ok("created"));
+    // Two proposers at their shares fill the account.
+    let c1 = create_as(&store, &f, &unique("p"), "c", 1_000, 10, "test").await;
+    assert_eq!(c1.err(), Some(CommonError::PendingProposalsLimit));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn expired_proposals_do_not_count_against_the_share() {
+    let f = Fixture::new(&["a"]).await;
+    let setup = f.store(None);
+    let store = f.store(Some(4));
+    // Two of a's rows expire at ledger 20, one of them of another network
+    // identity, which a create never deletes.
+    create_as(&setup, &f, &unique("p"), "a", 20, 1, "test")
+        .await
+        .unwrap();
+    create_as(&setup, &f, &unique("p"), "a", 20, 1, "old")
+        .await
+        .unwrap();
+    // At ledger 19 both still count, and the share is used up.
+    let full = create_as(&store, &f, &unique("p"), "a", 1_000, 19, "test").await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+    // At ledger 20 neither counts: the share is free again.
+    for _ in 0..2 {
+        let created = create_as(&store, &f, &unique("p"), "a", 1_000, 20, "test").await;
+        assert_eq!(created, Ok("created"));
+    }
+    let over = create_as(&store, &f, &unique("p"), "a", 1_000, 20, "test").await;
+    assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_cap_of_one_leaves_one_proposal_to_its_first_proposer() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(Some(1));
+    let id = unique("p");
+    let first = create_as(&store, &f, &id, "a", 1_000, 1, "test").await;
+    assert_eq!(first, Ok("created"));
+    for proposer in ["a", "b"] {
+        let refused = create_as(&store, &f, &unique("p"), proposer, 1_000, 1, "test").await;
+        assert_eq!(refused.err(), Some(CommonError::PendingProposalsLimit));
+    }
+    for proposer in ["a", "b"] {
+        let again = create_as(&store, &f, &id, proposer, 1_000, 1, "test").await;
+        assert_eq!(again, Ok("existing"), "{proposer}");
+    }
 }
 
 #[tokio::test]
@@ -471,6 +591,225 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
     assert_ne!(new.instance_id, old.instance_id);
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_whose_lifetime_ended_stores_nothing() {
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(Some(4));
+    let stored = |id: String| {
+        let store = store.clone();
+        let account_id = f.account.account_id.clone();
+        async move {
+            ProposalStore::load(&store, &account_id, &id)
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    let now = Utc::now().timestamp_millis();
+
+    let past = unique("p");
+    let refused = create_with(
+        &store,
+        &f,
+        &past,
+        Expiry::UnixMs(now - 1),
+        None,
+        "test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refused.err(), Some(lifetime_ended()));
+    assert!(!stored(past).await, "an expired admission is not inserted");
+    let at_latest = unique("p");
+    let refused = create_with(
+        &store,
+        &f,
+        &at_latest,
+        Expiry::Ledger(10),
+        Some(10),
+        "test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        refused.err(),
+        Some(lifetime_ended()),
+        "expired at the observed ledger"
+    );
+    assert!(!stored(at_latest).await);
+
+    // Short lifetimes that have not ended are stored.
+    let soon = unique("p");
+    let (outcome, _) = create_with(
+        &store,
+        &f,
+        &soon,
+        Expiry::UnixMs(now + 60_000),
+        None,
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, CreateOutcome::Created(_)));
+    let next_ledger = unique("p");
+    let (outcome, _) = create_with(
+        &store,
+        &f,
+        &next_ledger,
+        Expiry::Ledger(10),
+        Some(9),
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, CreateOutcome::Created(_)));
+    // An existing proposal is returned whatever the new admission's expiry:
+    // nothing is inserted.
+    let (outcome, _) = create_with(
+        &store,
+        &f,
+        &soon,
+        Expiry::UnixMs(now - 1),
+        None,
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, CreateOutcome::Existing(_)));
+}
+
+/// The account's proposal rows with `id`, and the signature rows on them.
+async fn rows_of(f: &Fixture, id: &str) -> (i64, i64) {
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        n: i64,
+    }
+    let mut conn = f.pool.get().await.unwrap();
+    let instances = format!(
+        "SELECT instance_id FROM proposals WHERE account_id = '{}' AND proposal_id = '{id}'",
+        f.account.account_id
+    );
+    let mut rows = Vec::new();
+    for table in ["proposals", "proposal_signatures"] {
+        let found: Count = diesel::sql_query(format!(
+            "SELECT count(*) AS n FROM {table} WHERE instance_id IN ({instances})"
+        ))
+        .get_result(&mut conn)
+        .await
+        .unwrap();
+        rows.push(found.n);
+    }
+    (rows[0], rows[1])
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_lifetime_that_ends_while_the_create_waits_for_the_account_lock_stores_nothing() {
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(Some(4));
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let pool = f.pool.clone();
+    let account_id = f.account.account_id.clone();
+    let holder = tokio::spawn(async move {
+        let mut conn = pool.get().await.unwrap();
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            async move {
+                diesel::sql_query(format!(
+                    "SELECT 1 FROM accounts WHERE account_id = '{account_id}' FOR UPDATE"
+                ))
+                .execute(conn)
+                .await?;
+                let _ = locked_tx.send(());
+                tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+                Ok(())
+            }
+            .scope_boxed()
+        })
+        .await
+        .unwrap();
+    });
+    locked_rx.await.unwrap();
+    // Half a second of lifetime left when the create starts; the lock is
+    // released a second after it has ended.
+    let id = unique("p");
+    let waited = create_with(
+        &store,
+        &f,
+        &id,
+        Expiry::UnixMs(Utc::now().timestamp_millis() + 500),
+        None,
+        "test",
+        json!({}),
+    )
+    .await;
+    holder.await.unwrap();
+    assert_eq!(
+        waited.err(),
+        Some(lifetime_ended()),
+        "the lifetime ended while the create waited for the account lock"
+    );
+    assert_eq!(rows_of(&f, &id).await, (0, 0), "no proposal or signature");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_judged_at_a_later_ledger_than_admitted_stores_nothing() {
+    // Admitted at ledger 100 with expiration 101, at its share (cap 2) with
+    // an older proposal that expires at 101 too.
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(Some(2));
+    let older = unique("p");
+    create_with(
+        &store,
+        &f,
+        &older,
+        Expiry::Ledger(101),
+        Some(90),
+        "test",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let id = unique("p");
+    let refused = create_with(
+        &store,
+        &f,
+        &id,
+        Expiry::Ledger(101),
+        Some(100),
+        "test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refused.err(), Some(CommonError::PendingProposalsLimit));
+    // Attempted again with the ledger a cleanup observed: the older row has
+    // expired by it, and so has this one.
+    let refused = create_with(
+        &store,
+        &f,
+        &id,
+        Expiry::Ledger(101),
+        Some(101),
+        "test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refused.err(), Some(lifetime_ended()));
+    assert_eq!(rows_of(&f, &id).await, (0, 0), "no proposal or signature");
+    assert!(
+        ProposalStore::load(&store, &f.account.account_id, &older)
+            .await
+            .unwrap()
+            .is_some(),
+        "the refusal rolled back the delete of the older row"
+    );
+}
+
 /// A create with `expiry` judged at `latest`, of a row of network identity
 /// `identity` and signer snapshot `snapshot`.
 async fn create_with(
@@ -497,9 +836,11 @@ async fn create_with(
 #[tokio::test]
 #[ignore = "needs Postgres: scripts/test-postgres.sh"]
 async fn a_create_deletes_the_accounts_expired_rows_before_counting() {
-    let f = Fixture::new(&["a"]).await;
+    let f = Fixture::new(&["a", "b"]).await;
     let setup = f.store(None);
-    let store = f.store(Some(2));
+    // Every row here is a's but those b holds for a while: a cap of 4 gives
+    // a a share of 2.
+    let store = f.store(Some(4));
     let at = |id: &str, expiry: u32, latest: i64| {
         let id = id.to_owned();
         let (store, f) = (&store, &f);
@@ -578,6 +919,30 @@ async fn a_create_deletes_the_accounts_expired_rows_before_counting() {
     let full = at(&unique("p"), 300, 40).await;
     assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
     assert!(exists(p5.clone()).await, "a refused create deletes nothing");
+    // That refusal was a's share. One by the account cap rolls the delete
+    // back too: with a cap of 6 (a share of 3), a's two rows and four of b's
+    // fill the account while a is under its share.
+    let mut theirs = Vec::new();
+    for _ in 0..4 {
+        theirs.push(created(&setup, &f, "b").await.1);
+    }
+    let wider = f.store(Some(6));
+    let full = create_with(
+        &wider,
+        &f,
+        &unique("p"),
+        Expiry::Ledger(300),
+        Some(40),
+        "test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+    assert!(
+        exists(p5.clone()).await,
+        "a create refused by the cap deletes nothing"
+    );
+    store.delete_instances(&theirs).await.unwrap();
 
     // At ledger 150 both p3 and p5 have expired.
     let (outcome, deleted) = at(&p5, 300, 150).await.unwrap();
