@@ -75,7 +75,9 @@ fails when a step has no test.
 - **Browser smoke test**: `scripts/smoke-web.sh` starts local Stellar, Anvil,
   Postgres and the coordinator, and serves a page (`examples/smoke-web/`) that
   logs in, registers, creates, approves, lists and cancels proposals for both
-  families, and executes Stellar bundles on the local chain.
+  families, and executes Stellar bundles on the local chain. With
+  `--remote <url>` it drives a coordinator that already runs on Stellar
+  testnet (Stellar sections only).
 - **Load test**: `scripts/load-local.sh [--users N] [--duration S] [--warmup S]`;
   see [Load test](#load-test).
 - **Dashboards**: `scripts/observability-local.sh up` starts Prometheus and

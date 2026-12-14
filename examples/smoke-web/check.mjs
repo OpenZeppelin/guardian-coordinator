@@ -3,7 +3,8 @@
 // real-passkey flow (a virtual authenticator answers the passkey prompts) and
 // the Freighter and three-signer flows (a stand-in for the extension, which headless Chromium
 // cannot load, signs with the fixture wallet), and fails unless all finish.
-// Run by `scripts/smoke-web.sh --check`.
+// Run by `scripts/smoke-web.sh --check`. Against a deployment (--remote) there
+// is no EVM flow, and SMOKE_FLOW_TIMEOUT_MS allows for a public network's pace.
 
 // Freighter's page API, answered as the extension answers it.
 function freighterStandIn() {
@@ -34,6 +35,7 @@ function freighterStandIn() {
 import { chromium } from '@playwright/test';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:5174/';
+const flowTimeout = Number(process.env.SMOKE_FLOW_TIMEOUT_MS ?? 120_000);
 const browser = await chromium.launch();
 let failed = false;
 try {
@@ -59,14 +61,16 @@ try {
   await page.waitForFunction(() => document.getElementById('families')?.textContent.includes('families served'));
   // A cookie left by an earlier run (a session this coordinator's new database
   // does not have): every login must recover from session_changed.
+  const config = await page.evaluate(async () => (await fetch('/local/config')).json());
   const host = new URL(page.url()).hostname;
   await page.context().addCookies(
-    ['guardian_stellar_session_stellar-local', `guardian_evm_session_${await page.evaluate(() => document.getElementById('evm-account').textContent.split(' ')[1])}`].map(
+    [`guardian_stellar_session_${config.stellar.network}`, ...(config.evm ? [`guardian_evm_session_${config.evm.chainId}`] : [])].map(
       (name) => ({ name, value: 'ab'.repeat(32), domain: host, path: '/' }),
     ),
   );
   console.log(await page.textContent('#families'));
-  for (const flow of ['stellar-flow', 'stellar-negative', 'evm-flow', 'passkey-flow', 'wallet-flow', 'three-flow']) {
+  const flows = ['stellar-flow', 'stellar-negative', 'evm-flow', 'passkey-flow', 'wallet-flow', 'three-flow'];
+  for (const flow of flows.filter((name) => config.evm || name !== 'evm-flow')) {
     await page.click(`button[data-action="${flow}"]`);
     await page.waitForFunction(
       (name) => {
@@ -74,7 +78,7 @@ try {
         return text.startsWith(`${name}: ok`) || text.startsWith(`${name}: failed`);
       },
       flow,
-      { timeout: 120_000 },
+      { timeout: flowTimeout },
     );
     const outcome = await page.textContent('#result');
     console.log(outcome);

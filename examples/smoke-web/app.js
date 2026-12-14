@@ -39,9 +39,16 @@ const evm = new GuardianEvmClient({ guardianUrl: base, expectedDeploymentId: con
 const S = config.stellar;
 const E = config.evm;
 const stellarAccount = stellarAccountId(S.network, S.account);
-const evmAccount = evm.accountId(E.chainId, E.account);
+// No EVM fixture (a deployment, smoke-web.sh --remote): no EVM section.
+const evmAccount = E ? evm.accountId(E.chainId, E.account) : null;
 document.getElementById('stellar-account').textContent = `${S.network} ${S.account}`;
-document.getElementById('evm-account').textContent = `chain ${E.chainId} ${E.account}`;
+if (E) document.getElementById('evm-account').textContent = `chain ${E.chainId} ${E.account}`;
+else document.getElementById('evm').hidden = true;
+// What this page deploys is kept per fixture, named by the address of its
+// WebAuthn verifier (every deployment of the fixture makes a new one): an
+// account made on another chain, or for an earlier fixture's verifiers, does
+// not work with this one.
+const stored = (name) => `smoke-web:${name}:${S.webauthnVerifier}`;
 
 // A session cookie the coordinator no longer knows (each smoke-web.sh start
 // has a new database, but the browser keeps its localhost cookies) makes a
@@ -133,7 +140,7 @@ const stellarExecute = async (proposalId) => submitBundle(await stellar.getExecu
 // A real passkey, made by this browser. Its account (deployed by serve.mjs)
 // holds it as its only signer, so one signature completes a proposal. Kept in
 // localStorage so a reload reuses it; "Create a passkey" makes a new one.
-const PASSKEY_KEY = 'smoke-web:real-passkey';
+const PASSKEY_KEY = stored('real-passkey');
 const hexOf = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (h) => parseInt(h, 16));
 let realPasskey = null;
@@ -165,7 +172,7 @@ const passkeyAssertion = async (p, challenge) => {
 // message (SEP-53, signMessage) and the classic account's auth entry
 // preimage (signAuthEntry); serve.mjs builds the preimage and assembles the
 // entry around the signature, as an app's Stellar SDK would.
-const WALLET_KEY = 'smoke-web:freighter';
+const WALLET_KEY = stored('freighter');
 let realWallet = null;
 try {
   realWallet = JSON.parse(localStorage.getItem(WALLET_KEY) ?? 'null');
@@ -219,7 +226,7 @@ const walletSignature = async (w, proposal) => {
 // Three real signers on one account: the passkey above, the Freighter wallet
 // above, and an Ed25519 key this page generates (WebCrypto) behind the local
 // Ed25519 verifier. The account has no threshold policy, so all three sign.
-const THREE_KEY = 'smoke-web:three-signers';
+const THREE_KEY = stored('three-signers');
 let three = null;
 try {
   three = JSON.parse(localStorage.getItem(THREE_KEY) ?? 'null');
@@ -245,7 +252,8 @@ const showSigned = (proposal) => {
 const actions = {
   async status() {
     const status = await (await fetch(`${base}/status`)).json();
-    document.getElementById('families').textContent = `families served: ${Object.keys(status.domains ?? {}).join(', ') || 'none'}`;
+    document.getElementById('families').textContent =
+      `families served: ${Object.keys(status.domains ?? {}).join(', ') || 'none'} (coordinator ${config.coordinator})`;
     show('status', status);
   },
 
@@ -376,8 +384,11 @@ const actions = {
     const network = await fromWallet(api.getNetwork(), 'getNetwork');
     if (network.networkPassphrase !== S.passphrase) {
       throw new Error(
-        `Freighter is on "${network.networkPassphrase}". Add and select a custom network: RPC http://localhost:8000/rpc, ` +
-          `Horizon http://localhost:8000, passphrase "${S.passphrase}", friendbot http://localhost:8000/friendbot, HTTP allowed`,
+        `Freighter is on "${network.networkPassphrase}". ` +
+          (S.passphrase.startsWith('Standalone')
+            ? `Add and select a custom network: RPC http://localhost:8000/rpc, Horizon http://localhost:8000, ` +
+              `passphrase "${S.passphrase}", friendbot http://localhost:8000/friendbot, HTTP allowed`
+            : `Select the network whose passphrase is "${S.passphrase}"`),
       );
     }
     write(`Freighter connected as ${address}; deploying an account whose only signer is this wallet`);
