@@ -562,7 +562,7 @@ async fn proposals_created_past_the_reset_margin_do_not_count_against_the_share(
     // A share of 2 of a cap of 4.
     let store = f.store(Some(4));
     for _ in 0..2 {
-        let stored = create_seen_at(&setup, &f, "a", Some(50_000), None, None).await;
+        let stored = create_seen_at(&setup, &f, "a", Some(1_721), Some(1_721), None).await;
         assert_eq!(stored, Ok("created"));
     }
     let no_margin = create_seen_at(&store, &f, "a", Some(1_000), Some(1_000), None).await;

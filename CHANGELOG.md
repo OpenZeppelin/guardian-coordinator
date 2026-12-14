@@ -68,7 +68,8 @@ use it.
   `409 pending_proposals_limit` until the new network reached their old
   expiry. They are still kept and still hidden. While an RPC lags more than
   720 ledgers, recent proposals are hidden and not counted the same way, so
-  an account can then hold more than the cap.
+  an account can then hold more than the cap, and one proposer more than its
+  share, until they expire, execute or are cancelled.
 - A create deletes the account's expired proposals before it counts the
   per-account cap, so short-lived proposals no longer pile up outside the
   cap until the sweep.
