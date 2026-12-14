@@ -293,6 +293,75 @@ pub async fn mine(blocks: u64) {
     assert!(reply.get("error").is_none(), "anvil_mine failed: {reply}");
 }
 
+/// Puts runtime code at an address on Anvil and mines a block, so reads at
+/// the latest block see it. The block moves the finalized block too, so the
+/// caller holds `finality_window()`, as for `mine`.
+pub async fn set_code(address: &str, code: &str) {
+    let reply: Value = reqwest::Client::new()
+        .post(env("EVM_LOCAL_RPC_URL"))
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "anvil_setCode", "params": [address, code]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        reply.get("error").is_none(),
+        "anvil_setCode failed: {reply}"
+    );
+    mine(1).await;
+}
+
+/// The runtime code at an address on Anvil, as hex.
+pub async fn code_at(address: &str) -> String {
+    let reply: Value = reqwest::Client::new()
+        .post(env("EVM_LOCAL_RPC_URL"))
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "eth_getCode", "params": [address, "latest"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    reply["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("eth_getCode failed: {reply}"))
+        .to_owned()
+}
+
+/// Calls `configure(account, signers, threshold)` on a mock validator. The
+/// transaction mines a block, so the caller holds `finality_window()`.
+pub async fn configure_validator(validator: &str, account: &str, signers: &[&str], threshold: u64) {
+    let word =
+        |address: &str| word_address(&hex::decode(&address[2..]).unwrap().try_into().unwrap());
+    let mut data =
+        coordinator_evm::crypto::keccak(b"configure(address,address[],uint64)")[..4].to_vec();
+    data.extend(word(account));
+    data.extend(word_u64(0x60));
+    data.extend(word_u64(threshold));
+    data.extend(word_u64(signers.len() as u64));
+    for signer in signers {
+        data.extend(word(signer));
+    }
+    let reply: Value = reqwest::Client::new()
+        .post(env("EVM_LOCAL_RPC_URL"))
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "eth_sendTransaction", "params": [{
+                "from": ANVIL_SENDER,
+                "to": validator,
+                "data": format!("0x{}", hex::encode(data)),
+            }]}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(reply.get("result").is_some(), "configure failed: {reply}");
+}
+
 pub fn fresh_nonce(sequence: u64) -> u128 {
     let key = 1
         + (std::time::SystemTime::now()

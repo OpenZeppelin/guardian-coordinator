@@ -145,21 +145,26 @@ impl EvmFamily {
         if !installed {
             return Err(EvmError::ValidatorNotInstalled);
         }
-        let count = abi::decode_u64(
-            &chain
+        // The validator address is the client's choice, or at creation the
+        // one the account was registered with. A signer read that fails while
+        // executing (most often a module installed on the account that is not
+        // the multisig validator) fails the same way on every retry until the
+        // contract or the account changes, so it is the request's error, not
+        // the RPC's.
+        let read = |data: Vec<u8>| async move {
+            chain
                 .rpc
-                .call_at(validator, &abi::get_signer_count(account), block)
-                .await?,
-        )
-        .ok_or_else(EvmError::rpc_validation_failed)?;
+                .call_at_or_revert(validator, &data, block)
+                .await?
+                .ok_or(EvmError::ValidatorUnsupported)
+        };
+        let count = abi::decode_u64(&read(abi::get_signer_count(account)).await?)
+            .ok_or_else(EvmError::rpc_validation_failed)?;
         let count_usize = usize::try_from(count).map_err(|_| EvmError::rpc_validation_failed())?;
         if count == 0 || count_usize > MAX_SIGNERS {
             return Err(EvmError::rpc_validation_failed());
         }
-        let raw = chain
-            .rpc
-            .call_at(validator, &abi::get_signers(account, 0, count), block)
-            .await?;
+        let raw = read(abi::get_signers(account, 0, count)).await?;
         let entries = abi::decode_bytes_array(&raw, count_usize, MAX_SIGNER_BYTES)
             .ok_or_else(EvmError::rpc_validation_failed)?;
         let mut signers = Vec::with_capacity(entries.len());
@@ -179,13 +184,8 @@ impl EvmFamily {
             }
             signers.push(format_address(&address));
         }
-        let threshold = abi::decode_u64(
-            &chain
-                .rpc
-                .call_at(validator, &abi::threshold(account), block)
-                .await?,
-        )
-        .ok_or_else(EvmError::rpc_validation_failed)?;
+        let threshold = abi::decode_u64(&read(abi::threshold(account)).await?)
+            .ok_or_else(EvmError::rpc_validation_failed)?;
         if signers.len() as u64 != count || threshold == 0 || threshold > count {
             return Err(EvmError::rpc_validation_failed());
         }

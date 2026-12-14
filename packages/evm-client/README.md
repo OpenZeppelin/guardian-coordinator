@@ -177,8 +177,12 @@ const registration = await client.register({
 The coordinator checks on chain that the validator module is installed on the
 account and reads its signers and threshold; `registration.signers` and
 `registration.threshold` are what it read. The acting wallet must be one of
-those signers. Registering again with another validator fails with
-`account_settings_conflict`.
+those signers. A validator that is not installed on the account fails with
+`evm_validator_not_installed`; one that is installed but fails a signer read
+while executing it (most often a module that is not the multisig validator)
+fails with `evm_validator_unsupported`, at registration and at proposal
+creation, until the contract or the account changes. Registering again with
+another validator fails with `account_settings_conflict`.
 
 ## Proposals
 
