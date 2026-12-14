@@ -434,12 +434,13 @@ async function body(request) {
   return Buffer.concat(chunks);
 }
 
-// A coordinator behind TLS names its session cookies `__Host-guardian_...` and
+// Only the coordinator's session cookies go up, whatever the transport: the
+// browser's other localhost cookies belong to other local apps, not to the
+// coordinator. A coordinator behind TLS names them `__Host-guardian_...` and
 // marks them Secure, which a browser does not keep for a page on
-// http://localhost. The proxy hands the browser the cookie a local coordinator
-// sets (no prefix, no Secure) and puts the prefix back on the way up. Only
-// those cookies go up: the browser's other localhost cookies belong to other
-// local apps, not to the coordinator.
+// http://localhost. For that one the proxy hands the browser the cookie a
+// local coordinator sets (no prefix, no Secure) and puts the prefix back on
+// the way up.
 const tls = coordinator.protocol === 'https:';
 const browserCookie = (cookie) => cookie.replace(/^__Host-/, '').replace(/;\s*Secure(?=\s*;|\s*$)/i, '');
 const coordinatorCookies = (header) =>
@@ -447,17 +448,15 @@ const coordinatorCookies = (header) =>
     .split(';')
     .map((pair) => pair.trim())
     .filter((pair) => pair.startsWith('guardian_'))
-    .map((pair) => `__Host-${pair}`)
+    .map((pair) => (tls ? `__Host-${pair}` : pair))
     .join('; ');
 
 function proxy(request, response, url) {
   const path = `${url.pathname.slice('/coordinator'.length) || '/'}${url.search}`;
   const headers = { ...request.headers, host: coordinator.host };
-  if (tls) {
-    const cookies = coordinatorCookies(request.headers.cookie);
-    if (cookies) headers.cookie = cookies;
-    else delete headers.cookie;
-  }
+  const cookies = coordinatorCookies(request.headers.cookie);
+  if (cookies) headers.cookie = cookies;
+  else delete headers.cookie;
   const upstream = (tls ? https : http).request(
     {
       host: coordinator.hostname,

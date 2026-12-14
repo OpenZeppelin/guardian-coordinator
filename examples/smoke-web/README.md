@@ -35,7 +35,8 @@ on the local Anvil only.
 - In Freighter, select Test Net instead of the custom local network.
 - The coordinator sets its session cookies as `__Host-...; Secure`, which a
   browser does not keep for `http://localhost`. `serve.mjs` renames them on
-  the way through, and sends the coordinator no other cookie.
+  the way through. It sends the coordinator no other cookie, over https or
+  http.
 - The run leaves the fixture accounts registered, and its sessions until they
   expire, in that coordinator's database. Its rate limits apply.
 
@@ -73,8 +74,9 @@ section uses a passkey of your own:
   for a new passkey, and `serve.mjs` (`POST /local/stellar/passkey-account`)
   deploys a new account with the fixture account's code whose only signer is
   that passkey, then funds it. The passkey and its account are kept in the
-  page's localStorage, so a reload reuses them; a restarted local chain
-  needs a new one.
+  page's localStorage for the fixture they were made with, so a reload
+  reuses them; another fixture (each local run, another network, or
+  `--new-fixture`) starts without one.
 - **Log in**, **Create proposal** and the whole-flow button show the passkey
   prompt for each login and signature, through the Stellar client's
   `webauthnSessionSigner` and `webauthnSigData`. One signature completes a
@@ -121,8 +123,9 @@ threshold policy, so all three must sign.
 registers the account, creates the proposal with the browser key, approves it
 with the passkey, checks that the chain refuses the transaction with two
 signatures of three, approves it with Freighter and executes it. The browser
-key and the account are kept in localStorage with the passkey and wallet they
-were set up for; a different passkey or wallet needs a new setup. WebCrypto
+key and the account are kept in localStorage (per fixture, as above) with the
+passkey and wallet they were set up for; a different passkey or wallet needs
+a new setup. WebCrypto
 Ed25519 needs a current browser (Chrome 137, Firefox 129, Safari 17 or later).
 
 ## No dependencies of its own
