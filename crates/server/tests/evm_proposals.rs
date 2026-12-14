@@ -53,6 +53,118 @@ async fn evm_login_binds_the_deployment_and_registration_reads_the_validator() {
 
 #[tokio::test]
 #[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_registration_with_a_validator_that_reverts_on_the_signer_reads_is_refused() {
+    // An "account" that answers 1 (true) to every call, so it reports any
+    // module as installed, and a "validator" that reverts on every call (as
+    // an installed module that is not the multisig validator might).
+    let fake_account = "0x00000000000000000000000000000000c0de0a01";
+    let reverting = "0x00000000000000000000000000000000c0de0a02";
+    // Setting code mines blocks: not while another test waits for finality.
+    let window = finality_window().await;
+    // PUSH1 1 PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+    set_code(fake_account, "0x600160005260206000f3").await;
+    // PUSH1 0 PUSH1 0 REVERT
+    set_code(reverting, "0x60006000fd").await;
+    drop(window);
+
+    let base = start().await;
+    let a = wallet(0x44);
+    let token = session(&base, &a).await;
+    let refused = post(
+        &base,
+        "/evm/accounts",
+        json!({
+            "network": CHAIN,
+            "account_address": fake_account,
+            "multisig_validator_address": reverting,
+            "signer_id": a.address,
+        }),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["code"], "evm_validator_unsupported");
+    assert_eq!(refused.body["meta"]["retryable"], false);
+
+    // Nothing was stored for the account.
+    let path = format!("/evm/proposals?account_id=evm:{CHAIN}:{fake_account}");
+    let listed = get(&base, &path, &token).await;
+    assert_eq!(listed.status, StatusCode::NOT_FOUND, "{}", listed.body);
+    assert_eq!(listed.body["code"], "account_not_found");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_create_with_a_registered_validator_that_now_reverts_on_the_signer_reads_is_refused() {
+    // This test's own account and validator, so the fixture ones and their
+    // proposals are untouched: an "account" that answers 1 (true) to every
+    // call, and a copy of the fixture validator's code (it has no immutables)
+    // configured with one signer for that account.
+    let fake_account = "0x00000000000000000000000000000000c0de0b01";
+    let validator = "0x00000000000000000000000000000000c0de0b02";
+    let a = wallet(0x44);
+    let window = finality_window().await;
+    set_code(fake_account, "0x600160005260206000f3").await;
+    set_code(validator, &code_at(&env("EVM_LOCAL_VALIDATOR")).await).await;
+    configure_validator(validator, fake_account, &[&a.address], 1).await;
+    drop(window);
+
+    let base = start().await;
+    let token = session(&base, &a).await;
+    let registered = post(
+        &base,
+        "/evm/accounts",
+        json!({
+            "network": CHAIN,
+            "account_address": fake_account,
+            "multisig_validator_address": validator,
+            "signer_id": a.address,
+        }),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    assert_eq!(registered.body["threshold"], 1);
+
+    // The registered validator now fails every call.
+    let window = finality_window().await;
+    set_code(validator, "0x60006000fd").await;
+    drop(window);
+
+    let account_id = format!("evm:{CHAIN}:{fake_account}");
+    let hash = fresh_hash(0);
+    let refused = post(
+        &base,
+        "/evm/proposals",
+        json!({
+            "account_id": account_id,
+            "signer_id": a.address,
+            "user_op_hash": format!("0x{}", hex::encode(hash)),
+            "nonce": fresh_nonce(0).to_string(),
+            "ttl_seconds": 3600,
+            "payload": "{\"user_operation\":\"opaque\"}",
+            "signature": {"kind": "ecdsa", "value": sign(&a, &hash)},
+        }),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["code"], "evm_validator_unsupported");
+    assert_eq!(refused.body["meta"]["retryable"], false);
+
+    // The registration stays and no proposal was stored.
+    let listed = get(
+        &base,
+        &format!("/evm/proposals?account_id={account_id}"),
+        &token,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body["proposals"], json!([]), "{}", listed.body);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
 async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
     let base = start().await;
     let (a, b, d, e) = (wallet(0x44), wallet(0x45), wallet(0x47), wallet(0x48));

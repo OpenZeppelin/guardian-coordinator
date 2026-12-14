@@ -66,6 +66,15 @@ use it.
   stored) answers the new `409 proposal_network_conflict`; before, it
   returned that proposal, which get, approve and cancel then reported as
   `proposal_not_found`.
+- **Breaking** EVM: a validator that fails one of the signer reads
+  (`getSignerCount`, `getSigners`, `threshold`) while executing it (a revert,
+  for example), at registration (`POST /evm/accounts`) or proposal creation
+  (`POST /evm/proposals`), now answers 400 `evm_validator_unsupported` (not
+  retryable) instead of 502 `rpc_validation_failed` (retryable). The same
+  request gets the same answer until the contract or the account changes;
+  the likely cause is a module installed on the account that is not the
+  multisig validator. A client that retried `rpc_validation_failed` or
+  treated it as an outage sees a request error for this case instead.
 
 ### Stellar client
 
@@ -77,3 +86,5 @@ use it.
 - The README states the rule the server-side check only backs up: never sign
   a `userOpHash` that a proposer or the coordinator supplies without
   recomputing it from the user operation.
+- `GUARDIAN_EVM_ERROR_CODES` includes `evm_validator_unsupported`, so
+  `GuardianEvmHttpError.code` names it instead of `null`.

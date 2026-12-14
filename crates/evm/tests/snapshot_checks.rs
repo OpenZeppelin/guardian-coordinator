@@ -1,4 +1,5 @@
-//! The signer list a validator returns: duplicates and non-address signers.
+//! The signer list a validator returns: duplicates, non-address signers and
+//! a validator that reverts on the signer reads.
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use coordinator_evm::abi;
 use coordinator_evm::config::EvmConfig;
 use coordinator_evm::error::EvmError;
 use coordinator_evm::family::{EvmFamily, RegisterRequest};
-use coordinator_network_api::{AccountTarget, Actor, CommonError, Proposals};
+use coordinator_network_api::{AccountTarget, Actor, CommonError, Proposals, WireError};
 use serde_json::{Value, json};
 
 const ACCOUNT: [u8; 20] = [0xaa; 20];
@@ -44,20 +45,39 @@ fn bytes_array(entries: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-async fn handle(State(signers): State<Arc<Vec<Vec<u8>>>>, Json(body): Json<Value>) -> Json<Value> {
+/// What the fake validator holds: its signers, and the selector of the read
+/// it reverts on, if any.
+struct Validator {
+    signers: Vec<Vec<u8>>,
+    reverts_on: Option<Vec<u8>>,
+}
+
+async fn handle(State(validator): State<Arc<Validator>>, Json(body): Json<Value>) -> Json<Value> {
     let selector = |calldata: &[u8]| hex::encode(&calldata[..4]);
+    let signers = &validator.signers;
     let result = match body["method"].as_str() {
         Some("eth_chainId") => json!("0x7a69"),
         Some("eth_blockNumber") => json!("0x2a"),
         Some("eth_call") => {
             let data = body["params"][0]["data"].as_str().unwrap();
             let called = &data[2..10];
+            if validator
+                .reverts_on
+                .as_deref()
+                .is_some_and(|reverted| called == selector(reverted))
+            {
+                return Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"code": 3, "message": "execution reverted", "data": "0x"}
+                }));
+            }
             let answer = if called == selector(&abi::is_validator_installed(&VALIDATOR)) {
                 word(1)
             } else if called == selector(&abi::get_signer_count(&ACCOUNT)) {
                 word(signers.len() as u64)
             } else if called == selector(&abi::get_signers(&ACCOUNT, 0, 1)) {
-                bytes_array(&signers)
+                bytes_array(signers)
             } else {
                 word(1)
             };
@@ -69,9 +89,19 @@ async fn handle(State(signers): State<Arc<Vec<Vec<u8>>>>, Json(body): Json<Value
 }
 
 async fn register(signers: Vec<Vec<u8>>) -> Result<Vec<String>, EvmError> {
+    register_reverting(signers, None).await
+}
+
+async fn register_reverting(
+    signers: Vec<Vec<u8>>,
+    reverts_on: Option<Vec<u8>>,
+) -> Result<Vec<String>, EvmError> {
     let app = axum::Router::new()
         .route("/", post(handle))
-        .with_state(Arc::new(signers));
+        .with_state(Arc::new(Validator {
+            signers,
+            reverts_on,
+        }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -125,6 +155,16 @@ async fn a_repeated_signer_is_a_malformed_answer() {
 }
 
 #[tokio::test]
+async fn a_validator_that_answers_no_signers_is_still_a_malformed_answer() {
+    let error = register(Vec::new()).await.unwrap_err();
+    assert!(
+        matches!(error, EvmError::Common(CommonError::RpcValidationFailed)),
+        "{error:?}"
+    );
+    assert!(error.retryable());
+}
+
+#[tokio::test]
 async fn a_signer_that_is_not_an_address_is_an_unsupported_account() {
     let mut passkey = VALIDATOR.to_vec();
     passkey.extend([7u8; 64]);
@@ -133,4 +173,25 @@ async fn a_signer_that_is_not_an_address_is_an_unsupported_account() {
         matches!(error, EvmError::Common(CommonError::InvalidInput { .. })),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_validator_that_reverts_on_a_signer_read_is_unsupported() {
+    for read in [
+        abi::get_signer_count(&ACCOUNT),
+        abi::get_signers(&ACCOUNT, 0, 1),
+        abi::threshold(&ACCOUNT),
+    ] {
+        let error = register_reverting(vec![SIGNER.to_vec()], Some(read.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EvmError::ValidatorUnsupported),
+            "selector {}: {error:?}",
+            hex::encode(&read[..4])
+        );
+        assert_eq!(error.status(), http::StatusCode::BAD_REQUEST);
+        assert_eq!(error.code(), "evm_validator_unsupported");
+        assert!(!error.retryable(), "every retry reads the same contract");
+    }
 }

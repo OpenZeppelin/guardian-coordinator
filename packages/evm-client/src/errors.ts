@@ -28,6 +28,7 @@ export const GUARDIAN_EVM_ERROR_CODES = [
   'unsupported_evm_chain',
   'invalid_evm_proposal',
   'evm_validator_not_installed',
+  'evm_validator_unsupported',
 ] as const;
 
 export type GuardianEvmErrorCode = (typeof GUARDIAN_EVM_ERROR_CODES)[number];

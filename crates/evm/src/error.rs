@@ -10,12 +10,14 @@ pub enum EvmError {
     UnsupportedChain { chain_id: String },
     InvalidProposal { reason: &'static str },
     ValidatorNotInstalled,
+    ValidatorUnsupported,
 }
 
 pub const EVM_ERROR_CODES: &[&str] = &[
     "unsupported_evm_chain",
     "invalid_evm_proposal",
     "evm_validator_not_installed",
+    "evm_validator_unsupported",
 ];
 
 impl EvmError {
@@ -54,7 +56,9 @@ impl WireError for EvmError {
             EvmError::UnsupportedChain { .. } | EvmError::InvalidProposal { .. } => {
                 StatusCode::BAD_REQUEST
             }
-            EvmError::ValidatorNotInstalled => StatusCode::BAD_REQUEST,
+            EvmError::ValidatorNotInstalled | EvmError::ValidatorUnsupported => {
+                StatusCode::BAD_REQUEST
+            }
         }
     }
 
@@ -64,6 +68,7 @@ impl WireError for EvmError {
             EvmError::UnsupportedChain { .. } => "unsupported_evm_chain",
             EvmError::InvalidProposal { .. } => "invalid_evm_proposal",
             EvmError::ValidatorNotInstalled => "evm_validator_not_installed",
+            EvmError::ValidatorUnsupported => "evm_validator_unsupported",
         }
     }
 
@@ -74,6 +79,9 @@ impl WireError for EvmError {
             EvmError::InvalidProposal { .. } => "The proposal is not acceptable.",
             EvmError::ValidatorNotInstalled => {
                 "The multisig validator is not installed on the account."
+            }
+            EvmError::ValidatorUnsupported => {
+                "The multisig validator does not answer the signer reads for this account."
             }
         }
     }
@@ -95,7 +103,7 @@ impl WireError for EvmError {
             EvmError::InvalidProposal { reason } => {
                 meta.insert("reason".into(), (*reason).into());
             }
-            EvmError::ValidatorNotInstalled => {}
+            EvmError::ValidatorNotInstalled | EvmError::ValidatorUnsupported => {}
         }
         meta
     }
