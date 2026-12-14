@@ -56,6 +56,24 @@ fn rpc_unavailable(reply: &common::Reply) -> bool {
     reply.status == StatusCode::BAD_GATEWAY && reply.body["code"] == "rpc_unavailable"
 }
 
+/// Reads a proposal once the restarts are over. The read asks the chain, and
+/// a failed chain read says nothing about what the store kept, so it is tried
+/// again for up to 30 seconds.
+async fn stored_proposal(base: &str, id: &str, cookie: &str) -> common::Reply {
+    let path = format!(
+        "/stellar/proposals/{id}?account_id={}",
+        common::stellar::account_id()
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = common::get(base, &path, cookie).await;
+        if !rpc_unavailable(&reply) || Instant::now() >= deadline {
+            return reply;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn spawn(port: u16, config: &std::path::Path) -> Child {
     let log = server_log();
     Command::new(env!("CARGO_BIN_EXE_guardian-coordinator"))
@@ -301,15 +319,7 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
         "no write was acknowledged; the test proved nothing"
     );
     for id in &ids {
-        let reply = common::get(
-            &base,
-            &format!(
-                "/stellar/proposals/{id}?account_id={}",
-                common::stellar::account_id()
-            ),
-            &cookie,
-        )
-        .await;
+        let reply = stored_proposal(&base, id, &cookie).await;
         assert_eq!(
             reply.status,
             StatusCode::OK,
@@ -324,15 +334,7 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
         "no approval was acknowledged; the test proved nothing about approvals"
     );
     for id in &approvals {
-        let reply = common::get(
-            &base,
-            &format!(
-                "/stellar/proposals/{id}?account_id={}",
-                common::stellar::account_id()
-            ),
-            &cookie,
-        )
-        .await;
+        let reply = stored_proposal(&base, id, &cookie).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         assert!(
             common::stellar::signers_of(&reply.body).contains(&b.signer_id),
@@ -345,16 +347,7 @@ async fn a_killed_coordinator_loses_nothing_it_acknowledged() {
         "no login was acknowledged; the test proved nothing about sessions"
     );
     for token in &logins {
-        let reply = common::get(
-            &base,
-            &format!(
-                "/stellar/proposals/{}?account_id={}",
-                ids[0],
-                common::stellar::account_id()
-            ),
-            token,
-        )
-        .await;
+        let reply = stored_proposal(&base, &ids[0], token).await;
         assert_eq!(
             reply.status,
             StatusCode::OK,

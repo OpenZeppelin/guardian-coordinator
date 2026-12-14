@@ -288,6 +288,9 @@ async fn own_account(signers: &[&Wallet]) -> String {
     for signer in signers {
         data.extend(word(&address_bytes(&signer.address)));
     }
+    // One test at a time: the transaction comes from the sender every test
+    // shares, and the blocks move the finalized block.
+    let window = finality_window().await;
     rpc(
         "eth_sendTransaction",
         serde_json::json!([{
@@ -298,6 +301,7 @@ async fn own_account(signers: &[&Wallet]) -> String {
     )
     .await;
     mine(3).await;
+    drop(window);
     address
 }
 
