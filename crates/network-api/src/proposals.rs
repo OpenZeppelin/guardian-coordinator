@@ -152,6 +152,15 @@ pub trait Proposals: Network {
     /// the account, is `pending_proposals_limit`. None: no limit.
     const MAX_OBSERVATION_KEYS_PER_ACCOUNT: Option<usize> = None;
 
+    /// How far, in ledgers, a stored proposal's `created_at_ledger` may be
+    /// above the latest ledger before `observe` reports it `Absent` (the
+    /// network was reset). A create does not count such a proposal against
+    /// the per-account cap or the proposer's share, judged by the
+    /// admission's `observed_ledger`, so proposals no request can see or
+    /// cancel do not refuse new ones. None: every proposal not yet expired
+    /// counts.
+    const RESET_MARGIN_LEDGERS: Option<i64> = None;
+
     fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, Self::Error>;
 
     fn parse_acting_signer(&self, raw: &str) -> Result<String, Self::Error>;

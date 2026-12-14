@@ -17,7 +17,9 @@ use crate::config::NetworkConfig;
 use crate::delegated::{ChainState, DelegatedEntry, DelegatedSigner, chain_check};
 use crate::encoding::{decode_canonical_base64, decode_lower_hex_32, encode_base64};
 use crate::error::{AccountCodeReason, InvalidProposalReason, StellarError};
-use crate::expiry::{check_create_window, check_rule_valid, liveness};
+use crate::expiry::{
+    NETWORK_RESET_MARGIN_LEDGERS, check_create_window, check_rule_valid, liveness,
+};
 use crate::family::{ProofInput, StellarFamily, StellarNetwork};
 use crate::ids::{
     AccountId, ContractAddress, DelegatedAddress, NetworkName, SignerId, VerifierAllowlists,
@@ -364,6 +366,9 @@ impl Proposals for StellarFamily {
     type SignatureInput = ProofInput;
     type Facts = Facts;
     type Snapshot = RuleSnapshot;
+
+    /// The margin `liveness` hides a proposal by.
+    const RESET_MARGIN_LEDGERS: Option<i64> = Some(NETWORK_RESET_MARGIN_LEDGERS);
 
     fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, StellarError> {
         self.target(raw).map(|(target, _)| target)
@@ -995,5 +1000,25 @@ mod lifetime_tests {
         assert_eq!(refused.code(), "stellar_entry_expired");
         // What admit answers for the same condition.
         assert_eq!(Err(refused), check_create_window(101, 101, 1_000));
+    }
+
+    #[test]
+    fn a_create_stops_counting_a_proposal_exactly_when_liveness_hides_it() {
+        // The store counts a row against the cap while its creation ledger
+        // is at most the latest ledger plus `RESET_MARGIN_LEDGERS`.
+        let margin = <StellarFamily as Proposals>::RESET_MARGIN_LEDGERS.unwrap();
+        assert_eq!(margin, NETWORK_RESET_MARGIN_LEDGERS);
+        let latest = 1_000u32;
+        for created in [
+            i64::from(latest),
+            i64::from(latest) + margin,
+            i64::from(latest) + margin + 1,
+            i64::from(latest) + 50_000,
+        ] {
+            let counted = created <= i64::from(latest) + margin;
+            let hidden = liveness(latest, 5_000, Some(created), true, false)
+                == coordinator_network_api::Liveness::Absent;
+            assert_eq!(counted, !hidden, "created at ledger {created}");
+        }
     }
 }
