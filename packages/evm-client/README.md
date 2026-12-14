@@ -246,9 +246,21 @@ await client.cancelProposal({ accountId, proposalId: proposal.proposalId, signer
 - Addresses are sent in lowercase; the package lowercases the addresses it is
   given. Only the proposer can cancel.
 - An account holds at most a deployment-set number of active proposals
-  (100 by default). A create at the limit first removes the account's
-  executed and expired proposals, then answers `pending_proposals_limit` if
-  it is still full.
+  (100 by default), and one proposer at most half of them. A create at
+  either limit first removes the account's executed and expired proposals,
+  then answers `pending_proposals_limit` if it is still at the limit. The
+  error does not say which limit; another signer may still be able to
+  create.
+- An account's active proposals may use at most 8 distinct nonce keys (the
+  high 192 bits of `nonce`), and one proposer's active proposals at most 4,
+  whatever the deployment sets: each key costs the server one chain read
+  per list request. The proposer's limit counts every key its proposals
+  use, including keys another signer opened first, so one signer cannot
+  hold every key (two together still can). A create in a key its proposer
+  already holds is not limited by this; one that would add a fifth key to
+  its proposer's proposals, or a ninth to the account's, answers
+  `pending_proposals_limit` too, after the same removal. Sequential nonces
+  of one key never reach it.
 - `listProposals` reads every page of the list and returns all of them.
   `listProposalsPage(accountId, { cursor, limit })` reads one page (one
   request) and returns `{ proposals, nextCursor }`; pass `nextCursor` back as

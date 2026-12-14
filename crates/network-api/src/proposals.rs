@@ -71,6 +71,12 @@ pub struct Admission<F, S> {
     pub created_at_ledger: Option<i64>,
     pub first_signature: AcceptedSignature,
     pub observed_ledger: Option<i64>,
+    /// The key of the chain read `Proposals::observe` makes for this
+    /// proposal, when proposals of one account that share it cost one read
+    /// together. Stored in plaintext and counted at create against
+    /// `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`, for the account and
+    /// for the proposer's own proposals; at most 32 bytes.
+    pub observation_key: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -135,6 +141,17 @@ pub trait Proposals: Network {
     type Facts: Serialize + DeserializeOwned + Clone + Send + Sync;
     type Snapshot: SnapshotView + Serialize + DeserializeOwned + Clone + Send + Sync;
 
+    /// The most distinct `Admission::observation_key`s an account's active
+    /// proposals may hold, so that `observe` makes a bounded number of chain
+    /// reads for any set of them whatever the proposers chose. One
+    /// proposer's active proposals may hold at most half of it (at least
+    /// one), so one signer cannot hold every key and keep the others from
+    /// opening theirs (two signers together still can). A create with a key
+    /// its proposer already holds is never refused by either limit; one
+    /// that would add a key past the proposer's half, or past this limit for
+    /// the account, is `pending_proposals_limit`. None: no limit.
+    const MAX_OBSERVATION_KEYS_PER_ACCOUNT: Option<usize> = None;
+
     fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, Self::Error>;
 
     fn parse_acting_signer(&self, raw: &str) -> Result<String, Self::Error>;
@@ -183,6 +200,21 @@ pub trait Proposals: Network {
     fn approval_digest_is_sign_in(&self) -> Self::Error {
         CommonError::InvalidInput {
             detail: "the signed digest is a sign-in challenge".into(),
+        }
+        .into()
+    }
+
+    /// The refusal of a create whose admitted expiry passed before the
+    /// proposal could be stored: the lifetime asked for was too short.
+    /// `observed_ledger` is the ledger the expiry was judged by, when it is
+    /// a ledger: the admission's, or a later one the create observed.
+    fn proposal_lifetime_ended(
+        &self,
+        _expiry: Expiry,
+        _observed_ledger: Option<i64>,
+    ) -> Self::Error {
+        CommonError::InvalidInput {
+            detail: "the proposal's lifetime ended before it was stored".into(),
         }
         .into()
     }

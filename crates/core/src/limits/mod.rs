@@ -1,3 +1,4 @@
+mod cooldown;
 mod window;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +10,8 @@ use axum::response::{IntoResponse, Response};
 use coordinator_network_api::CommonError;
 
 pub use window::WindowLimiter;
+
+use cooldown::Cooldowns;
 
 use crate::auth::handlers::ClientKey;
 use crate::error::ApiError;
@@ -26,6 +29,10 @@ pub struct RateLimitConfig {
     /// each registration reads the chain, and sessions are free to create.
     pub register_per_address_per_min: u32,
     pub proposal_writes_per_min: u32,
+    /// Proposal creates and approvals per client address, whatever the
+    /// session: on EVM a create reads the chain before it checks membership,
+    /// and sessions are free to create.
+    pub proposal_writes_per_address_per_min: u32,
     pub max_replicas: u32,
 }
 
@@ -39,6 +46,7 @@ impl Default for RateLimitConfig {
             register_per_min: 10,
             register_per_address_per_min: 30,
             proposal_writes_per_min: 60,
+            proposal_writes_per_address_per_min: 180,
             max_replicas: 1,
         }
     }
@@ -71,22 +79,37 @@ pub struct RateLimits {
     register_account: WindowLimiter,
     register_address: WindowLimiter,
     proposal_writes: WindowLimiter,
+    proposal_writes_address: WindowLimiter,
     /// Operator challenges per client, listed key or not (CHALLENGES_PER_CLIENT
     /// over the challenge lifetime, as the store's cap for listed keys).
     operator_challenges: WindowLimiter,
-    /// Accounts whose last prune of inactive proposals freed nothing.
+    /// Accounts whose last prune of inactive proposals, of several pages,
+    /// left the create refused.
     fruitless_prunes: WindowLimiter,
+    /// Clients the challenge store refused at their per-client cap.
+    challenge_cooldowns: Cooldowns,
     shared_key_logged: std::sync::Mutex<Option<Instant>>,
     warned_disabled: AtomicBool,
 }
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
-/// After a prune of several pages that freed nothing, the same account is not
-/// pruned again for this long: a create at the cap then fails fast instead of
-/// reading every stored proposal of the account from the chain again. Applies
-/// whether or not rate limiting is enabled.
+/// After a prune of several pages that left the create refused (whether or
+/// not it removed proposals), the same account is not pruned again for this
+/// long: a create at the cap then fails fast instead of reading every stored
+/// proposal of the account from the chain again. Applies whether or not rate
+/// limiting is enabled.
 const FRUITLESS_PRUNE_PAUSE: Duration = Duration::from_secs(30);
+/// After the store refuses a family challenge because the client holds its
+/// most open challenges, the client's next requests are refused here for the
+/// store's retry time but at most this long, instead of each taking the
+/// deployment-wide issue lock only to be refused. Short, because the client
+/// frees a slot by logging in. Only a refusal starts one: a fixed count per
+/// window would refuse an office behind one address that logs in all day.
+/// Applies whether or not rate limiting is enabled, like the store's caps it
+/// stands in for. Per process: each replica learns of a refusal by asking the
+/// store once itself.
+const CHALLENGE_COOLDOWN: Duration = Duration::from_secs(5);
 
 impl RateLimits {
     pub fn new(config: RateLimitConfig) -> Self {
@@ -106,6 +129,10 @@ impl RateLimits {
                 config.share(config.proposal_writes_per_min),
                 MINUTE,
             ),
+            proposal_writes_address: WindowLimiter::new(
+                config.share(config.proposal_writes_per_address_per_min),
+                MINUTE,
+            ),
             // The store caps open challenges per client at this number across
             // every task; each task's share keeps the stack under it, so a 429
             // never comes from the store (which only listed keys reach).
@@ -119,6 +146,7 @@ impl RateLimits {
                 ),
             ),
             fruitless_prunes: WindowLimiter::new(1, FRUITLESS_PRUNE_PAUSE),
+            challenge_cooldowns: Cooldowns::new(CHALLENGE_COOLDOWN, window::MAX_KEYS),
             shared_key_logged: std::sync::Mutex::new(None),
             warned_disabled: AtomicBool::new(false),
         }
@@ -143,13 +171,41 @@ impl RateLimits {
         self.apply(&self.operator_challenges, "operator_challenge", &client.0)
     }
 
+    /// Refuses a family challenge while the client cools down after the store
+    /// refused it at its per-client cap, with the store's retry time left.
+    pub fn check_challenge_cooldown(&self, client: &ClientKey) -> Result<(), CommonError> {
+        match self.challenge_cooldowns.check_at(&client.0, Instant::now()) {
+            None => Ok(()),
+            Some(retry_after_secs) => {
+                coordinator_network_api::telemetry::rate_limited("challenge_cooldown");
+                Err(CommonError::RateLimitExceeded { retry_after_secs })
+            }
+        }
+    }
+
+    /// Records that the store refused the client at its per-client cap.
+    pub fn challenge_cap_reached(&self, client: &ClientKey, retry_after_secs: u32) {
+        self.challenge_cooldowns
+            .start_at(&client.0, retry_after_secs, Instant::now());
+    }
+
+    /// The client's challenge cooldown, for the challenge store to check
+    /// once a request holds its turn and to start at a refusal.
+    pub fn challenge_cooldown<'a>(&'a self, client: &'a ClientKey) -> ChallengeCooldown<'a> {
+        ChallengeCooldown {
+            limits: self,
+            client,
+        }
+    }
+
     /// Whether a create at the cap may prune the account's inactive proposals.
     pub fn prune_allowed(&self, account_id: &str) -> bool {
         !self.fruitless_prunes.is_exhausted(account_id)
     }
 
-    /// Records a prune that freed nothing, pausing the account's next one.
-    pub fn prune_found_nothing(&self, account_id: &str) {
+    /// Records a prune of several pages that left the create refused,
+    /// pausing the account's next one.
+    pub fn prune_left_create_refused(&self, account_id: &str) {
         let _ = self.fruitless_prunes.check(account_id);
     }
 
@@ -203,27 +259,67 @@ impl RateLimits {
         )
     }
 
+    /// The narrower limits go first, the address limit last, for the reason
+    /// given at `check_proposal_write`: a session or an account at its own
+    /// limit then takes none of the address's slots. A request the address
+    /// limit refuses has still been counted by the session and account
+    /// limits, as at `check_proposal_write`.
     pub fn check_register(
         &self,
         client: &ClientKey,
         session_id: i64,
         account_id: &str,
     ) -> Result<(), CommonError> {
-        self.apply(&self.register_address, "register_address", &client.0)?;
         self.apply(&self.register_session, "register", &session_id.to_string())?;
         self.apply(
             &self.register_account,
             "register",
             &format!("{}|{account_id}", client.0),
-        )
+        )?;
+        self.apply(&self.register_address, "register_address", &client.0)
     }
 
-    pub fn check_proposal_write(&self, session_id: i64) -> Result<(), CommonError> {
+    /// The session limit goes first. A limiter counts a request when it lets
+    /// it through, so with the address first a session retrying past its own
+    /// limit would still use up the address's budget, and every other
+    /// session behind that address (an office, a NAT) would get 429. This
+    /// way a looping session uses at most its own limit, and a client that
+    /// mints fresh sessions is still bound by the address limit. The reverse
+    /// does not hold: a request the address limit refuses has already been
+    /// counted against its session, whose window can stay used up after the
+    /// address's window starts again.
+    pub fn check_proposal_write(
+        &self,
+        client: &ClientKey,
+        session_id: i64,
+    ) -> Result<(), CommonError> {
         self.apply(
             &self.proposal_writes,
             "proposal_writes",
             &session_id.to_string(),
+        )?;
+        self.apply(
+            &self.proposal_writes_address,
+            "proposal_writes_address",
+            &client.0,
         )
+    }
+}
+
+/// One client's challenge cooldown (`RateLimits::challenge_cooldown`).
+pub struct ChallengeCooldown<'a> {
+    limits: &'a RateLimits,
+    client: &'a ClientKey,
+}
+
+impl crate::auth::store::ClientCooldown for ChallengeCooldown<'_> {
+    fn check(&self) -> Result<(), CommonError> {
+        self.limits.check_challenge_cooldown(self.client)
+    }
+
+    fn start(&self, retry_after_secs: u32) {
+        self.limits
+            .challenge_cap_reached(self.client, retry_after_secs);
     }
 }
 
@@ -357,14 +453,80 @@ mod tests {
     }
 
     #[test]
+    fn a_session_or_account_at_its_register_limit_does_not_use_up_its_address() {
+        let limits = RateLimits::new(RateLimitConfig {
+            register_per_min: 1,
+            register_per_address_per_min: 3,
+            ..RateLimitConfig::default()
+        });
+        limits.check_register(&key("a"), 1, "acc1").unwrap();
+        for _ in 0..10 {
+            assert!(
+                limits.check_register(&key("a"), 1, "acc2").is_err(),
+                "same session"
+            );
+        }
+        for session in 2..12 {
+            assert!(
+                limits.check_register(&key("a"), session, "acc1").is_err(),
+                "same account and address"
+            );
+        }
+        limits
+            .check_register(&key("a"), 20, "acc3")
+            .expect("the refused requests took none of the address's slots");
+        limits.check_register(&key("a"), 21, "acc4").unwrap();
+        assert!(
+            limits.check_register(&key("a"), 22, "acc5").is_err(),
+            "the address limit still binds fresh sessions and accounts"
+        );
+    }
+
+    #[test]
     fn proposal_writes_are_keyed_by_session() {
         let limits = RateLimits::new(RateLimitConfig {
             proposal_writes_per_min: 1,
             ..RateLimitConfig::default()
         });
-        limits.check_proposal_write(7).unwrap();
-        assert!(limits.check_proposal_write(7).is_err());
-        limits.check_proposal_write(8).unwrap();
+        limits.check_proposal_write(&key("a"), 7).unwrap();
+        assert!(limits.check_proposal_write(&key("a"), 7).is_err());
+        limits.check_proposal_write(&key("a"), 8).unwrap();
+    }
+
+    #[test]
+    fn proposal_writes_are_also_limited_per_address_across_sessions() {
+        let limits = RateLimits::new(RateLimitConfig {
+            proposal_writes_per_address_per_min: 2,
+            ..RateLimitConfig::default()
+        });
+        limits.check_proposal_write(&key("a"), 1).unwrap();
+        limits.check_proposal_write(&key("a"), 2).unwrap();
+        assert!(
+            limits.check_proposal_write(&key("a"), 3).is_err(),
+            "fresh sessions from one address"
+        );
+        limits.check_proposal_write(&key("b"), 4).unwrap();
+    }
+
+    #[test]
+    fn a_session_at_its_limit_does_not_use_up_its_address() {
+        let limits = RateLimits::new(RateLimitConfig {
+            proposal_writes_per_min: 2,
+            proposal_writes_per_address_per_min: 3,
+            ..RateLimitConfig::default()
+        });
+        limits.check_proposal_write(&key("a"), 1).unwrap();
+        limits.check_proposal_write(&key("a"), 1).unwrap();
+        for _ in 0..10 {
+            assert!(limits.check_proposal_write(&key("a"), 1).is_err());
+        }
+        limits
+            .check_proposal_write(&key("a"), 2)
+            .expect("the refused retries took none of the address's slots");
+        assert!(
+            limits.check_proposal_write(&key("a"), 3).is_err(),
+            "the address limit still binds fresh sessions"
+        );
     }
 
     #[test]
@@ -386,6 +548,20 @@ mod tests {
             "sustained per address"
         );
         limits.check_address(&key("b"), "/x").unwrap();
+    }
+
+    #[test]
+    fn a_challenge_cooldown_follows_a_cap_refusal_even_with_limits_disabled() {
+        let limits = RateLimits::new(RateLimitConfig::disabled());
+        let client = key("a");
+        limits.check_challenge_cooldown(&client).unwrap();
+        limits.challenge_cap_reached(&client, 200);
+        let refused = limits.check_challenge_cooldown(&client).unwrap_err();
+        assert!(
+            matches!(refused, CommonError::RateLimitExceeded { retry_after_secs } if (199..=200).contains(&retry_after_secs)),
+            "{refused:?}"
+        );
+        limits.check_challenge_cooldown(&key("b")).unwrap();
     }
 
     #[test]

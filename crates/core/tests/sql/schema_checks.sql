@@ -61,6 +61,30 @@ BEGIN
     END;
 END $$;
 
+DO $$
+DECLARE
+    bad BYTEA;
+BEGIN
+    INSERT INTO proposals (account_id, proposal_id, family, network, network_identity, proposer,
+        proposer_kind, facts, snapshot, payload, representation_version, expires_at_ms, created_at,
+        observation_key)
+    VALUES ('stellar:stellar-testnet:CACC', 'k24', 'evm', '31337', '31337', 'x', 'ecdsa', '{}',
+        '{}', '{}', 1, 1, now(), decode(repeat('07', 24), 'hex'));
+    FOREACH bad IN ARRAY ARRAY['\x'::BYTEA, decode(repeat('07', 33), 'hex')] LOOP
+        BEGIN
+            INSERT INTO proposals (account_id, proposal_id, family, network, network_identity,
+                proposer, proposer_kind, facts, snapshot, payload, representation_version,
+                expires_at_ms, created_at, observation_key)
+            VALUES ('stellar:stellar-testnet:CACC', 'kbad', 'evm', '31337', '31337', 'x', 'ecdsa',
+                '{}', '{}', '{}', 1, 1, now(), bad);
+            RAISE EXCEPTION 'an observation key of % bytes was accepted', octet_length(bad);
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+    DELETE FROM proposals WHERE proposal_id = 'k24';
+    RAISE NOTICE 'ok: an observation key is 1 to 32 bytes';
+END $$;
+
 INSERT INTO challenges VALUES (decode(repeat('ab', 32), 'hex'), 'stellar', 'stellar-testnet',
     'external:CV:aa', '203.0.113.7', '{}', now(), now() + interval '300 seconds', NULL);
 

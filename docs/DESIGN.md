@@ -94,7 +94,7 @@ packages/
 | Login | nonce, times, deployment id; single-use challenges; bounds; sessions; cookies | challenge view, signer id syntax, proof verification, chain checks after the proof |
 | Acting signer | checks `signer_id` is a signer of the session | none |
 | Registration | idempotent record, pause fields | request body, chain checks, settings to store (EVM: the validator) |
-| Create | idempotency by id, atomic insert, payload size, pause gate | facts and proposal id, snapshot read, first-signature check |
+| Create | idempotency by id, atomic insert, payload size, pause gate, limits on active proposals | facts and proposal id, snapshot read, first-signature check, observation key |
 | Membership | through `SnapshotView` | snapshot contents |
 | Approve | one signature per signer, atomic insert, pause gate | signature structure, verification, chain checks |
 | Lifecycle | deletes the checked instance on load and in sweeps; keeps it on uncertainty | classifies active, expired or consumed under its finality policy |
@@ -162,7 +162,18 @@ enabled families explicitly, each behind a Cargo feature. Adding one:
   transaction.
 - **Challenges** are single-use, expire after 300 seconds, and are bounded per
   client address (IPv6 by /64) and in total. An unexpired challenge is never
-  evicted.
+  evicted. Each issue takes a deployment-wide lock, so after the store
+  refuses a client at its per-client cap, the process refuses that client's
+  next challenge requests itself for up to 5 seconds (the store's retry
+  time when that is shorter), instead of letting each wait for the lock to be
+  refused. A request already queued for its turn at the lock when the pause
+  starts is refused the same way once its turn comes, without a database
+  connection. Each of those `429`s still reports the store's retry time, the
+  earliest expiry of the client's open challenges. Which challenges are open,
+  and that retry time, are judged by the clock once the lock is held, not
+  when the request arrived. Only that
+  refusal starts the pause (the total cap is not the client's doing), and each
+  replica learns of it on its own.
 - **Sign-in and approvals stay apart.** On EVM a sign-in proof and an
   approval are both ECDSA over a 32-byte digest, and a create states its
   `user_op_hash` instead of the server deriving it. Each EVM challenge stores
@@ -196,10 +207,51 @@ checks it, and broken variants fail their invariants.
   reference it. An approval checked against a deleted instance cannot attach to
   a recreated one.
 - **Admission.** Creates for one account serialize on the account row, so no
-  concurrent create passes the per-account cap. Returning an existing proposal
-  takes no slot. Before counting, a create deletes the account's expired
-  proposals (those of the network identity in use, as the sweep does), so
-  short-lived proposals cannot pile up outside the cap until the sweep.
+  concurrent create passes the per-account cap or a proposer's share of it:
+  half the cap, at least one. Only the proposer can cancel, so without the
+  share one signer could fill the account and keep the others from proposing
+  for as long as it replaces its proposals as they expire (each lives up to
+  a week on EVM). Two signers together can still fill it, and at a cap of 1
+  the share is the whole cap, so the first proposer can. The share applies to
+  single-signer accounts too: a Stellar snapshot lists one rule's signers,
+  not the account's, so it cannot show that nobody else proposes. Returning
+  an existing proposal takes no slot. Before counting, a create deletes the
+  account's expired proposals (those of the network identity in use, as the
+  sweep does), so short-lived proposals cannot pile up outside the cap until
+  the sweep. A create a limit refuses (the cap, the share or the key limits
+  below) then removes the account's executed and expired proposals page by
+  page (500 stored proposals each), trying the create again after each page
+  that removed any and once after the last page (another request may have
+  removed what held it back), until it fits or no page is left. A cleanup of
+  several pages that still ends refused pauses the account's next one for 30
+  seconds, so creates cannot keep every stored proposal under chain reads;
+  the default cap fits one page and is never paused. A new proposal whose
+  admitted expiry has passed by the insert (waiting for the account lock and
+  the cleanup's chain reads take time) is refused, so no proposal is stored
+  already expired: on EVM as `invalid_evm_proposal` (`ttl_seconds`), judged
+  by the clock after the locks and again right before the insert; on Stellar
+  as `stellar_entry_expired`, judged by the latest ledger the create
+  observed (at admission or during the cleanup), which the answer reports.
+  A family can also bound the distinct keys of the chain reads its liveness
+  check makes (`Admission::observation_key`,
+  `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`): EVM allows 8 nonce keys
+  among an account's active proposals, and 4 (half, at least one) among one
+  proposer's, whether or not a cap is set. A list request (one page, at
+  most 500 proposals) is therefore one wave of at most 8 concurrent
+  `getNonce` reads however proposers chose their nonces, and the cleanup
+  above makes at most 8 per page it reads (one page at the default cap). A
+  proposer whose active proposals already span 4 keys cannot add a proposal
+  in any other key, even one another signer opened: it chooses its keys and
+  only it can cancel, so otherwise one signer could hold all 8 and keep the
+  others from opening the key their wallet uses. Two signers together can
+  still fill them. The rules bound how many keys a proposer holds, not how
+  long it holds them: it can replace its proposals as they expire. A create
+  in a key its proposer already holds is never refused by either rule.
+  Every refusal is `pending_proposals_limit`, and the cleanup above frees
+  the keys of the proposals it removes. Rows written before the key was
+  stored (or by a replica still on the previous release during a rollout)
+  have none and are not counted until they expire (at most 608,400 seconds
+  on EVM).
 - **Pause and revocation** are ordered against mutations by the same locks. A
   committed pause blocks later mutations; it cannot revoke signatures already
   collected or stop on-chain submission.
@@ -239,7 +291,7 @@ row that expired meanwhile as still active, which errs toward the cap.
 | Initial login | with no cookie: consume the challenge and create the session with its signer |
 | Logout | lock the session, recheck its token, remove the signer or revoke |
 | Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
-| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; insert the instance and first signature together |
+| Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; refuse an admitted expiry that has passed; count against the cap, then the proposer's share, then the proposer's distinct observation keys against half the family's limit and the account's against the limit; insert the instance and first signature together |
 | Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
 | Cancel | recheck session, pause and proposer; delete the loaded instance |
 | Lifecycle deletion | delete only the observed instance, on sufficient evidence |
@@ -315,7 +367,7 @@ affects.
 |---|---|
 | SESS-6, SESS-11, SESS-16 | A verify with a stale session cookie answers `409 session_changed` without replacing the cookie; logout always answers 200 and clears the cookie (Sessions above) |
 | PROP-22 | Lists are paged (`limit`, sealed `cursor`, `next_cursor`); pages count the proposals visible to the session, and a client reads until `next_cursor` is null, because inactive proposals are deleted and left out of a page and one request reads at most 1000 stored rows |
-| PROP-17 | A default cap of 100 active proposals per account; a create at the cap first removes executed and expired proposals |
+| PROP-17 | A default cap of 100 active proposals per account, of which each proposer may hold half (at a cap of 1, the whole cap); a refused create first removes executed and expired proposals, page by page until it fits, and either refusal is `pending_proposals_limit` (409) at step 13 of PROP-19 |
 | REG-4, LIM-9, STATUS-4 | For account code listed in `account_wasm_hashes`, registration reads rules from contract storage, ids up to 1000, not only 0 to 31; `/status` lists the hashes |
 | REG-3 | `stellar_account_code_unsupported` with reason `too_many_rules` when listed code has rule ids past 1000 |
 | REG-7 | `409 account_settings_conflict` when an account is registered again with different settings |
@@ -324,6 +376,7 @@ affects.
 | PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
 | PROP-3, create after a network reconfiguration | `409 proposal_network_conflict` when a create names an id stored under another network identity, instead of returning a proposal that every read then treats as absent |
 | LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset) |
+| LIM-13 | After the store refuses a client at its per-address bound, the process refuses that client's challenge requests for up to 5 seconds without asking the store, so a client that frees a slot by logging in meanwhile is still refused until the pause ends; the spec refuses only while the bound is reached. This keeps a client at its bound from taking the deployment-wide issue lock for every retry (Sessions above) |
 | Error codes | The common `session_signer_limit` replaces `stellar_session_signer_limit` once the spec adopts it; until then Stellar keeps the spec's code |
 | STATUS-2 | `GET /status` reports each family under `domains.<family>`, without Guardian's `environment` and `sessions` |
 | CHAIN-11, Table 6-2 | A delegated create reads the classic account and nonce in a separate call after the signature check, keeping PROP-19's error order at the cost of one call |
@@ -341,6 +394,8 @@ affects.
   digest. Passkeys are not affected: WebAuthn binds the relying party.
 - EVM: no setting for the finality block tag on chains without `finalized`;
   no operator reset for an account whose validator changed; lifecycle reads
-  are not batched with multicall.
+  are not batched with multicall (one `getNonce` per nonce key in each
+  observed page, which is why an account's active proposals may hold at most
+  8 keys: Admission above).
 - A shared Postgres is the only coordination between replicas; rate limits are
   per process, divided by `GUARDIAN_MAX_REPLICAS`.

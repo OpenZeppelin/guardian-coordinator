@@ -21,6 +21,26 @@ use it.
 
 ### Server
 
+- **Breaking** (EVM): an account's active proposals may use at most 8
+  distinct nonce keys (the nonce's high 192 bits), and one proposer's
+  active proposals at most 4, with or without
+  `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`. A list request (one page, at
+  most 500 proposals) therefore makes at most 8 `getNonce` reads however
+  proposers choose their nonces, and a create's cleanup at most 8 per page
+  of 500 stored proposals it reads (one page at the default cap). A client
+  that draws a new nonce key for every proposal must reuse keys. The
+  proposer's limit counts every key its active proposals use, including
+  keys another signer opened first, so one signer cannot hold every key and
+  keep the others from opening theirs (two signers together still can). A
+  create in a key its proposer already holds is never refused by these
+  limits; one that would add a fifth key to its proposer's proposals, or a
+  ninth to the account's, answers `409 pending_proposals_limit`, after
+  removing the account's executed and expired proposals as at the cap. This
+  adds the migration `2026-12-14-000001_proposal_observation_key` (a
+  nullable plaintext `proposals.observation_key`). Proposals created before
+  it, or by tasks still running the previous release during a rolling
+  deploy, have no key and are not counted (so they can add reads) until
+  they expire (at most 608,400 seconds).
 - `GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip` takes the client address for
   rate limits from Cloudflare's `CF-Connecting-IP`, for a server behind
   Cloudflare whose load balancer admits only Cloudflare's ranges. Unset, the
@@ -66,6 +86,34 @@ use it.
   stored) answers the new `409 proposal_network_conflict`; before, it
   returned that proposal, which get, approve and cancel then reported as
   `proposal_not_found`.
+- Proposal creates and approvals are also limited per client address,
+  whatever the session: `GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN`,
+  default 180. Under `GUARDIAN_ENV=prod` it must not be below
+  `GUARDIAN_MAX_REPLICAS`, like the other limits.
+- After a login challenge request is refused because the client address holds
+  `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` open challenges, the server
+  answers that address's challenge requests itself for up to 5 seconds,
+  without asking the database, even with rate limiting off. Each such
+  `429 rate_limit_exceeded` still reports the retry time the database gave
+  (when the address's first open challenge expires), which can be longer. A client that logs in in the meantime gets a
+  challenge again once the pause ends.
+- One proposer may hold at most half of an account's active proposals
+  (`GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`, half of 100 by default, at
+  least 1), so one signer can no longer fill an account and keep its other
+  signers from proposing until those proposals expire. A create past the
+  share answers `409 pending_proposals_limit`, as at the account cap, after
+  removing the account's executed and expired proposals: page by page,
+  trying the create again after each page that removed any and after the
+  last one, until it fits or every stored proposal was read. Single-signer
+  accounts get the half too; raise the cap if they need more. At a cap of 1
+  the share is the whole cap, so the first proposer can fill the account.
+- A create whose lifetime ends before the proposal is stored is refused
+  instead of storing a proposal that has already expired. This can happen
+  with a short lifetime while a create waits for another create of the
+  account or, at a limit, removes executed proposals. On EVM the answer is
+  `400 invalid_evm_proposal` with reason `ttl_seconds`; on Stellar it is
+  `400 stellar_entry_expired`, as at admission, with the latest ledger the
+  create observed.
 - **Breaking** EVM: a validator that fails one of the signer reads
   (`getSignerCount`, `getSigners`, `threshold`) while executing it (a revert,
   for example), at registration (`POST /evm/accounts`) or proposal creation
@@ -83,6 +131,9 @@ use it.
 ### EVM client
 
 - `proposal_network_conflict` is a known error code.
+- The README states the server's limit of 8 distinct nonce keys among an
+  account's active proposals, and of 4 among one proposer's active
+  proposals (`pending_proposals_limit`).
 - The README states the rule the server-side check only backs up: never sign
   a `userOpHash` that a proposer or the coordinator supplies without
   recomputing it from the user operation.

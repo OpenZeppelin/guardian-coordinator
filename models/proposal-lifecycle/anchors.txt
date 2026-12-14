@@ -11,8 +11,28 @@ count|crates/core/src/proposals/store.rs|AccountLock::Update => query.for_update
 count|crates/core/src/proposals/store.rs|lock_active_account(conn, account_id, AccountLock::Share).await?;|2
 count|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|1
 # CreateLock before CreateCount: the count runs after the lock is held
-order|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|let active: i64 = counted.count().get_result(conn).await?;
-count|crates/core/src/proposals/store.rs|let active: i64 = counted.count().get_result(conn).await?;|1
+order|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|let active: i64 = unexpired().count().get_result(conn).await?;
+count|crates/core/src/proposals/store.rs|let active: i64 = unexpired().count().get_result(conn).await?;|1
+# The proposer's share is counted after the cap and before the insert, in
+# the same transaction (CreateCount)
+count|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|1
+order|crates/core/src/proposals/store.rs|let active: i64 = unexpired().count().get_result(conn).await?;|let own: i64 = unexpired()
+order|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|let instance_id: i64 = diesel::insert_into(proposals::table)
+# It counts the proposer's own rows (the first proposer filter in the file
+# follows it) and refuses at the share
+order|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|.filter(proposals::proposer.eq(&admission.first_signature.signer_id))
+order|crates/core/src/proposals/store.rs|.filter(proposals::proposer.eq(&admission.first_signature.signer_id))|if own >= share {
+count|crates/core/src/proposals/store.rs|if own >= share {|1
+order|crates/core/src/proposals/store.rs|if own >= share {|let instance_id: i64 = diesel::insert_into(proposals::table)
+# The family's limits on distinct observation keys (EVM nonce keys), the
+# proposer's keys and then the account's, are counted after the share of
+# proposals and before the insert, in the same transaction and with the same
+# expiry rule (CreateCount; README, Left out)
+count|crates/core/src/proposals/store.rs|let own_keys: Vec<Option<Vec<u8>>> = unexpired()|1
+count|crates/core/src/proposals/store.rs|let keys: Vec<Option<Vec<u8>>> = unexpired()|1
+order|crates/core/src/proposals/store.rs|let own: i64 = unexpired()|let own_keys: Vec<Option<Vec<u8>>> = unexpired()
+order|crates/core/src/proposals/store.rs|let own_keys: Vec<Option<Vec<u8>>> = unexpired()|let keys: Vec<Option<Vec<u8>>> = unexpired()
+order|crates/core/src/proposals/store.rs|let keys: Vec<Option<Vec<u8>>> = unexpired()|let instance_id: i64 = diesel::insert_into(proposals::table)
 # ApproveCommit / CancelCommit act on the loaded instance id
 count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Share).await?;|1
 count|crates/core/src/proposals/store.rs|lock_instance(conn, account_id, instance_id, AccountLock::Update).await?;|1
@@ -27,7 +47,7 @@ count|crates/*/src|insert_signature(|3
 # CreateCount deletes the account's expired rows (any id) before the count
 count|crates/*/src|diesel::delete(current_rows.filter(proposals::expires_at_|2
 order|crates/core/src/proposals/store.rs|lock_active_account(conn, &account.account_id, AccountLock::Update).await?;|let current_rows = proposals::table
-order|crates/core/src/proposals/store.rs|let current_rows = proposals::table|let active: i64 = counted.count().get_result(conn).await?;
+order|crates/core/src/proposals/store.rs|let current_rows = proposals::table|let active: i64 = unexpired().count().get_result(conn).await?;
 count|crates/*/src|delete(proposals::table|2
 count|crates/*/src|delete(proposal_signatures|0
 count|crates/*/src|DELETE FROM proposal|1

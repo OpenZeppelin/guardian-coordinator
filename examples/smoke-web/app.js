@@ -76,6 +76,11 @@ const evmLogin = (signer) =>
   );
 
 const state = { stellarProposal: null, passkeyProposal: null, walletProposal: null, threeProposal: null, evmProposal: null };
+// Every EVM create of this page load uses one nonce key with its own
+// sequence: the server lets one proposer's active proposals use at most 4
+// distinct keys, so a key per click would be refused from the fifth.
+const evmPageKey = BigInt(Date.now());
+let evmSequence = 0n;
 
 const stellarSigner = (name) => ({
   network: S.network,
@@ -628,7 +633,8 @@ const actions = {
   },
   async 'evm-create'() {
     const userOpHash = `0x${randomHex(32)}`;
-    const nonce = (BigInt(Date.now()) << 64n) + BigInt(Math.floor(Math.random() * 1000));
+    evmSequence += 1n;
+    const nonce = (evmPageKey << 64n) + evmSequence;
     state.evmProposal = await evm.createProposal({
       accountId: evmAccount,
       signerId: E.signers[0],

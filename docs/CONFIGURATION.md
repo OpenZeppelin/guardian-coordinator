@@ -77,7 +77,7 @@ Shared by both families; any value outside its range stops startup.
 |---|---|---|
 | `GUARDIAN_SESSION_TTL_SECS` | 28800 (300 to 28800) | Signer session lifetime, reported in `/status` (Stellar SESS-9) |
 | `GUARDIAN_MAX_SIGNERS_PER_SESSION` | 16 (1 to 64) | Signers one session can hold (LIM-6) |
-| `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` | 64 (at least 1) | Unconsumed, unexpired login challenges per client address, IPv6 by /64 (LIM-13) |
+| `GUARDIAN_MAX_OPEN_CHALLENGES_PER_CLIENT` | 64 (at least 1) | Unconsumed, unexpired login challenges per client address, IPv6 by /64 (LIM-13). After the store refuses a client at this cap, the process refuses that client's challenge requests itself for up to 5 seconds, without a database check, even with rate limiting off; each such `429` still reports the store's retry time (the earliest expiry of the client's open challenges, up to the challenge lifetime) |
 | `GUARDIAN_MAX_OPEN_CHALLENGES_TOTAL` | 100000 (at least the per-client limit) | Unconsumed, unexpired login challenges in total (LIM-13) |
 
 ## Networks
@@ -108,7 +108,7 @@ Stellar network's `max_proposal_lifetime_ledgers` exceeds the network's
 |---|---|---|
 | `GUARDIAN_DB_POOL_MAX_SIZE` | 16 (1 to 256) | Pooled connections per process; each process also opens one per sweeper (one for sessions and challenges, plus one per served family) and one for migrations at startup |
 | `GUARDIAN_SWEEP_INTERVAL_SECS` | 3600 (60 to 86400) | How often expired proposals, challenges and sessions are deleted. The first sweep runs 30 to 90 seconds after start |
-| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold; every create first deletes the account's expired ones, and a create at the cap also removes executed ones. Lists are paged (`limit`, default 100), and clients read until `next_cursor` is null |
+| `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` | 100 (1 to 10000) | Active proposals one account may hold, and half of it (at least 1) for each proposer, so one signer cannot fill an account the others share (two signers together still can; at a cap of 1 the share is the whole cap, so the first proposer can). The share applies to single-signer accounts too. Every create first deletes the account's expired ones, and a create refused by the cap, the share or the nonce key limits below also removes executed ones, 500 stored proposals at a time, trying again after each 500 that removed any and after the last, until it fits or all were read. Above 500, a cleanup that read several pages and still ended refused pauses the account's next one for 30 seconds. Lists are paged (`limit`, default 100, at most 500), and clients read until `next_cursor` is null. Independently of this setting, an EVM account's active proposals may use at most 8 distinct nonce keys, and one proposer's active proposals at most 4 (fixed limits, so a list request makes at most 8 concurrent `getNonce` reads, a cleanup at most 8 per page of 500 it reads, and one signer cannot hold every key; two signers together still can). A create in a key its proposer already holds is never refused by them; one past them gets the same answer |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY` | none | Base64 of a 32-byte key; one of the three key sources |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_ID` | `k1` | Key id of `GUARDIAN_STORAGE_ENCRYPTION_KEY`; an error without it |
 | `GUARDIAN_STORAGE_ENCRYPTION_KEY_FILE` | none | Owner-only (`0600`) key document `{"active": "<kid>", "keys": {"<kid>": "<base64>"}}`, which allows rotation |
@@ -137,7 +137,13 @@ a key, stop startup. The file and secret forms allow rotation: new writes use
 
 With a key, `accounts.settings` and the proposal `facts`, `snapshot` and
 `payload` are stored as AES-256-GCM envelopes bound to their row and column;
-identity, routing, expiry and signature columns stay plaintext. The first
+identity, routing, expiry and signature columns stay plaintext, and so does
+`proposals.observation_key`, the nonce key of an EVM proposal's user
+operation (the account's count of distinct keys runs in SQL). It is public
+on chain once the operation executes, but not for a proposal that is
+cancelled or never executes, and for an account whose nonce key embeds its
+validator's address (the OpenZeppelin account's does) it discloses that
+address, which the encrypted settings otherwise hide. The first
 encrypted start writes a marker to `storage_metadata`. Startup then fails if
 encryption is turned on for a database that already holds plaintext accounts
 or proposals, if an encrypted database starts without a key, or if the key
@@ -160,9 +166,17 @@ startup.
 | `GUARDIAN_RATE_REGISTER_PER_MIN` | 10 | Registrations per session, and per account and address |
 | `GUARDIAN_RATE_REGISTER_PER_ADDRESS_PER_MIN` | 30 | Registrations per client address, whatever the session or account |
 | `GUARDIAN_RATE_PROPOSAL_WRITES_PER_MIN` | 60 | Proposal creates and approvals per session |
+| `GUARDIAN_RATE_PROPOSAL_WRITES_PER_ADDRESS_PER_MIN` | 180 | Proposal creates and approvals per client address, IPv6 by /64, whatever the session (a client with many /64 prefixes gets this many per prefix) |
 | (fixed) | 64 per 5 minutes | Operator challenge requests per client address, whatever the key |
 
 List, get, executable and cancel have only the per-address limits.
+
+A registration or proposal write is checked against its session limit (for
+registrations, then the account and address limit) before the per-address
+limit, so a request refused by a narrower limit uses none of the address's
+budget. A request the per-address limit refuses still counts against the
+narrower limits, which can stay used up after the address's minute starts
+again.
 
 The client address is the rightmost `X-Forwarded-For` entry; with no
 `X-Forwarded-For` header, `X-Real-IP`; otherwise the connection address. A

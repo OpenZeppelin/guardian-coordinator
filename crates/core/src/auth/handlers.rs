@@ -145,6 +145,9 @@ async fn challenge<N: Network>(
 ) -> Result<Response, ApiError> {
     state.network.check_network(&body.network)?;
     let signer = state.network.parse_login_signer(&body.signer_id)?;
+    // A client the store just refused at its per-client cap is refused here,
+    // so its retries do not queue for the deployment-wide issue lock.
+    state.limits.check_challenge_cooldown(&client)?;
     let issued_at = Utc::now().timestamp();
     let challenge = Challenge {
         deployment_id: state.config.deployment_id.clone(),
@@ -171,8 +174,12 @@ async fn challenge<N: Network>(
                 per_client: state.config.max_open_challenges_per_client,
                 total: state.config.max_open_challenges_total,
             },
+            // Checked again once the request holds its turn, and started
+            // by a refusal at the per-client cap.
+            &state.limits.challenge_cooldown(&client),
         )
-        .await?;
+        .await
+        .map_err(CommonError::from)?;
     Ok(no_store(Json(view).into_response()))
 }
 

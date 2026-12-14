@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use super::store::{CreateOutcome, RawProposal};
+use super::store::{self, CreateOutcome, RawProposal};
 use crate::auth::cookie::{cookie_name, read_cookie};
 use crate::auth::guard::SessionGuard;
 use crate::auth::handlers::{FamilyState, no_store};
 use crate::auth::store::SessionRecord;
+use crate::cursor::Position;
 use crate::error::ApiError;
 use crate::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::secret::session_digest;
@@ -274,13 +275,16 @@ async fn register<N: Proposals>(
 
 async fn create<N: Proposals>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiJson(body): ApiJson<N::CreateRequest>,
 ) -> Result<Response, ApiError> {
     let (account, signer_raw) = state.network.create_target(&body)?;
     let acting = state.network.parse_acting_signer(&signer_raw)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
-    state.limits.check_proposal_write(auth.session.session_id)?;
+    state
+        .limits
+        .check_proposal_write(&client, auth.session.session_id)?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     let settings = require_registered(&state, &account).await?;
@@ -300,7 +304,6 @@ async fn create<N: Proposals>(
     {
         return Err(state.network.approval_digest_is_sign_in().into());
     }
-    let observed = admission.observed_ledger;
     let encode = |value: Result<Value, serde_json::Error>| {
         value.map_err(|e| CommonError::StorageError {
             detail: e.to_string(),
@@ -316,25 +319,46 @@ async fn create<N: Proposals>(
         created_at_ledger: admission.created_at_ledger,
         first_signature: admission.first_signature,
         observed_ledger: admission.observed_ledger,
+        observation_key: admission.observation_key,
     };
     let requested_payload = raw_admission.payload.clone();
-    let (outcome, expired) = match state
-        .proposals
-        .create(&guard, &account, &actor.signer_kind, raw_admission.clone())
-        .await
-    {
-        // The cap counts every stored proposal not yet expired, including
-        // ones executed on chain that no list has observed. Remove those, as
-        // a list would, and try once more.
-        Err(CommonError::PendingProposalsLimit) => {
-            prune_inactive(&state, &account).await;
-            state
-                .proposals
-                .create(&guard, &account, &actor.signer_kind, raw_admission)
-                .await?
-        }
-        other => other?,
+    let (expiry, admitted) = (raw_admission.expiry, raw_admission.observed_ledger);
+    // Judged by `observed_ledger`: the admitted one, or a later one a cleanup
+    // page observed.
+    let attempt = |observed_ledger: Option<i64>| {
+        let admission = coordinator_network_api::Admission {
+            observed_ledger,
+            ..raw_admission.clone()
+        };
+        state.proposals.create(
+            &guard,
+            &account,
+            &actor.signer_kind,
+            admission,
+            N::MAX_OBSERVATION_KEYS_PER_ACCOUNT,
+        )
     };
+    let (created, observed) = match attempt(admitted).await {
+        // The cap, the proposer's share and the family's limit on distinct
+        // observation keys count every stored proposal not yet expired,
+        // including ones executed on chain that no list has observed. Remove
+        // those, as a list would, trying again until the create fits or no
+        // page is left.
+        Err(CommonError::PendingProposalsLimit) => {
+            prune_inactive(&state, &account, admitted, attempt).await
+        }
+        other => (other, admitted),
+    };
+    let (outcome, expired) = created.map_err(|error| -> ApiError {
+        if error == store::lifetime_ended() {
+            state
+                .network
+                .proposal_lifetime_ended(expiry, observed)
+                .into()
+        } else {
+            error.into()
+        }
+    })?;
     // The account's expired rows the create deleted, a replaced one included.
     telemetry::proposals_deleted(N::FAMILY, telemetry::DeletionReason::Expired, expired);
     let proposal = match outcome {
@@ -356,69 +380,178 @@ async fn create<N: Proposals>(
     Ok(typed(state.network.proposal_view(&proposal, observed)))
 }
 
-/// Deletes the account's stored proposals the chain shows as expired or
-/// consumed, page by page, and stops at the first page that frees a slot.
-/// Best effort: a failed read leaves rows in place, and the caller's retry
-/// then reports the limit as before. A fruitless scan of more than one page
-/// pauses the account's next prune (`RateLimits::prune_allowed`), so creates
-/// at a large cap of active proposals cannot drive repeated full-account RPC
-/// reads. A one-page account (the default cap) is never paused: its prune
-/// costs what a list costs, and a create right after an execution must see it.
-async fn prune_inactive<N: Proposals>(state: &FamilyState<N>, account: &AccountTarget) {
+/// Removes the account's stored proposals the chain shows as expired or
+/// consumed, one page at a time in creation order, for a create the cap, the
+/// proposer's share or the family's limit on distinct observation keys
+/// refused, and tries the create again
+/// (`retry_after_pages`). Answers the last attempt's result, or the refusal,
+/// with the ledger the create was last judged by (`admitted` unless a page
+/// observed a later one).
+///
+/// Unless the create succeeded, a cleanup that read more than one page
+/// pauses the account's next one (`RateLimits::prune_allowed`), whether or
+/// not it removed anything, and also when a failed read or another answer
+/// ended it early. After a cleanup that read every page, one right after would
+/// find at most what the chain did in between. Creates at a large cap of
+/// active proposals thus cannot drive repeated full-account RPC reads. A
+/// one-page account (the default cap) is never paused: its cleanup costs what
+/// a list costs, and a create right after an execution must see it.
+async fn prune_inactive<N, F, Fut>(
+    state: &FamilyState<N>,
+    account: &AccountTarget,
+    admitted: Option<i64>,
+    attempt: F,
+) -> (Result<(CreateOutcome, u64), CommonError>, Option<i64>)
+where
+    N: Proposals,
+    F: Fn(Option<i64>) -> Fut,
+    Fut: Future<Output = Result<(CreateOutcome, u64), CommonError>>,
+{
     if !state.limits.prune_allowed(&account.account_id) {
-        return;
+        return (Err(CommonError::PendingProposalsLimit), admitted);
     }
+    let page_size = state
+        .proposals
+        .observation_page()
+        .unwrap_or(MAX_PROPOSAL_PAGE);
+    let retried = retry_after_pages(
+        admitted,
+        |after: Option<Position>| async move {
+            prune_page(state, account, after.as_ref(), page_size).await
+        },
+        attempt,
+    )
+    .await;
+    if retried.pages > 1 && retried.answer.is_err() {
+        state.limits.prune_left_create_refused(&account.account_id);
+    }
+    (retried.answer, retried.ledger)
+}
+
+/// What one cleanup page did.
+struct Pruned<P> {
+    /// Whether it deleted any proposal.
+    removed: bool,
+    /// The ledger its observation read; none when the family has no ledgers
+    /// or the page observed nothing.
+    observed_ledger: Option<i64>,
+    /// Where the next page starts; none after the last page.
+    next: Option<P>,
+}
+
+struct Retried<T> {
+    answer: Result<T, CommonError>,
+    /// The latest ledger seen: the one the answering attempt was judged by.
+    ledger: Option<i64>,
+    /// Pages read.
+    pages: u32,
+}
+
+/// Reads cleanup pages (`page`, from the start and then from each page's
+/// `next`) and tries the create again (`attempt`) after each page that
+/// removed any proposal, and once after the last page if it removed none:
+/// another request (a list, a cancel) may have removed what held the create
+/// back after the first refusal, so this cleanup found nothing left to
+/// remove although the create now fits. It stops at the first
+/// attempt that is not refused by a limit and answers it, so a create that
+/// fits after one page reads no further, while a page that frees only other
+/// proposers' slots, or removes proposals whose observation key other active
+/// proposals still hold, does not end it. When no page is left, the refusal
+/// is answered. Best effort: a failed read or delete (`page` answers `None`) ends
+/// the cleanup with the refusal and no further attempt.
+///
+/// Each attempt is judged by the latest ledger seen so far: the admitted one,
+/// raised to any later ledger a page observed, so a lifetime that ended
+/// during the cleanup is refused as the cleanup would judge a stored
+/// proposal. A family without ledgers (`admitted` is none) passes none.
+async fn retry_after_pages<P, T, Page, PageFut, Attempt, AttemptFut>(
+    admitted: Option<i64>,
+    mut page: Page,
+    attempt: Attempt,
+) -> Retried<T>
+where
+    Page: FnMut(Option<P>) -> PageFut,
+    PageFut: Future<Output = Option<Pruned<P>>>,
+    Attempt: Fn(Option<i64>) -> AttemptFut,
+    AttemptFut: Future<Output = Result<T, CommonError>>,
+{
     let mut after = None;
+    let mut ledger = admitted;
     let mut pages = 0;
-    loop {
-        pages += 1;
-        let Ok((page, next)) = state
-            .proposals
-            .list_for_observation(&account.account_id, after.as_ref(), MAX_PROPOSAL_PAGE)
-            .await
-        else {
-            return;
+    let answer = loop {
+        let Some(pruned) = page(after.take()).await else {
+            break Err(CommonError::PendingProposalsLimit);
         };
-        let stored: Vec<Stored<N>> = page
-            .into_iter()
-            .filter_map(|raw| decode::<N>(raw).ok())
-            .collect();
-        if !stored.is_empty() {
-            let refs: Vec<&Stored<N>> = stored.iter().collect();
-            let Ok(observation) = state.network.observe(&account.network, &refs).await else {
-                return;
-            };
-            if observation.states.len() != stored.len() {
-                return;
-            }
-            let mut ids = Vec::new();
-            let mut reasons = Vec::new();
-            for (proposal, liveness) in stored.iter().zip(&observation.states) {
-                if matches!(liveness, Liveness::Expired | Liveness::Consumed) {
-                    ids.push(proposal.instance_id);
-                    reasons.push(deletion_reason(liveness));
-                }
-            }
-            if state.proposals.delete_instances(&ids).await.is_err() {
-                return;
-            }
-            for reason in reasons {
-                telemetry::proposals_deleted(N::FAMILY, reason, 1);
-            }
-            if !ids.is_empty() {
-                return;
+        pages += 1;
+        if let (Some(judged), Some(seen)) = (ledger, pruned.observed_ledger) {
+            ledger = Some(judged.max(seen));
+        }
+        if pruned.removed || pruned.next.is_none() {
+            match attempt(ledger).await {
+                Err(CommonError::PendingProposalsLimit) => {}
+                other => break other,
             }
         }
-        match next {
+        match pruned.next {
             Some(position) => after = Some(position),
-            None => {
-                if pages > 1 {
-                    state.limits.prune_found_nothing(&account.account_id);
-                }
-                return;
-            }
+            None => break Err(CommonError::PendingProposalsLimit),
+        }
+    };
+    Retried {
+        answer,
+        ledger,
+        pages,
+    }
+}
+
+/// Observes one page of the account's stored proposals after `after` and
+/// deletes those the chain shows as expired or consumed. Says whether any
+/// was deleted, the ledger the observation read and where the next page
+/// starts; `None` when a read or the delete failed.
+async fn prune_page<N: Proposals>(
+    state: &FamilyState<N>,
+    account: &AccountTarget,
+    after: Option<&Position>,
+    page_size: i64,
+) -> Option<Pruned<Position>> {
+    let (page, next) = state
+        .proposals
+        .list_for_observation(&account.account_id, after, page_size)
+        .await
+        .ok()?;
+    let stored: Vec<Stored<N>> = page
+        .into_iter()
+        .filter_map(|raw| decode::<N>(raw).ok())
+        .collect();
+    if stored.is_empty() {
+        return Some(Pruned {
+            removed: false,
+            observed_ledger: None,
+            next,
+        });
+    }
+    let refs: Vec<&Stored<N>> = stored.iter().collect();
+    let observation = state.network.observe(&account.network, &refs).await.ok()?;
+    if observation.states.len() != stored.len() {
+        return None;
+    }
+    let mut ids = Vec::new();
+    let mut reasons = Vec::new();
+    for (proposal, liveness) in stored.iter().zip(&observation.states) {
+        if matches!(liveness, Liveness::Expired | Liveness::Consumed) {
+            ids.push(proposal.instance_id);
+            reasons.push(deletion_reason(liveness));
         }
     }
+    state.proposals.delete_instances(&ids).await.ok()?;
+    for reason in reasons {
+        telemetry::proposals_deleted(N::FAMILY, reason, 1);
+    }
+    Some(Pruned {
+        removed: !ids.is_empty(),
+        observed_ledger: observation.observed_ledger,
+        next,
+    })
 }
 
 async fn list<N: Proposals>(
@@ -570,6 +703,7 @@ async fn executable<N: Proposals>(
 
 async fn approve<N: Proposals>(
     State(state): State<FamilyState<N>>,
+    Extension(client): Extension<ClientKey>,
     headers: HeaderMap,
     ApiPath(proposal_id): ApiPath<String>,
     ApiJson(body): ApiJson<ApproveRequest<N::SignatureInput>>,
@@ -578,7 +712,9 @@ async fn approve<N: Proposals>(
     let acting = state.network.parse_acting_signer(&body.signer_id)?;
     let account = state.network.parse_account_id(&body.account_id)?;
     let auth = authenticate(&state, &headers, &account.network).await?;
-    state.limits.check_proposal_write(auth.session.session_id)?;
+    state
+        .limits
+        .check_proposal_write(&client, auth.session.session_id)?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
     require_registered(&state, &account).await?;
@@ -660,4 +796,168 @@ pub fn routes<N: Proposals>() -> Router<FamilyState<N>> {
             &format!("/{family}/proposals/{{proposal_id}}/cancel"),
             post(cancel::<N>),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    /// A page that removed `removed` proposals, observed `ledger` and is
+    /// followed by page `next`.
+    fn pruned(removed: bool, ledger: Option<i64>, next: Option<u32>) -> Option<Pruned<u32>> {
+        Some(Pruned {
+            removed,
+            observed_ledger: ledger,
+            next,
+        })
+    }
+
+    /// Runs the cleanup over `pages` (each read once, in order, from the
+    /// cursor the one before gave) with a create that answers `answers` in
+    /// turn and is refused by a limit once they run out. Gives the result and
+    /// the ledger each attempt was judged by.
+    async fn run(
+        admitted: Option<i64>,
+        pages: Vec<Option<Pruned<u32>>>,
+        answers: Vec<Result<&'static str, CommonError>>,
+    ) -> (Retried<&'static str>, Vec<Option<i64>>) {
+        let pages = RefCell::new(VecDeque::from(pages));
+        let expected_after = RefCell::new(None);
+        let answers = RefCell::new(VecDeque::from(answers));
+        let judged = RefCell::new(Vec::new());
+        let retried = retry_after_pages(
+            admitted,
+            |after: Option<u32>| {
+                assert_eq!(after, *expected_after.borrow(), "pages are read in order");
+                let page = pages
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("no page is read twice");
+                if let Some(Some(next)) = page.as_ref().map(|p| p.next) {
+                    *expected_after.borrow_mut() = Some(next);
+                }
+                std::future::ready(page)
+            },
+            |ledger: Option<i64>| {
+                judged.borrow_mut().push(ledger);
+                let answer = answers
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(Err(CommonError::PendingProposalsLimit));
+                std::future::ready(answer)
+            },
+        )
+        .await;
+        (retried, judged.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_create_freed_by_another_request_is_tried_after_the_last_page() {
+        // The first refusal counted a proposal that another request removed
+        // before the cleanup read it: no page removes anything, yet the
+        // create now fits.
+        let (one_page, judged) =
+            run(None, vec![pruned(false, None, None)], vec![Ok("stored")]).await;
+        assert_eq!(one_page.answer, Ok("stored"));
+        assert_eq!(judged.len(), 1, "one attempt, after the last page");
+
+        let (two_pages, judged) = run(
+            None,
+            vec![pruned(false, None, Some(1)), pruned(false, None, None)],
+            vec![Ok("stored")],
+        )
+        .await;
+        assert_eq!(two_pages.answer, Ok("stored"));
+        assert_eq!(two_pages.pages, 2);
+        assert_eq!(judged.len(), 1, "not after a page that removed nothing");
+    }
+
+    #[tokio::test]
+    async fn a_last_page_that_removed_some_is_tried_once() {
+        let (retried, judged) = run(None, vec![pruned(true, None, None)], vec![]).await;
+        assert_eq!(retried.answer, Err(CommonError::PendingProposalsLimit));
+        assert_eq!(judged.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_ends_at_the_first_attempt_not_refused_by_a_limit() {
+        let (stored, judged) = run(
+            None,
+            vec![pruned(true, None, Some(1)), pruned(true, None, None)],
+            vec![Ok("stored")],
+        )
+        .await;
+        assert_eq!(stored.answer, Ok("stored"));
+        assert_eq!((stored.pages, judged.len()), (1, 1), "no second page read");
+
+        let ended = CommonError::InvalidInput {
+            detail: "ended".into(),
+        };
+        let (refused, _) = run(
+            None,
+            vec![pruned(true, None, Some(1)), pruned(true, None, None)],
+            vec![Err(ended.clone())],
+        )
+        .await;
+        assert_eq!(refused.answer, Err(ended));
+        assert_eq!(refused.pages, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_ends_the_cleanup_without_another_attempt() {
+        let (first, judged) = run(None, vec![None], vec![Ok("stored")]).await;
+        assert_eq!(first.answer, Err(CommonError::PendingProposalsLimit));
+        assert_eq!((first.pages, judged.len()), (0, 0));
+
+        let (later, judged) = run(
+            None,
+            vec![pruned(false, None, Some(1)), None],
+            vec![Ok("stored")],
+        )
+        .await;
+        assert_eq!(later.answer, Err(CommonError::PendingProposalsLimit));
+        assert_eq!((later.pages, judged.len()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn each_attempt_is_judged_by_the_latest_ledger_observed() {
+        // Admitted at ledger 100; the first page observed 101. A later page
+        // that reports an older ledger does not lower it.
+        let (retried, judged) = run(
+            Some(100),
+            vec![
+                pruned(true, Some(101), Some(1)),
+                pruned(true, Some(99), Some(2)),
+                pruned(false, None, None),
+            ],
+            vec![],
+        )
+        .await;
+        assert_eq!(judged, vec![Some(101), Some(101), Some(101)]);
+        assert_eq!(
+            retried.ledger,
+            Some(101),
+            "answered with the ledger judged by"
+        );
+
+        // A page that observed no later ledger leaves the admitted one.
+        let (retried, judged) = run(Some(100), vec![pruned(true, Some(90), None)], vec![]).await;
+        assert_eq!(judged, vec![Some(100)]);
+        assert_eq!(retried.ledger, Some(100));
+    }
+
+    #[tokio::test]
+    async fn a_family_without_ledgers_is_judged_by_none() {
+        let (retried, judged) = run(
+            None,
+            vec![pruned(true, Some(7), Some(1)), pruned(true, None, None)],
+            vec![],
+        )
+        .await;
+        assert_eq!(judged, vec![None, None]);
+        assert_eq!(retried.ledger, None);
+    }
 }

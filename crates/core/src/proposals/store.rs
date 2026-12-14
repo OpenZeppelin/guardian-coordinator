@@ -46,6 +46,24 @@ impl From<CommonError> for TxError {
 #[derive(Debug, Clone, Default)]
 pub struct ProposalLimits {
     pub max_active_per_account: Option<i64>,
+    /// Stored proposals read and observed per page when a refused create
+    /// removes the account's inactive ones; the largest list page unless set.
+    /// Not read from the environment: tests set a small page to reach
+    /// several pages with few proposals.
+    pub observation_page: Option<i64>,
+}
+
+impl ProposalLimits {
+    /// The active proposals of an account one proposer may hold: half the
+    /// cap, at least one. Only the proposer can cancel, so without a share
+    /// one signer could fill the account and lock the others out until its
+    /// proposals expire. Two signers together can still fill it. The share
+    /// applies to single-signer accounts too: a proposal's snapshot holds the
+    /// signers of one Stellar rule, not of the account, so it cannot show
+    /// that nobody else could propose.
+    pub fn per_proposer(&self) -> Option<i64> {
+        self.max_active_per_account.map(|cap| (cap / 2).max(1))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +76,16 @@ pub struct AccountRow {
 }
 
 pub type RawProposal = StoredProposal<Value, Value>;
+
+/// The refusal of a create whose admitted expiry has passed by the time of
+/// the insert. The create handler answers the family's refusal of such a
+/// lifetime instead (`Proposals::proposal_lifetime_ended`), given the expiry
+/// and the ledger it was judged by.
+pub fn lifetime_ended() -> CommonError {
+    CommonError::InvalidInput {
+        detail: "the proposal's lifetime ended before it was stored".into(),
+    }
+}
 
 pub enum CreateOutcome {
     Created(RawProposal),
@@ -521,6 +549,11 @@ impl ProposalStore {
         }
     }
 
+    /// The `observation_page` of the limits this store was built with.
+    pub fn observation_page(&self) -> Option<i64> {
+        self.limits.observation_page
+    }
+
     /// Seal list cursors with the deployment's shared key
     /// (`CursorKey::shared`), so a cursor works on every task.
     pub fn with_cursor_key(mut self, cursors: crate::cursor::CursorKey) -> Self {
@@ -735,15 +768,20 @@ impl ProposalStore {
     /// how many expired rows of the account it deleted on the way (they are
     /// deleted also when an existing proposal is returned; a refusal deletes
     /// nothing). An id stored under another network identity is refused with
-    /// `ProposalNetworkConflict`, and that row is left as it is.
+    /// `ProposalNetworkConflict`, and that row is left as it is. A new
+    /// proposal whose admitted expiry has passed is refused with
+    /// `lifetime_ended()`. `max_observation_keys` is the family's
+    /// `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`.
     pub async fn create(
         &self,
         guard: &SessionGuard,
         account: &AccountTarget,
         proposer_kind: &str,
         admission: Admission<Value, Value>,
+        max_observation_keys: Option<usize>,
     ) -> Result<(CreateOutcome, u64), CommonError> {
         let limit = self.limits.max_active_per_account;
+        let share = self.limits.per_proposer();
         let aad = |column| Aad::Proposal {
             account_id: &account.account_id,
             proposal_id: &admission.proposal_id,
@@ -764,9 +802,12 @@ impl ProposalStore {
         let (mut conn, _timer) = self.conn("create").await?;
         conn.transaction::<_, TxError, _>(|conn| {
             async move {
-                let now = Utc::now();
                 let session = lock_session_share(conn, guard).await?;
                 lock_active_account(conn, &account.account_id, AccountLock::Update).await?;
+                // Read once both locks are held: creates for one account wait
+                // for each other here, and a clock read before the wait would
+                // judge expiry by a time that has already passed.
+                let now = Utc::now();
                 let now_ms = now.timestamp_millis();
                 // Every expired row of the account goes before the cap is
                 // counted, not only one with this id: expired rows do not
@@ -819,7 +860,25 @@ impl ProposalStore {
                         deleted,
                     ));
                 }
-                if let Some(limit) = limit {
+                // The family set the expiry when it admitted the request, and
+                // a create can wait for the account lock or be attempted again
+                // after the handler removed inactive proposals, which reads
+                // the chain and takes time. A lifetime that has ended by now
+                // is refused, judged as the cleanup above judges stored rows
+                // (by the clock read after the locks, or by the admission's
+                // observed ledger, which the handler raises to the latest
+                // ledger its cleanup observed), so no proposal is stored
+                // already expired. Without an observed ledger nothing is
+                // judged by ledger.
+                let ended = match (&admission.expiry, admission.observed_ledger) {
+                    (Expiry::UnixMs(ms), _) => *ms <= now_ms,
+                    (Expiry::Ledger(ledger), Some(latest)) => i64::from(*ledger) <= latest,
+                    (Expiry::Ledger(_), None) => false,
+                };
+                if ended {
+                    return Err(TxError(lifetime_ended()));
+                }
+                let unexpired = || {
                     let mut counted = proposals::table
                         .filter(proposals::account_id.eq(&account.account_id))
                         .into_boxed();
@@ -840,9 +899,66 @@ impl ProposalStore {
                         }
                         (Expiry::Ledger(_), None) => {}
                     }
-                    let active: i64 = counted.count().get_result(conn).await?;
+                    counted
+                };
+                if let (Some(limit), Some(share)) = (limit, share) {
+                    let active: i64 = unexpired().count().get_result(conn).await?;
                     if active >= limit {
                         return Err(TxError(CommonError::PendingProposalsLimit));
+                    }
+                    // The proposer's share, under the same lock, so concurrent
+                    // creates of one signer cannot pass it either.
+                    let own: i64 = unexpired()
+                        .filter(proposals::proposer.eq(&admission.first_signature.signer_id))
+                        .count()
+                        .get_result(conn)
+                        .await?;
+                    if own >= share {
+                        return Err(TxError(CommonError::PendingProposalsLimit));
+                    }
+                }
+                // The family's limits on distinct observation keys, under the
+                // same lock and expiry rule, with or without a cap. One
+                // proposer's active proposals may span at most half the
+                // limit (at least one), and the account's at most the limit.
+                // A create in a key the proposer already holds is never
+                // refused by them. Any other key needs the proposer to span
+                // fewer than its share, whether or not another proposer
+                // opened that key: the proposer chooses the key and only it
+                // can cancel, so otherwise one signer could hold every key
+                // and keep the others from opening theirs for as long as it
+                // replaces its proposals. Two signers together can still
+                // fill them. A key new to the account also needs the account
+                // to hold fewer than the limit. Both refusals are the same
+                // answer, so their order is not visible; the proposer's keys
+                // come first because they alone settle the common case.
+                // Rows without a key (created before the column existed, or
+                // by a replica on the previous release) are not counted;
+                // they expire within a proposal's longest lifetime.
+                if let (Some(max_keys), Some(key)) =
+                    (max_observation_keys, &admission.observation_key)
+                {
+                    let own_keys: Vec<Option<Vec<u8>>> = unexpired()
+                        .filter(proposals::proposer.eq(&admission.first_signature.signer_id))
+                        .filter(proposals::observation_key.is_not_null())
+                        .select(proposals::observation_key)
+                        .distinct()
+                        .load(conn)
+                        .await?;
+                    if !own_keys.iter().flatten().any(|held| held == key) {
+                        if own_keys.len() >= (max_keys / 2).max(1) {
+                            return Err(TxError(CommonError::PendingProposalsLimit));
+                        }
+                        let keys: Vec<Option<Vec<u8>>> = unexpired()
+                            .filter(proposals::observation_key.is_not_null())
+                            .select(proposals::observation_key)
+                            .distinct()
+                            .load(conn)
+                            .await?;
+                        if !keys.iter().flatten().any(|held| held == key) && keys.len() >= max_keys
+                        {
+                            return Err(TxError(CommonError::PendingProposalsLimit));
+                        }
                     }
                 }
                 let (expires_at_ledger, expires_at_ms) = match admission.expiry {
@@ -850,6 +966,16 @@ impl ProposalStore {
                     Expiry::UnixMs(ms) => (None, Some(ms)),
                 };
                 session.still_live()?;
+                // A clock expiry is checked once more against the clock right
+                // before the insert, as the session is: the statements since
+                // the check above take time too. A ledger expiry needs no
+                // second check: the ledger judged by does not move within the
+                // transaction.
+                if let Expiry::UnixMs(ms) = admission.expiry
+                    && ms <= Utc::now().timestamp_millis()
+                {
+                    return Err(TxError(lifetime_ended()));
+                }
                 let instance_id: i64 = diesel::insert_into(proposals::table)
                     .values((
                         proposals::account_id.eq(&account.account_id),
@@ -867,6 +993,7 @@ impl ProposalStore {
                         proposals::expires_at_ms.eq(expires_at_ms),
                         proposals::created_at.eq(now),
                         proposals::created_at_ledger.eq(admission.created_at_ledger),
+                        proposals::observation_key.eq(&admission.observation_key),
                     ))
                     .returning(proposals::instance_id)
                     .get_result(conn)

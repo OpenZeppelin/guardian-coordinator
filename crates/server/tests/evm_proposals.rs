@@ -176,7 +176,7 @@ async fn evm_concurrent_approvals_restart_bundle_and_consumption() {
         session(&base, &e).await,
     );
 
-    let base_nonce = fresh_nonce(0);
+    let base_nonce = own_key_nonce(0);
     for round in 0..3u64 {
         let hash = fresh_hash(round);
         let nonce = base_nonce + u128::from(round);
@@ -295,7 +295,7 @@ async fn evm_wide_nonces_use_their_key_and_overflow_is_refused() {
     let token = session(&base, &a).await;
     assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
 
-    let nonce = fresh_nonce(7);
+    let nonce = own_key_nonce(7);
     let key = key_of(nonce);
     let hash = fresh_hash(500);
     let created = create(&base, &a, &token, &hash, nonce).await;
@@ -407,6 +407,59 @@ async fn evm_create_after_expiry_starts_a_new_proposal() {
     .await;
     assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
     assert_eq!(stored.body["created_at"], renewed.body["created_at"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_create_whose_lifetime_ends_while_it_waits_is_refused() {
+    use diesel_async::scoped_futures::ScopedFutureExt;
+    use diesel_async::{AsyncConnection, RunQueryDsl};
+
+    let base = start().await;
+    let a = wallet(0x44);
+    let token = session(&base, &a).await;
+    assert_eq!(register(&base, &a, &token).await.status, StatusCode::OK);
+
+    // Another connection holds a row the create locks until well after a
+    // one-second lifetime ended. It is this test's own session row and not
+    // the account's, which the other tests of this file create on too.
+    let session_row = hex::encode(coordinator_core::secret::session_digest(&token));
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let mut conn =
+            diesel_async::AsyncPgConnection::establish(&env("COORDINATOR_TEST_DATABASE_URL"))
+                .await
+                .unwrap();
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            async move {
+                let held = diesel::sql_query(format!(
+                    "SELECT 1 FROM sessions WHERE token_hash = '\\x{session_row}' FOR UPDATE"
+                ))
+                .execute(conn)
+                .await?;
+                assert_eq!(held, 1, "the session row is held");
+                let _ = locked_tx.send(());
+                tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+                Ok(())
+            }
+            .scope_boxed()
+        })
+        .await
+        .unwrap();
+    });
+    locked_rx.await.unwrap();
+    let reply = create_with(
+        &base,
+        &a,
+        &token,
+        &fresh_hash(702),
+        &fresh_nonce(0).to_string(),
+        1,
+    )
+    .await;
+    holder.await.unwrap();
+    refused(&reply, StatusCode::BAD_REQUEST, "invalid_evm_proposal");
+    assert_eq!(reply.body["meta"]["reason"], "ttl_seconds");
 }
 
 fn refused(reply: &common::Reply, status: StatusCode, code: &str) {
@@ -661,6 +714,18 @@ async fn evm_nonce_keys_above_64_bits_are_kept_apart() {
     )
     .await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    // Cancelled, so a does not hold this key for the rest of the run.
+    let cancelled = post(
+        &base,
+        &format!(
+            "/evm/proposals/{}/cancel",
+            next.body["proposal_id"].as_str().unwrap()
+        ),
+        json!({"account_id": account_id(), "signer_id": a.address}),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
 }
 
 #[tokio::test]
