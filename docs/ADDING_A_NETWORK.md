@@ -45,6 +45,18 @@ digest (as on EVM), implement `Network::sign_in_digest` and
 `Proposals::approval_digest`, so core refuses a create that would make an
 approval double as a login (`DESIGN.md`, Sessions and login).
 
+If `Proposals::observe` makes one chain read per group of proposals rather
+than per proposal, and the proposer chooses the group (as EVM's nonce key),
+set `Admission::observation_key` to the group's key (at most 32 bytes) and
+`Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT` to the reads one observed page
+may make at once. Core then refuses, with `pending_proposals_limit`, a create
+that would add a key past it to the account's active proposals, or past half
+of it (at least one) to its proposer's, so one member cannot make every list
+of an account cost a read per proposal, nor hold every key itself. A create
+in a key its proposer already holds is never refused by these limits. A
+family whose reads do not depend on what the proposer chooses leaves both
+unset.
+
 The traits use associated types, so families are listed at compile time, not
 in a runtime registry (`DESIGN.md`, The network interface).
 

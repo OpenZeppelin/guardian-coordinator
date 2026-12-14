@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { RunContext } from '@openzeppelin/guardian-qualification/vitest';
 import { setupFailure } from '@openzeppelin/guardian-qualification';
 
@@ -41,6 +43,24 @@ export function stellarNetwork(ctx: CoordinatorContext): string {
 export function evmChainId(ctx: CoordinatorContext): number {
   if (!ctx.evmChainId) throw setupFailure(`network ${ctx.run.network} is not an EVM chain`);
   return ctx.evmChainId;
+}
+
+let nonceSequence = 0n;
+
+/**
+ * A nonce for a proposal on the shared EVM fixture account. The server lets
+ * one proposer's active proposals span only 4 nonce keys, so every proposal
+ * of a run shares one key, taken from the run id so both phases agree on
+ * it. Nothing executes on that key, so its on-chain sequence stays 0 and no
+ * proposal reads as consumed. The sequence numbers
+ * differ within a leg, and the post-restart phase counts from 2^32 so it
+ * cannot repeat one from before the restart.
+ */
+export function nextNonce(ctx: CoordinatorContext): bigint {
+  const key = BigInt(`0x${createHash('sha256').update(`qualification-${ctx.run.runId}`).digest('hex')}`) >> 64n;
+  nonceSequence += 1n;
+  const phase = ctx.run.phase === 'main' ? 0n : 1n << 32n;
+  return (key << 64n) + phase + nonceSequence;
 }
 
 /** Fails the scenario as a product failure unless `condition` holds. */

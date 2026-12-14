@@ -21,6 +21,26 @@ use it.
 
 ### Server
 
+- **Breaking** (EVM): an account's active proposals may use at most 8
+  distinct nonce keys (the nonce's high 192 bits), and one proposer's
+  active proposals at most 4, with or without
+  `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT`. A list request (one page, at
+  most 500 proposals) therefore makes at most 8 `getNonce` reads however
+  proposers choose their nonces, and a create's cleanup at most 8 per page
+  of 500 stored proposals it reads (one page at the default cap). A client
+  that draws a new nonce key for every proposal must reuse keys. The
+  proposer's limit counts every key its active proposals use, including
+  keys another signer opened first, so one signer cannot hold every key and
+  keep the others from opening theirs (two signers together still can). A
+  create in a key its proposer already holds is never refused by these
+  limits; one that would add a fifth key to its proposer's proposals, or a
+  ninth to the account's, answers `409 pending_proposals_limit`, after
+  removing the account's executed and expired proposals as at the cap. This
+  adds the migration `2026-12-14-000001_proposal_observation_key` (a
+  nullable plaintext `proposals.observation_key`). Proposals created before
+  it, or by tasks still running the previous release during a rolling
+  deploy, have no key and are not counted (so they can add reads) until
+  they expire (at most 608,400 seconds).
 - `GUARDIAN_CLIENT_IP_HEADER=cf-connecting-ip` takes the client address for
   rate limits from Cloudflare's `CF-Connecting-IP`, for a server behind
   Cloudflare whose load balancer admits only Cloudflare's ranges. Unset, the
@@ -102,6 +122,9 @@ use it.
 ### EVM client
 
 - `proposal_network_conflict` is a known error code.
+- The README states the server's limit of 8 distinct nonce keys among an
+  account's active proposals, and of 4 among one proposer's active
+  proposals (`pending_proposals_limit`).
 - The README states the rule the server-side check only backs up: never sign
   a `userOpHash` that a proposer or the coordinator supplies without
   recomputing it from the user operation.

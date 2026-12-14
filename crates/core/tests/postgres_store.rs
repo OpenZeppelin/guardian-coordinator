@@ -155,6 +155,7 @@ fn admission(proposal_id: &str, proposer: &str) -> Admission<Value, Value> {
         created_at_ledger: Some(1),
         first_signature: signature(proposer),
         observed_ledger: Some(1),
+        observation_key: None,
     }
 }
 
@@ -166,6 +167,7 @@ async fn created(store: &ProposalStore, fixture: &Fixture, proposer: &str) -> (S
             &fixture.account,
             "ed25519",
             admission(&id, proposer),
+            None,
         )
         .await
         .unwrap()
@@ -247,6 +249,7 @@ async fn mutations_recheck_the_session_inside_their_transaction() {
             &f.account,
             "ed25519",
             admission(&unique("p"), "a"),
+            None,
         )
         .await;
     assert_eq!(
@@ -276,7 +279,13 @@ async fn an_approval_cannot_attach_to_a_recreated_instance() {
     let (id, old_instance) = created(&store, &f, "a").await;
     store.delete_instances(&[old_instance]).await.unwrap();
     let new_instance = match store
-        .create(&f.guard("a"), &f.account, "ed25519", admission(&id, "a"))
+        .create(
+            &f.guard("a"),
+            &f.account,
+            "ed25519",
+            admission(&id, "a"),
+            None,
+        )
         .await
         .unwrap()
         .0
@@ -327,6 +336,7 @@ async fn concurrent_creates_never_exceed_the_limit() {
                         &account,
                         "ed25519",
                         admission(&unique("p"), proposer),
+                        None,
                     )
                     .await
             })
@@ -357,6 +367,7 @@ async fn concurrent_creates_never_exceed_the_limit() {
             &f.account,
             "ed25519",
             admission(&created_ids[0], &proposers[0]),
+            None,
         )
         .await
         .unwrap()
@@ -385,7 +396,7 @@ async fn create_as(
         ..admission(id, proposer)
     };
     store
-        .create(&f.guard(proposer), &f.account, "ed25519", admission)
+        .create(&f.guard(proposer), &f.account, "ed25519", admission, None)
         .await
         .map(|(outcome, _)| match outcome {
             CreateOutcome::Created(_) => "created",
@@ -483,7 +494,7 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
         };
         async move {
             store
-                .create(&guard, &account, "ed25519", admission)
+                .create(&guard, &account, "ed25519", admission, None)
                 .await
                 .map(|(outcome, _)| outcome)
         }
@@ -562,6 +573,7 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
                 observed_ledger: None,
                 ..admission(&unique("p"), "a")
             },
+            None,
         )
         .await
         .unwrap()
@@ -829,7 +841,7 @@ async fn create_with(
         ..admission(id, "a")
     };
     store
-        .create(&f.guard("a"), &f.account, "ed25519", admission)
+        .create(&f.guard("a"), &f.account, "ed25519", admission, None)
         .await
 }
 
@@ -989,6 +1001,219 @@ async fn a_create_deletes_the_accounts_expired_rows_before_counting() {
     .unwrap();
     assert!(matches!(outcome, CreateOutcome::Created(_)));
     assert_eq!(deleted, 3, "every row past its expiry time is deleted");
+}
+
+/// The limit EVM sets on distinct observation keys.
+const MAX_KEYS: usize = 8;
+
+/// A create expiring in an hour with observation key `[key; 24]` (none for
+/// `None`), under a limit of `MAX_KEYS` distinct keys.
+async fn create_keyed(
+    store: &ProposalStore,
+    f: &Fixture,
+    id: &str,
+    proposer: &str,
+    key: Option<u8>,
+) -> Result<&'static str, CommonError> {
+    let admission = Admission {
+        expiry: Expiry::UnixMs(Utc::now().timestamp_millis() + 3_600_000),
+        observed_ledger: None,
+        created_at_ledger: None,
+        observation_key: key.map(|k| vec![k; 24]),
+        ..admission(id, proposer)
+    };
+    store
+        .create(
+            &f.guard(proposer),
+            &f.account,
+            "ed25519",
+            admission,
+            Some(MAX_KEYS),
+        )
+        .await
+        .map(|(outcome, _)| match outcome {
+            CreateOutcome::Created(_) => "created",
+            CreateOutcome::Replaced(_) => "replaced",
+            CreateOutcome::Existing(_) => "existing",
+        })
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_create_adding_a_key_past_the_limit_is_refused_but_a_held_key_is_not() {
+    // With no account cap and with one: the key limit applies either way.
+    for cap in [None, Some(100)] {
+        let f = Fixture::new(&["a", "b", "c"]).await;
+        let store = f.store(cap);
+        let mut first = None;
+        for key in 0..MAX_KEYS as u8 {
+            let id = unique("p");
+            let proposer = if key % 2 == 0 { "a" } else { "b" };
+            let created = create_keyed(&store, &f, &id, proposer, Some(key)).await;
+            assert_eq!(created, Ok("created"), "key {key}, cap {cap:?}");
+            first.get_or_insert(id);
+        }
+        // c holds no key, so only the account's limit refuses it.
+        let ninth = create_keyed(&store, &f, &unique("p"), "c", Some(MAX_KEYS as u8)).await;
+        assert_eq!(
+            ninth.err(),
+            Some(CommonError::PendingProposalsLimit),
+            "cap {cap:?}"
+        );
+        // Another operation in a lane its proposer already holds.
+        let held = create_keyed(&store, &f, &unique("p"), "b", Some(3)).await;
+        assert_eq!(held, Ok("created"), "cap {cap:?}");
+        // An existing proposal is returned before the keys are counted.
+        let again = create_keyed(&store, &f, first.as_ref().unwrap(), "a", Some(0xee)).await;
+        assert_eq!(again, Ok("existing"), "cap {cap:?}");
+        // A proposal without a key is not limited by keys.
+        let keyless = create_keyed(&store, &f, &unique("p"), "a", None).await;
+        assert_eq!(keyless, Ok("created"), "cap {cap:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn expired_rows_and_rows_without_a_key_do_not_hold_a_key() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let store = f.store(None);
+    // Rows from before the column existed, or from a replica on the
+    // previous release, have no key: none of them counts.
+    for _ in 0..MAX_KEYS + 2 {
+        let legacy = create_keyed(&store, &f, &unique("p"), "a", None).await;
+        assert_eq!(legacy, Ok("created"));
+    }
+    // Two proposers, each within its share, fill the account's keys.
+    for key in 0..MAX_KEYS as u8 {
+        let proposer = if key % 2 == 0 { "a" } else { "b" };
+        let created = create_keyed(&store, &f, &unique("p"), proposer, Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    let full = create_keyed(&store, &f, &unique("p"), "c", Some(0x40)).await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+    // Key 0's only proposal expires: the create deletes it and the key is
+    // free for another.
+    f.sql(&format!(
+        "UPDATE proposals SET expires_at_ms = 0 WHERE account_id = '{}' \
+         AND observation_key = decode(repeat('00', 24), 'hex')",
+        f.account.account_id
+    ))
+    .await;
+    let freed = create_keyed(&store, &f, &unique("p"), "c", Some(0x40)).await;
+    assert_eq!(freed, Ok("created"));
+    let over = create_keyed(&store, &f, &unique("p"), "c", Some(0x41)).await;
+    assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_proposer_opens_at_most_half_the_keys_while_another_still_can() {
+    let share = (MAX_KEYS / 2) as u8;
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let store = f.store(None);
+    for key in 0..share {
+        let created = create_keyed(&store, &f, &unique("p"), "a", Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    let fifth = create_keyed(&store, &f, &unique("p"), "a", Some(share)).await;
+    assert_eq!(
+        fifth.err(),
+        Some(CommonError::PendingProposalsLimit),
+        "a proposer spanning half the keys cannot open another"
+    );
+    // a can still add to its own keys, and another proposer can open one.
+    let own = create_keyed(&store, &f, &unique("p"), "a", Some(1)).await;
+    assert_eq!(own, Ok("created"));
+    let other = create_keyed(&store, &f, &unique("p"), "b", Some(share)).await;
+    assert_eq!(other, Ok("created"), "another proposer opens a fifth key");
+    // The account holds that key now, but it would be a's fifth.
+    let joined = create_keyed(&store, &f, &unique("p"), "a", Some(share)).await;
+    assert_eq!(
+        joined.err(),
+        Some(CommonError::PendingProposalsLimit),
+        "a proposer at its share cannot join another's key"
+    );
+    for key in share + 1..MAX_KEYS as u8 {
+        let created = create_keyed(&store, &f, &unique("p"), "b", Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    let ninth = create_keyed(&store, &f, &unique("p"), "c", Some(0x40)).await;
+    assert_eq!(ninth.err(), Some(CommonError::PendingProposalsLimit));
+
+    // Expired rows free the proposer's share.
+    let f = Fixture::new(&["a"]).await;
+    let store = f.store(None);
+    for key in 0..share {
+        let created = create_keyed(&store, &f, &unique("p"), "a", Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    let refused = create_keyed(&store, &f, &unique("p"), "a", Some(share)).await;
+    assert_eq!(refused.err(), Some(CommonError::PendingProposalsLimit));
+    f.sql(&format!(
+        "UPDATE proposals SET expires_at_ms = 0 WHERE account_id = '{}' \
+         AND observation_key = decode(repeat('00', 24), 'hex')",
+        f.account.account_id
+    ))
+    .await;
+    let freed = create_keyed(&store, &f, &unique("p"), "a", Some(share)).await;
+    assert_eq!(freed, Ok("created"));
+    let over = create_keyed(&store, &f, &unique("p"), "a", Some(share + 1)).await;
+    assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn no_proposer_holds_more_than_half_the_keys_when_another_leaves() {
+    let share = (MAX_KEYS / 2) as u8;
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let store = f.store(None);
+    // a opens keys 0 to 3 and b keys 4 to 7: the account holds every key.
+    for key in 0..MAX_KEYS as u8 {
+        let proposer = if key < share { "a" } else { "b" };
+        let created = create_keyed(&store, &f, &unique("p"), proposer, Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    // a, at its share, cannot add a proposal in any of b's keys.
+    for key in share..MAX_KEYS as u8 {
+        let joined = create_keyed(&store, &f, &unique("p"), "a", Some(key)).await;
+        assert_eq!(
+            joined.err(),
+            Some(CommonError::PendingProposalsLimit),
+            "key {key}"
+        );
+    }
+    // It can still add to one of its own keys, and c, under its share, can
+    // join a key b opened.
+    let own = create_keyed(&store, &f, &unique("p"), "a", Some(1)).await;
+    assert_eq!(own, Ok("created"));
+    let joined = create_keyed(&store, &f, &unique("p"), "c", Some(share)).await;
+    assert_eq!(joined, Ok("created"), "c joins a key b opened");
+
+    // b's proposals are gone (cancelled or expired): a still spans only its
+    // own 4 keys and cannot take b's.
+    f.sql(&format!(
+        "UPDATE proposals SET expires_at_ms = 0 WHERE account_id = '{}' AND proposer = 'b'",
+        f.account.account_id
+    ))
+    .await;
+    for key in share..MAX_KEYS as u8 {
+        let taken = create_keyed(&store, &f, &unique("p"), "a", Some(key)).await;
+        assert_eq!(
+            taken.err(),
+            Some(CommonError::PendingProposalsLimit),
+            "key {key} after b left"
+        );
+    }
+    // c fills them up to its own share, and the account holds 8 keys again,
+    // 4 of each proposer.
+    for key in share + 1..MAX_KEYS as u8 {
+        let created = create_keyed(&store, &f, &unique("p"), "c", Some(key)).await;
+        assert_eq!(created, Ok("created"), "key {key}");
+    }
+    let ninth = create_keyed(&store, &f, &unique("p"), "b", Some(0x40)).await;
+    assert_eq!(ninth.err(), Some(CommonError::PendingProposalsLimit));
+    let shared = create_keyed(&store, &f, &unique("p"), "b", Some(0)).await;
+    assert_eq!(shared, Ok("created"), "b, holding no key, joins one of a's");
 }
 
 fn shown_to(who: &'static str) -> impl Fn(&str, &Value) -> bool + Send + Sync {
@@ -1224,7 +1449,8 @@ async fn pause_and_ownership_are_checked_inside_the_transaction() {
                 &f.guard("a"),
                 &f.account,
                 "ed25519",
-                admission(&unique("p"), "a")
+                admission(&unique("p"), "a"),
+                None
             )
             .await
             .map(|_| ())
@@ -1281,6 +1507,7 @@ async fn mixed_concurrent_joins_and_mutations_never_deadlock() {
                         &account,
                         "ed25519",
                         admission(&unique("p"), &signer),
+                        None,
                     )
                     .await
                     .map(|_| ()),
@@ -2202,7 +2429,13 @@ async fn a_create_refuses_an_id_stored_under_another_network_identity() {
     };
 
     let first = store
-        .create(&f.guard("a"), &f.account, "ed25519", admission(&id, "a"))
+        .create(
+            &f.guard("a"),
+            &f.account,
+            "ed25519",
+            admission(&id, "a"),
+            None,
+        )
         .await
         .unwrap()
         .0;
@@ -2214,7 +2447,7 @@ async fn a_create_refuses_an_id_stored_under_another_network_identity() {
     let mut elsewhere = admission(&id, "a");
     elsewhere.network_identity = "another".into();
     let refused = store
-        .create(&f.guard("a"), &f.account, "ed25519", elsewhere)
+        .create(&f.guard("a"), &f.account, "ed25519", elsewhere, None)
         .await;
     assert_eq!(
         refused.err(),

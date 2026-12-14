@@ -6,7 +6,7 @@ import type { ScenarioState } from '@openzeppelin/guardian-qualification/vitest'
 import { type Address, keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import { type CoordinatorContext, env, evmChainId, expect } from '../context.ts';
+import { type CoordinatorContext, env, evmChainId, expect, nextNonce } from '../context.ts';
 
 function wallet(seed: string) {
   const account = privateKeyToAccount(`0x${seed.repeat(32)}`);
@@ -81,7 +81,7 @@ export async function storageEncryption(
   const sentinel = `qual-enc-${ctx.run.runId}`;
   const payload = JSON.stringify({ sentinel });
   const userOpHash = keccak256(toHex(`qualification-enc-${ctx.run.runId}-${Date.now()}`));
-  const nonce = (BigInt(Date.now()) << 64n) + 777n;
+  const nonce = nextNonce(ctx);
   const created = await ca.createProposal({
     accountId,
     signerId: a.signer.address,

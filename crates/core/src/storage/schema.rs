@@ -32,6 +32,7 @@ diesel::table! {
         expires_at_ms -> Nullable<Int8>,
         created_at -> Timestamptz,
         created_at_ledger -> Nullable<Int8>,
+        observation_key -> Nullable<Bytea>,
     }
 }
 

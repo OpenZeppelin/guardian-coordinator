@@ -90,6 +90,10 @@ async function timed<T>(op: string, call: () => Promise<T>): Promise<T | undefin
   }
 }
 
+// Every user's operations share one nonce key: the server refuses a create
+// that adds a ninth distinct key to the account's active proposals.
+const runKey = BigInt(Date.now());
+
 async function virtualUser(id: number, accountId: string, until: number): Promise<void> {
   const [a, b] = [client(), client()];
   await a.login(proposer.signer, chainId);
@@ -98,7 +102,7 @@ async function virtualUser(id: number, accountId: string, until: number): Promis
   while (Date.now() < until) {
     n += 1;
     const userOpHash = keccak256(toHex(`load-${id}-${n}-${Date.now()}-${Math.random()}`));
-    const nonce = (BigInt(Date.now()) << 64n) + BigInt(id * 1_000_000 + n);
+    const nonce = (runKey << 64n) + BigInt(id * 1_000_000 + n);
     const signature = await proposer.account.sign({ hash: userOpHash });
     const created = await timed('create', () =>
       a.createProposal({ accountId, signerId: proposer.signer.address, userOpHash, nonce, ttlSeconds: 3600, payload: '{"user_operation":"opaque"}', signature }),

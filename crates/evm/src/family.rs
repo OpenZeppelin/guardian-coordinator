@@ -236,6 +236,14 @@ impl EvmFamily {
 /// Nonce reads one list may have in flight at once.
 const OBSERVE_CONCURRENCY: usize = 8;
 
+/// What `observe` reads once per account and nonce key: the key, the high
+/// 192 bits of the nonce, as 24 bytes. The proposer chooses the nonce, so
+/// without a limit on distinct keys one member could make every list of the
+/// account cost a read per proposal.
+fn observation_key(nonce: &U256) -> Vec<u8> {
+    nonce_key(nonce)[8..].to_vec()
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProofInput {
@@ -545,6 +553,11 @@ impl Proposals for EvmFamily {
     type Facts = Facts;
     type Snapshot = SignerSnapshot;
 
+    /// One wave of concurrent nonce reads covers any page of the account's
+    /// proposals that `observe` is given (a list request, or one page of a
+    /// create's cleanup).
+    const MAX_OBSERVATION_KEYS_PER_ACCOUNT: Option<usize> = Some(OBSERVE_CONCURRENCY);
+
     fn parse_account_id(&self, raw: &str) -> Result<AccountTarget, EvmError> {
         let rest = raw
             .strip_prefix(ACCOUNT_ID_PREFIX)
@@ -684,6 +697,7 @@ impl Proposals for EvmFamily {
             created_at_ledger: None,
             first_signature,
             observed_ledger: None,
+            observation_key: Some(observation_key(&nonce)),
         })
     }
 
@@ -977,6 +991,32 @@ mod tests {
             ..challenge
         };
         assert_ne!(family.sign_in_digest(&other).unwrap(), Some(digest));
+    }
+
+    #[test]
+    fn the_observation_key_is_the_nonce_key_a_list_reads() {
+        let nonce = |key: u128, sequence: u64| {
+            let mut word = [0u8; 32];
+            word[8..24].copy_from_slice(&key.to_be_bytes());
+            word[24..].copy_from_slice(&sequence.to_be_bytes());
+            word
+        };
+        let key = observation_key(&nonce(5, 0));
+        assert_eq!(key.len(), 24);
+        assert_eq!(key, nonce_key(&nonce(5, 0))[8..]);
+        // Another operation in the same lane shares the read.
+        assert_eq!(observation_key(&nonce(5, 9)), key);
+        assert_ne!(observation_key(&nonce(6, 0)), key);
+        // Keys that differ only above 64 bits are different reads.
+        assert_ne!(observation_key(&nonce(5 | (1 << 100), 0)), key);
+        let mut top = nonce(5, 0);
+        top[0] = 1;
+        assert_ne!(observation_key(&top), key);
+        // A list's nonce reads fit in one wave.
+        assert_eq!(
+            <EvmFamily as Proposals>::MAX_OBSERVATION_KEYS_PER_ACCOUNT,
+            Some(OBSERVE_CONCURRENCY)
+        );
     }
 
     #[test]
