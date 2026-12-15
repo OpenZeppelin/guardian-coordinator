@@ -73,6 +73,9 @@ pub struct AccountRow {
     pub created_at: DateTime<Utc>,
     pub paused_at: Option<DateTime<Utc>>,
     pub paused_reason: Option<String>,
+    /// How many times the settings were replaced
+    /// (`ProposalStore::replace_settings`); 0 after the first registration.
+    pub settings_revision: i64,
 }
 
 pub type RawProposal = StoredProposal<Value, Value>;
@@ -85,6 +88,18 @@ pub fn lifetime_ended() -> CommonError {
     CommonError::InvalidInput {
         detail: "the proposal's lifetime ended before it was stored".into(),
     }
+}
+
+/// What `ProposalStore::replace_settings` did, with the account's
+/// `created_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceOutcome {
+    /// The stored settings were replaced.
+    Replaced(DateTime<Utc>),
+    /// The stored settings were the requested ones already (another
+    /// registration replaced them first): only the registrant was recorded,
+    /// as a registration with equal settings does.
+    AlreadyStored(DateTime<Utc>),
 }
 
 pub enum CreateOutcome {
@@ -725,6 +740,107 @@ impl ProposalStore {
         .map_err(|TxError(error)| error)
     }
 
+    /// Replaces a registered account's settings with `settings`, records the
+    /// new registrant and increments the settings revision, when the
+    /// revision is still `expected_revision`: the one read with the stored
+    /// settings the family judged superseded. Stored settings that equal
+    /// `settings` already are kept and only the registrant is recorded, as
+    /// `register` does, also on a paused account, whatever the revision. A
+    /// revision that changed since is `AccountSettingsConflict`, even when the
+    /// settings were replaced back to the ones read; a paused account keeps
+    /// its settings (`AccountPaused`). The account's proposals are left as
+    /// they are.
+    pub async fn replace_settings(
+        &self,
+        guard: &SessionGuard,
+        account: &AccountTarget,
+        expected_revision: i64,
+        settings: Value,
+    ) -> Result<ReplaceOutcome, CommonError> {
+        let settings_aad = Aad::AccountSettings {
+            account_id: &account.account_id,
+        };
+        let sealed = self
+            .columns
+            .seal_json(&settings_aad, &settings)
+            .map_err(storage)?;
+        let columns = &self.columns;
+        let settings_aad = &settings_aad;
+        let (mut conn, _timer) = self.conn("replace_settings").await?;
+        conn.transaction::<_, TxError, _>(|conn| {
+            async move {
+                let now = Utc::now();
+                let session = lock_session_share(conn, guard).await?;
+                session.still_live()?;
+                type Columns = (
+                    Value,
+                    DateTime<Utc>,
+                    Option<DateTime<Utc>>,
+                    Option<String>,
+                    i64,
+                );
+                let row: Option<Columns> = accounts::table
+                    .filter(accounts::account_id.eq(&account.account_id))
+                    .select((
+                        accounts::settings,
+                        accounts::created_at,
+                        accounts::paused_at,
+                        accounts::paused_reason,
+                        accounts::settings_revision,
+                    ))
+                    .for_update()
+                    .first(conn)
+                    .await
+                    .optional()?;
+                let (stored, created_at, paused_at, paused_reason, revision) =
+                    row.ok_or(TxError(CommonError::AccountNotFound))?;
+                let stored = columns
+                    .open_json(settings_aad, stored)
+                    .map_err(|error| TxError(storage(error)))?;
+                if stored == settings {
+                    // As `register` with equal settings: not gated by a pause.
+                    session.still_live()?;
+                    diesel::update(
+                        accounts::table.filter(accounts::account_id.eq(&account.account_id)),
+                    )
+                    .set((
+                        accounts::registered_by.eq(&guard.signer_id),
+                        accounts::updated_at.eq(now),
+                    ))
+                    .execute(conn)
+                    .await?;
+                    return Ok(ReplaceOutcome::AlreadyStored(created_at));
+                }
+                if revision != expected_revision {
+                    return Err(TxError(CommonError::AccountSettingsConflict));
+                }
+                // Checked again after the account lock, as the other writes do.
+                session.still_live()?;
+                if let Some(paused_at) = paused_at {
+                    return Err(TxError(CommonError::AccountPaused {
+                        paused_at,
+                        paused_reason,
+                    }));
+                }
+                diesel::update(
+                    accounts::table.filter(accounts::account_id.eq(&account.account_id)),
+                )
+                .set((
+                    accounts::settings.eq(&sealed),
+                    accounts::registered_by.eq(&guard.signer_id),
+                    accounts::updated_at.eq(now),
+                    accounts::settings_revision.eq(revision + 1),
+                ))
+                .execute(conn)
+                .await?;
+                Ok(ReplaceOutcome::Replaced(created_at))
+            }
+            .scope_boxed()
+        })
+        .await
+        .map_err(|TxError(error)| error)
+    }
+
     pub async fn account(&self, account_id: &str) -> Result<Option<AccountRow>, CommonError> {
         let (mut conn, _timer) = self.conn("account").await?;
         type Columns = (
@@ -733,6 +849,7 @@ impl ProposalStore {
             DateTime<Utc>,
             Option<DateTime<Utc>>,
             Option<String>,
+            i64,
         );
         let row: Option<Columns> = accounts::table
             .filter(accounts::account_id.eq(account_id))
@@ -742,13 +859,14 @@ impl ProposalStore {
                 accounts::created_at,
                 accounts::paused_at,
                 accounts::paused_reason,
+                accounts::settings_revision,
             ))
             .first(&mut conn)
             .await
             .optional()
             .map_err(storage)?;
         row.map(
-            |(address, settings, created_at, paused_at, paused_reason)| {
+            |(address, settings, created_at, paused_at, paused_reason, settings_revision)| {
                 Ok(AccountRow {
                     address,
                     settings: self
@@ -758,6 +876,7 @@ impl ProposalStore {
                     created_at,
                     paused_at,
                     paused_reason,
+                    settings_revision,
                 })
             },
         )

@@ -453,6 +453,7 @@ impl Proposals for StellarFamily {
         };
         Ok(Registration {
             settings: AccountSettings {},
+            read_at: None,
             details: RegistrationDetails {
                 account_wasm_hash: hex::encode(wasm_hash),
                 signer_rule_ids,

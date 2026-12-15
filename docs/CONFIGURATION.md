@@ -137,7 +137,8 @@ a key, stop startup. The file and secret forms allow rotation: new writes use
 
 With a key, `accounts.settings` and the proposal `facts`, `snapshot` and
 `payload` are stored as AES-256-GCM envelopes bound to their row and column;
-identity, routing, expiry and signature columns stay plaintext, and so does
+identity, routing, expiry and signature columns stay plaintext, and so do
+`accounts.settings_revision` (how many times the settings were replaced) and
 `proposals.observation_key`, the nonce key of an EVM proposal's user
 operation (the account's count of distinct keys runs in SQL). It is public
 on chain once the operation executes, but not for a proposal that is

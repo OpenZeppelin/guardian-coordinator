@@ -127,22 +127,28 @@ impl EvmFamily {
         validator: &[u8; 20],
         account: &[u8; 20],
     ) -> Result<SignerSnapshot, EvmError> {
-        let block = BlockTag::Number(chain.rpc.block_number().await?);
+        let block = chain.rpc.block_number().await?;
+        self.read_snapshot_at(chain, validator, account, block)
+            .await
+    }
+
+    /// `read_snapshot` at the given block.
+    async fn read_snapshot_at(
+        &self,
+        chain: &EvmChain,
+        validator: &[u8; 20],
+        account: &[u8; 20],
+        block: u64,
+    ) -> Result<SignerSnapshot, EvmError> {
+        let block = BlockTag::Number(block);
         // An address with no code (an EOA, or an account not deployed yet)
         // answers any call with empty data, and a contract without the
         // function reverts: either way no validator is installed there.
-        let installed = match chain
-            .rpc
-            .call_at_or_revert(account, &abi::is_validator_installed(validator), block)
+        if self
+            .validator_installed(chain, validator, account, block)
             .await?
+            != Some(true)
         {
-            None => false,
-            Some(answer) if answer.is_empty() => false,
-            Some(answer) => {
-                abi::decode_bool(&answer).ok_or_else(EvmError::rpc_validation_failed)?
-            }
-        };
-        if !installed {
             return Err(EvmError::ValidatorNotInstalled);
         }
         // The validator address is the client's choice, or at creation the
@@ -190,6 +196,29 @@ impl EvmFamily {
             return Err(EvmError::rpc_validation_failed());
         }
         Ok(SignerSnapshot { signers, threshold })
+    }
+
+    /// What `account` answers at `block` when asked whether `validator` is
+    /// installed: none when it gives no answer (it reverts, or answers with
+    /// empty data). An answer that is not a bool is `rpc_validation_failed`.
+    async fn validator_installed(
+        &self,
+        chain: &EvmChain,
+        validator: &[u8; 20],
+        account: &[u8; 20],
+        block: BlockTag,
+    ) -> Result<Option<bool>, EvmError> {
+        match chain
+            .rpc
+            .call_at_or_revert(account, &abi::is_validator_installed(validator), block)
+            .await?
+        {
+            None => Ok(None),
+            Some(answer) if answer.is_empty() => Ok(None),
+            Some(answer) => abi::decode_bool(&answer)
+                .map(Some)
+                .ok_or_else(EvmError::rpc_validation_failed),
+        }
     }
 
     async fn consumed(
@@ -608,7 +637,10 @@ impl Proposals for EvmFamily {
             .ok_or_else(|| EvmError::invalid_input("account address"))?;
         let validator = parse_address(&request.multisig_validator_address)
             .ok_or_else(|| EvmError::invalid_input("validator address"))?;
-        let snapshot = self.read_snapshot(chain, &validator, &address).await?;
+        let block = chain.rpc.block_number().await?;
+        let snapshot = self
+            .read_snapshot_at(chain, &validator, &address, block)
+            .await?;
         if !snapshot.signers.contains(&actor.signer_id) {
             return Err(EvmError::Common(CommonError::SignerNotAuthorized));
         }
@@ -616,12 +648,48 @@ impl Proposals for EvmFamily {
             settings: AccountSettings {
                 validator: format_address(&validator),
             },
+            read_at: Some(block),
             details: RegistrationDetails {
                 multisig_validator_address: format_address(&validator),
                 signers: snapshot.signers,
                 threshold: snapshot.threshold,
             },
         })
+    }
+
+    /// The stored validator is superseded only when the account answers
+    /// `false` to `isModuleInstalled` for it, read at `read_at`: the block
+    /// number registration read the new validator at, the latest one then,
+    /// not a finalized one (two reads at one block number, which a reorg
+    /// can still change between them). A revert or an empty answer is not such an answer and
+    /// keeps the registration, unlike registration's own check of the new
+    /// validator, where either means not installed. An answer that is not a
+    /// bool is `rpc_validation_failed`, and a failed read is an error.
+    /// Without `read_at` nothing is read and the registration stays. An
+    /// account can have several validators installed, so one that is still
+    /// installed keeps the registration whatever other validators the
+    /// account has.
+    async fn settings_superseded(
+        &self,
+        account: &AccountTarget,
+        stored: &AccountSettings,
+        read_at: Option<u64>,
+    ) -> Result<bool, EvmError> {
+        let Some(block) = read_at else {
+            return Ok(false);
+        };
+        let chain = self.chain(&account.network)?;
+        // The target was parsed from the request's account id; this cannot fail.
+        let address = parse_address(&account.address)
+            .ok_or_else(|| EvmError::invalid_input("account address"))?;
+        let validator =
+            parse_address(&stored.validator).ok_or_else(|| CommonError::StorageError {
+                detail: "stored validator address is invalid".into(),
+            })?;
+        let answer = self
+            .validator_installed(chain, &validator, &address, BlockTag::Number(block))
+            .await?;
+        Ok(answer == Some(false))
     }
 
     fn create_target(&self, request: &CreateRequest) -> Result<(AccountTarget, String), EvmError> {

@@ -6,7 +6,7 @@ use coordinator_core::auth::store::{
     AuthStore, ClientCooldown, IssueLimits, IssueRefused, LoginCommit, NoCooldown,
 };
 use coordinator_core::proposals::store::{
-    CreateOutcome, ProposalLimits, ProposalStore, lifetime_ended,
+    CreateOutcome, ProposalLimits, ProposalStore, ReplaceOutcome, lifetime_ended,
 };
 use coordinator_core::secret::{CredentialUrl, session_digest};
 use coordinator_core::storage::schema::{accounts, session_signers, sessions};
@@ -1571,6 +1571,458 @@ async fn registration_validates_settings_and_keeps_pause() {
     assert_eq!(paused, first, "re-registration keeps created_at");
     let row = store.account(&account.account_id).await.unwrap().unwrap();
     assert!(row.paused_at.is_some(), "re-registration keeps the pause");
+}
+
+async fn registered_by(f: &Fixture) -> String {
+    let mut conn = f.pool.get().await.unwrap();
+    accounts::table
+        .filter(accounts::account_id.eq(&f.account.account_id))
+        .select(accounts::registered_by)
+        .first(&mut conn)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn superseded_settings_are_replaced_with_the_new_registrant_and_the_proposals_kept() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let (id, instance) = created(&store, &f, "a").await;
+    let before = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(registered_by(&f).await, "a");
+
+    let replaced = store
+        .replace_settings(&f.guard("b"), &f.account, 0, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        replaced,
+        ReplaceOutcome::Replaced(before.created_at),
+        "the account keeps created_at"
+    );
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": "v2"}));
+    assert_eq!(
+        registered_by(&f).await,
+        "b",
+        "the new registrant is recorded"
+    );
+    let kept = ProposalStore::load(&store, &f.account.account_id, &id)
+        .await
+        .unwrap()
+        .expect("the account's proposal is kept");
+    assert_eq!(kept.instance_id, instance);
+    assert_eq!(kept.signatures.len(), 1);
+
+    // The replaced settings are now the ones a registration must equal.
+    let again = store
+        .register(&f.guard("b"), &f.account, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert_eq!(again, before.created_at);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn settings_are_replaced_only_at_the_revision_read_with_them() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let refused = store
+        .replace_settings(&f.guard("b"), &f.account, 1, json!({"validator": "v2"}))
+        .await;
+    assert_eq!(refused.unwrap_err(), CommonError::AccountSettingsConflict);
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({}), "settings were not overwritten");
+    assert_eq!(row.settings_revision, 0);
+    assert_eq!(registered_by(&f).await, "a");
+
+    // Two replacements judged against the same stored settings: the second
+    // finds them changed.
+    let first = store
+        .replace_settings(&f.guard("a"), &f.account, 0, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert!(matches!(first, ReplaceOutcome::Replaced(_)), "{first:?}");
+    let second = store
+        .replace_settings(&f.guard("b"), &f.account, 0, json!({"validator": "v3"}))
+        .await;
+    assert_eq!(second.unwrap_err(), CommonError::AccountSettingsConflict);
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": "v2"}));
+    assert_eq!(row.settings_revision, 1);
+    assert_eq!(registered_by(&f).await, "a");
+}
+
+async fn revision(store: &ProposalStore, f: &Fixture) -> i64 {
+    store
+        .account(&f.account.account_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .settings_revision
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn settings_replaced_and_restored_are_not_replaced_at_the_old_revision() {
+    use coordinator_core::operator::store::{OperatorStore, PauseChange};
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let a = json!({"validator": "A"});
+    let c = json!({"validator": "C"});
+    let account = AccountTarget {
+        account_id: format!("{FAMILY}:{NETWORK}:{}", unique("C")),
+        network: NETWORK.into(),
+        address: unique("C"),
+    };
+    let f = Fixture { account, ..f };
+    store
+        .register(&f.guard("a"), &f.account, a.clone())
+        .await
+        .unwrap();
+    assert_eq!(revision(&store, &f).await, 0, "registration starts at 0");
+    // What a registration reads before its chain checks.
+    let seen = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(
+        (seen.settings.clone(), seen.settings_revision),
+        (a.clone(), 0)
+    );
+
+    store
+        .register(&f.guard("b"), &f.account, a.clone())
+        .await
+        .unwrap();
+    assert_eq!(revision(&store, &f).await, 0, "equal settings keep it");
+    let operator = OperatorStore::new(f.pool.clone());
+    operator
+        .set_pause(&f.account.account_id, PauseChange::Pause, Some("r"), "k")
+        .await
+        .unwrap();
+    assert_eq!(revision(&store, &f).await, 0, "a pause keeps it");
+    operator
+        .set_pause(&f.account.account_id, PauseChange::Unpause, None, "k")
+        .await
+        .unwrap();
+    assert_eq!(revision(&store, &f).await, 0, "an unpause keeps it");
+
+    // A to C and back to A, by two replacements.
+    let to_c = store
+        .replace_settings(&f.guard("b"), &f.account, 0, c.clone())
+        .await
+        .unwrap();
+    assert!(matches!(to_c, ReplaceOutcome::Replaced(_)), "{to_c:?}");
+    assert_eq!(revision(&store, &f).await, 1);
+    let to_a = store
+        .replace_settings(&f.guard("a"), &f.account, 1, a.clone())
+        .await
+        .unwrap();
+    assert!(matches!(to_a, ReplaceOutcome::Replaced(_)), "{to_a:?}");
+    assert_eq!(revision(&store, &f).await, 2);
+    let kept = store
+        .replace_settings(&f.guard("b"), &f.account, 1, a.clone())
+        .await
+        .unwrap();
+    assert!(matches!(kept, ReplaceOutcome::AlreadyStored(_)), "{kept:?}");
+    assert_eq!(revision(&store, &f).await, 2, "AlreadyStored keeps it");
+
+    // A replacement judged against what was read at the start: the stored
+    // settings equal those again, but the revision moved on.
+    let stale = store
+        .replace_settings(
+            &f.guard("b"),
+            &f.account,
+            seen.settings_revision,
+            json!({"validator": "B"}),
+        )
+        .await;
+    assert_eq!(stale.unwrap_err(), CommonError::AccountSettingsConflict);
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, a);
+    assert_eq!(row.settings_revision, 2);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_paused_account_keeps_its_settings() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    f.sql(&format!(
+        "UPDATE accounts SET paused_at = now(), paused_reason = 'test' WHERE account_id = '{}'",
+        f.account.account_id
+    ))
+    .await;
+    let refused = store
+        .replace_settings(&f.guard("b"), &f.account, 0, json!({"validator": "v2"}))
+        .await;
+    assert!(
+        matches!(refused, Err(CommonError::AccountPaused { .. })),
+        "{refused:?}"
+    );
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({}), "settings were not overwritten");
+    assert!(row.paused_at.is_some(), "the account stays paused");
+    assert_eq!(registered_by(&f).await, "a");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_replacement_that_finds_its_settings_stored_records_the_registrant() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let store = f.store(None);
+    let before = store.account(&f.account.account_id).await.unwrap().unwrap();
+    // Two replacements of the same settings with the same, judged ones: the
+    // second finds what it asked for already stored.
+    let first = store
+        .replace_settings(&f.guard("b"), &f.account, 0, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert_eq!(first, ReplaceOutcome::Replaced(before.created_at));
+    let second = store
+        .replace_settings(&f.guard("c"), &f.account, 0, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert_eq!(second, ReplaceOutcome::AlreadyStored(before.created_at));
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": "v2"}));
+    assert_eq!(registered_by(&f).await, "c", "the registrant is recorded");
+
+    // Also on a paused account, as a registration with equal settings.
+    f.sql(&format!(
+        "UPDATE accounts SET paused_at = now(), paused_reason = 'test' WHERE account_id = '{}'",
+        f.account.account_id
+    ))
+    .await;
+    let paused = store
+        .replace_settings(&f.guard("a"), &f.account, 0, json!({"validator": "v2"}))
+        .await
+        .unwrap();
+    assert_eq!(paused, ReplaceOutcome::AlreadyStored(before.created_at));
+    assert_eq!(registered_by(&f).await, "a");
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": "v2"}));
+    assert!(row.paused_at.is_some(), "the account stays paused");
+}
+
+/// Holds the account row `FOR UPDATE` until the returned sender is used, so
+/// that writes started meanwhile all wait for the same lock and run against
+/// each other once it is released. Answers when the lock is held.
+async fn hold_account_row(
+    f: &Fixture,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let pool = f.pool.clone();
+    let account_id = f.account.account_id.clone();
+    let holder = tokio::spawn(async move {
+        let mut conn = pool.get().await.unwrap();
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            async move {
+                diesel::sql_query(format!(
+                    "SELECT 1 FROM accounts WHERE account_id = '{account_id}' FOR UPDATE"
+                ))
+                .execute(conn)
+                .await?;
+                let _ = locked_tx.send(());
+                let _ = release_rx.await;
+                Ok(())
+            }
+            .scope_boxed()
+        })
+        .await
+        .unwrap();
+    });
+    locked_rx.await.unwrap();
+    (release_tx, holder)
+}
+
+/// Waits until `count` sessions of this database are waiting for a lock
+/// (the store tests run one at a time).
+async fn until_waiting_on_accounts(f: &Fixture, count: i64) {
+    for _ in 0..500 {
+        let mut conn = f.pool.get().await.unwrap();
+        #[derive(QueryableByName)]
+        struct Waiting {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            n: i64,
+        }
+        let waiting: Waiting = diesel::sql_query(
+            "SELECT count(*) AS n FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .get_result(&mut conn)
+        .await
+        .unwrap();
+        if waiting.n >= count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the writes never waited for the account row");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn concurrent_replacements_with_the_same_settings_both_succeed() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let created_at = store
+        .account(&f.account.account_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .created_at;
+    let (release, holder) = hold_account_row(&f).await;
+    let replace = |signer: &'static str| {
+        let (store, guard, account) = (store.clone(), f.guard(signer), f.account.clone());
+        tokio::spawn(async move {
+            store
+                .replace_settings(&guard, &account, 0, json!({"validator": "v2"}))
+                .await
+        })
+    };
+    let (first, second) = (replace("a"), replace("b"));
+    until_waiting_on_accounts(&f, 2).await;
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    let mut outcomes = vec![
+        first.await.unwrap().unwrap(),
+        second.await.unwrap().unwrap(),
+    ];
+    outcomes.sort_by_key(|o| matches!(o, ReplaceOutcome::AlreadyStored(_)));
+    assert_eq!(
+        outcomes,
+        vec![
+            ReplaceOutcome::Replaced(created_at),
+            ReplaceOutcome::AlreadyStored(created_at)
+        ]
+    );
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": "v2"}));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn concurrent_replacements_with_different_settings_leave_one_winner() {
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let (release, holder) = hold_account_row(&f).await;
+    let replace = |signer: &'static str, validator: &'static str| {
+        let (store, guard, account) = (store.clone(), f.guard(signer), f.account.clone());
+        tokio::spawn(async move {
+            store
+                .replace_settings(&guard, &account, 0, json!({"validator": validator}))
+                .await
+        })
+    };
+    let (v2, v3) = (replace("a", "v2"), replace("b", "v3"));
+    until_waiting_on_accounts(&f, 2).await;
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    let (v2, v3) = (v2.await.unwrap(), v3.await.unwrap());
+    let (winner, registrant) = match (&v2, &v3) {
+        (Ok(ReplaceOutcome::Replaced(_)), Err(CommonError::AccountSettingsConflict)) => ("v2", "a"),
+        (Err(CommonError::AccountSettingsConflict), Ok(ReplaceOutcome::Replaced(_))) => ("v3", "b"),
+        other => panic!("not exactly one winner: {other:?}"),
+    };
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert_eq!(row.settings, json!({"validator": winner}));
+    assert_eq!(registered_by(&f).await, registrant);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_revoked_or_expired_session_cannot_replace_settings() {
+    for column in [
+        "revoked_at = now()",
+        "issued_at = now() - interval '2 seconds', expires_at = now() - interval '1 second'",
+    ] {
+        let f = Fixture::new(&["a", "b"]).await;
+        let store = f.store(None);
+        f.sql(&format!(
+            "UPDATE sessions SET {column} WHERE token_hash = decode('{}', 'hex')",
+            hex::encode(session_digest(&f.token))
+        ))
+        .await;
+        let refused = store
+            .replace_settings(&f.guard("b"), &f.account, 0, json!({"validator": "v2"}))
+            .await;
+        assert_eq!(
+            refused.unwrap_err(),
+            CommonError::AuthenticationFailed,
+            "{column}"
+        );
+        // As other writes answer for such a session.
+        let create = store
+            .create(
+                &f.guard("b"),
+                &f.account,
+                "ed25519",
+                admission(&unique("p"), "b"),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(
+            create.err(),
+            Some(CommonError::AuthenticationFailed),
+            "{column}"
+        );
+        let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+        assert_eq!(row.settings, json!({}), "{column}: settings unchanged");
+        assert_eq!(
+            registered_by(&f).await,
+            "a",
+            "{column}: registrant unchanged"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn a_replacement_racing_a_pause_ends_in_one_consistent_state() {
+    use coordinator_core::operator::store::{OperatorStore, PauseChange};
+    let f = Fixture::new(&["a", "b"]).await;
+    let store = f.store(None);
+    let operator = OperatorStore::new(f.pool.clone());
+    let (release, holder) = hold_account_row(&f).await;
+    let replacing = {
+        let (store, guard, account) = (store.clone(), f.guard("b"), f.account.clone());
+        tokio::spawn(async move {
+            store
+                .replace_settings(&guard, &account, 0, json!({"validator": "v2"}))
+                .await
+        })
+    };
+    let pausing = {
+        let (operator, account_id) = (operator.clone(), f.account.account_id.clone());
+        tokio::spawn(async move {
+            operator
+                .set_pause(&account_id, PauseChange::Pause, Some("race"), "k")
+                .await
+        })
+    };
+    until_waiting_on_accounts(&f, 2).await;
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    let replaced = replacing.await.unwrap();
+    assert!(pausing.await.unwrap().unwrap().changed);
+    let row = store.account(&f.account.account_id).await.unwrap().unwrap();
+    assert!(row.paused_at.is_some(), "the account is paused either way");
+    match replaced {
+        Ok(ReplaceOutcome::Replaced(_)) => {
+            assert_eq!(row.settings, json!({"validator": "v2"}));
+            assert_eq!(registered_by(&f).await, "b");
+        }
+        Err(CommonError::AccountPaused { .. }) => {
+            assert_eq!(row.settings, json!({}));
+            assert_eq!(registered_by(&f).await, "a");
+        }
+        other => panic!("neither the replacement nor the pause won: {other:?}"),
+    }
 }
 
 #[tokio::test]
