@@ -337,7 +337,16 @@ consumption at the `finalized` block (`safe` is a different guarantee). Stale
 observations, inconsistent answers and RPC failures keep the proposal and
 report an error or degraded health. A Stellar proposal whose creation ledger
 is far above the latest ledger is hidden but kept, because a lagging RPC looks
-the same as a network reset.
+the same as a network reset. Such a proposal does not count against the
+per-account cap or the proposer's share: a create judges it by the same
+margin (`NETWORK_RESET_MARGIN_LEDGERS`, 720) against the ledger it judges
+expiry by, so proposals no request can see, approve or cancel do not refuse
+new ones for as long as the new network takes to reach their old expiry. The
+cost: an RPC that lags more than the margin makes recent proposals look the
+same as pre-reset ones, so while it lags they are hidden and not counted. An
+account can then hold more than its cap, and one proposer more than its
+share, by up to the number of them, until they expire, execute or are
+cancelled.
 
 ## Operators
 
@@ -375,7 +384,7 @@ affects.
 | PROP read and approve errors | A non-member gets `404 proposal_not_found`, not `403 signer_not_authorized`, so proposal ids cannot be probed |
 | PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
 | PROP-3, create after a network reconfiguration | `409 proposal_network_conflict` when a create names an id stored under another network identity, instead of returning a proposal that every read then treats as absent |
-| LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset) |
+| LIFE-13 | A proposal whose creation ledger is more than 720 above the latest ledger is hidden but kept, not deleted (a lagging RPC looks the same as a network reset), and a create does not count it against the cap or the proposer's share. While an RPC lags more than 720 ledgers, recent proposals are hidden and not counted the same way, so an account can then hold more than the cap, and one proposer more than its share, by up to the number of them, until they expire, execute or are cancelled (Deletion evidence above) |
 | LIM-13 | After the store refuses a client at its per-address bound, the process refuses that client's challenge requests for up to 5 seconds without asking the store, so a client that frees a slot by logging in meanwhile is still refused until the pause ends; the spec refuses only while the bound is reached. This keeps a client at its bound from taking the deployment-wide issue lock for every retry (Sessions above) |
 | Error codes | The common `session_signer_limit` replaces `stellar_session_signer_limit` once the spec adopts it; until then Stellar keeps the spec's code |
 | STATUS-2 | `GET /status` reports each family under `domains.<family>`, without Guardian's `environment` and `sessions` |

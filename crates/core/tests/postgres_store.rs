@@ -168,6 +168,7 @@ async fn created(store: &ProposalStore, fixture: &Fixture, proposer: &str) -> (S
             "ed25519",
             admission(&id, proposer),
             None,
+            None,
         )
         .await
         .unwrap()
@@ -250,6 +251,7 @@ async fn mutations_recheck_the_session_inside_their_transaction() {
             "ed25519",
             admission(&unique("p"), "a"),
             None,
+            None,
         )
         .await;
     assert_eq!(
@@ -284,6 +286,7 @@ async fn an_approval_cannot_attach_to_a_recreated_instance() {
             &f.account,
             "ed25519",
             admission(&id, "a"),
+            None,
             None,
         )
         .await
@@ -337,6 +340,7 @@ async fn concurrent_creates_never_exceed_the_limit() {
                         "ed25519",
                         admission(&unique("p"), proposer),
                         None,
+                        None,
                     )
                     .await
             })
@@ -368,6 +372,7 @@ async fn concurrent_creates_never_exceed_the_limit() {
             "ed25519",
             admission(&created_ids[0], &proposers[0]),
             None,
+            None,
         )
         .await
         .unwrap()
@@ -396,7 +401,14 @@ async fn create_as(
         ..admission(id, proposer)
     };
     store
-        .create(&f.guard(proposer), &f.account, "ed25519", admission, None)
+        .create(
+            &f.guard(proposer),
+            &f.account,
+            "ed25519",
+            admission,
+            None,
+            None,
+        )
         .await
         .map(|(outcome, _)| match outcome {
             CreateOutcome::Created(_) => "created",
@@ -460,6 +472,140 @@ async fn expired_proposals_do_not_count_against_the_share() {
     assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
 }
 
+/// Stellar's `NETWORK_RESET_MARGIN_LEDGERS`, its `RESET_MARGIN_LEDGERS`.
+const RESET_MARGIN: Option<i64> = Some(720);
+
+/// A create by `proposer` of a proposal created at ledger `created` and
+/// expiring at ledger 5_000, judged at ledger `latest` with the reset margin
+/// `margin`, and what it did.
+async fn create_seen_at(
+    store: &ProposalStore,
+    f: &Fixture,
+    proposer: &str,
+    created: Option<i64>,
+    latest: Option<i64>,
+    margin: Option<i64>,
+) -> Result<&'static str, CommonError> {
+    let admission = Admission {
+        expiry: Expiry::Ledger(5_000),
+        created_at_ledger: created,
+        observed_ledger: latest,
+        ..admission(&unique("p"), proposer)
+    };
+    store
+        .create(
+            &f.guard(proposer),
+            &f.account,
+            "ed25519",
+            admission,
+            None,
+            margin,
+        )
+        .await
+        .map(|(outcome, _)| match outcome {
+            CreateOutcome::Created(_) => "created",
+            CreateOutcome::Replaced(_) => "replaced",
+            CreateOutcome::Existing(_) => "existing",
+        })
+}
+
+/// The account's proposal rows.
+async fn proposal_rows(f: &Fixture) -> i64 {
+    use coordinator_core::storage::schema::proposals;
+    let mut conn = f.pool.get().await.unwrap();
+    proposals::table
+        .filter(proposals::account_id.eq(&f.account.account_id))
+        .count()
+        .get_result(&mut conn)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn proposals_created_past_the_reset_margin_do_not_count_against_the_cap() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let setup = f.store(None);
+    let store = f.store(Some(4));
+    // Four rows created at ledger 1_721 by a and b; the network then restarts
+    // and its latest ledger is 1_000, so they are one ledger past the margin
+    // and hidden.
+    for proposer in ["a", "a", "b", "b"] {
+        let stored = create_seen_at(&setup, &f, proposer, Some(1_721), Some(1_721), None).await;
+        assert_eq!(stored, Ok("created"));
+    }
+    // Without a margin, or without an observed ledger, all four count.
+    let no_margin = create_seen_at(&store, &f, "c", Some(1_000), Some(1_000), None).await;
+    assert_eq!(no_margin.err(), Some(CommonError::PendingProposalsLimit));
+    let unobserved = create_seen_at(&store, &f, "c", None, None, RESET_MARGIN).await;
+    assert_eq!(unobserved.err(), Some(CommonError::PendingProposalsLimit));
+    // Judged at ledger 1_000 with the margin, none counts.
+    for _ in 0..2 {
+        let created = create_seen_at(&store, &f, "c", Some(1_000), Some(1_000), RESET_MARGIN).await;
+        assert_eq!(created, Ok("created"));
+    }
+    let a = create_seen_at(&store, &f, "a", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(a, Ok("created"));
+    let b = create_seen_at(&store, &f, "b", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(b, Ok("created"));
+    // The four new proposals fill the cap.
+    let full = create_seen_at(&store, &f, "b", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+    assert_eq!(proposal_rows(&f).await, 8, "the hidden rows are kept");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn proposals_created_past_the_reset_margin_do_not_count_against_the_share() {
+    let f = Fixture::new(&["a"]).await;
+    let setup = f.store(None);
+    // A share of 2 of a cap of 4.
+    let store = f.store(Some(4));
+    for _ in 0..2 {
+        let stored = create_seen_at(&setup, &f, "a", Some(1_721), Some(1_721), None).await;
+        assert_eq!(stored, Ok("created"));
+    }
+    let no_margin = create_seen_at(&store, &f, "a", Some(1_000), Some(1_000), None).await;
+    assert_eq!(no_margin.err(), Some(CommonError::PendingProposalsLimit));
+    for _ in 0..2 {
+        let created = create_seen_at(&store, &f, "a", Some(1_000), Some(1_000), RESET_MARGIN).await;
+        assert_eq!(created, Ok("created"));
+    }
+    let over = create_seen_at(&store, &f, "a", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(over.err(), Some(CommonError::PendingProposalsLimit));
+    assert_eq!(proposal_rows(&f).await, 4, "the hidden rows are kept");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn proposals_created_within_the_reset_margin_still_count_against_the_cap() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let setup = f.store(None);
+    let store = f.store(Some(4));
+    // Created at ledger 1_720: judged at ledger 1_000 they are exactly at
+    // the margin, so still visible.
+    for proposer in ["a", "a", "b", "b"] {
+        let stored = create_seen_at(&setup, &f, proposer, Some(1_720), Some(1_720), None).await;
+        assert_eq!(stored, Ok("created"));
+    }
+    let full = create_seen_at(&store, &f, "c", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn proposals_without_a_creation_ledger_still_count_against_the_cap() {
+    let f = Fixture::new(&["a", "b", "c"]).await;
+    let setup = f.store(None);
+    let store = f.store(Some(4));
+    for proposer in ["a", "a", "b", "b"] {
+        let stored = create_seen_at(&setup, &f, proposer, None, Some(1_000), None).await;
+        assert_eq!(stored, Ok("created"));
+    }
+    let full = create_seen_at(&store, &f, "c", Some(1_000), Some(1_000), RESET_MARGIN).await;
+    assert_eq!(full.err(), Some(CommonError::PendingProposalsLimit));
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: scripts/test-postgres.sh"]
 async fn a_cap_of_one_leaves_one_proposal_to_its_first_proposer() {
@@ -494,7 +640,7 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
         };
         async move {
             store
-                .create(&guard, &account, "ed25519", admission, None)
+                .create(&guard, &account, "ed25519", admission, None, None)
                 .await
                 .map(|(outcome, _)| outcome)
         }
@@ -573,6 +719,7 @@ async fn a_create_replaces_an_expired_proposal_of_the_same_id() {
                 observed_ledger: None,
                 ..admission(&unique("p"), "a")
             },
+            None,
             None,
         )
         .await
@@ -841,7 +988,7 @@ async fn create_with(
         ..admission(id, "a")
     };
     store
-        .create(&f.guard("a"), &f.account, "ed25519", admission, None)
+        .create(&f.guard("a"), &f.account, "ed25519", admission, None, None)
         .await
 }
 
@@ -1029,6 +1176,7 @@ async fn create_keyed(
             "ed25519",
             admission,
             Some(MAX_KEYS),
+            None,
         )
         .await
         .map(|(outcome, _)| match outcome {
@@ -1450,6 +1598,7 @@ async fn pause_and_ownership_are_checked_inside_the_transaction() {
                 &f.account,
                 "ed25519",
                 admission(&unique("p"), "a"),
+                None,
                 None
             )
             .await
@@ -1507,6 +1656,7 @@ async fn mixed_concurrent_joins_and_mutations_never_deadlock() {
                         &account,
                         "ed25519",
                         admission(&unique("p"), &signer),
+                        None,
                         None,
                     )
                     .await
@@ -2435,6 +2585,7 @@ async fn a_create_refuses_an_id_stored_under_another_network_identity() {
             "ed25519",
             admission(&id, "a"),
             None,
+            None,
         )
         .await
         .unwrap()
@@ -2447,7 +2598,7 @@ async fn a_create_refuses_an_id_stored_under_another_network_identity() {
     let mut elsewhere = admission(&id, "a");
     elsewhere.network_identity = "another".into();
     let refused = store
-        .create(&f.guard("a"), &f.account, "ed25519", elsewhere, None)
+        .create(&f.guard("a"), &f.account, "ed25519", elsewhere, None, None)
         .await;
     assert_eq!(
         refused.err(),

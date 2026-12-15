@@ -771,7 +771,8 @@ impl ProposalStore {
     /// `ProposalNetworkConflict`, and that row is left as it is. A new
     /// proposal whose admitted expiry has passed is refused with
     /// `lifetime_ended()`. `max_observation_keys` is the family's
-    /// `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`.
+    /// `Proposals::MAX_OBSERVATION_KEYS_PER_ACCOUNT`, `reset_margin_ledgers`
+    /// its `Proposals::RESET_MARGIN_LEDGERS`.
     pub async fn create(
         &self,
         guard: &SessionGuard,
@@ -779,6 +780,7 @@ impl ProposalStore {
         proposer_kind: &str,
         admission: Admission<Value, Value>,
         max_observation_keys: Option<usize>,
+        reset_margin_ledgers: Option<i64>,
     ) -> Result<(CreateOutcome, u64), CommonError> {
         let limit = self.limits.max_active_per_account;
         let share = self.limits.per_proposer();
@@ -901,14 +903,33 @@ impl ProposalStore {
                     }
                     counted
                 };
+                // The rows the cap and the share count: unexpired ones,
+                // except those the family reports absent because their
+                // creation ledger is more than its reset margin above the
+                // ledger this create is judged by (a network reset; DESIGN.md,
+                // Deletion evidence). No request can see, approve or cancel
+                // them, so they do not refuse new proposals; they are kept
+                // all the same. A row without a creation ledger counts, and
+                // without an observed ledger every unexpired row counts.
+                let counted = || {
+                    let rows = unexpired();
+                    match (reset_margin_ledgers, admission.observed_ledger) {
+                        (Some(margin), Some(latest)) => rows.filter(
+                            proposals::created_at_ledger
+                                .is_null()
+                                .or(proposals::created_at_ledger.le(latest.saturating_add(margin))),
+                        ),
+                        _ => rows,
+                    }
+                };
                 if let (Some(limit), Some(share)) = (limit, share) {
-                    let active: i64 = unexpired().count().get_result(conn).await?;
+                    let active: i64 = counted().count().get_result(conn).await?;
                     if active >= limit {
                         return Err(TxError(CommonError::PendingProposalsLimit));
                     }
                     // The proposer's share, under the same lock, so concurrent
                     // creates of one signer cannot pass it either.
-                    let own: i64 = unexpired()
+                    let own: i64 = counted()
                         .filter(proposals::proposer.eq(&admission.first_signature.signer_id))
                         .count()
                         .get_result(conn)
@@ -934,7 +955,9 @@ impl ProposalStore {
                 // come first because they alone settle the common case.
                 // Rows without a key (created before the column existed, or
                 // by a replica on the previous release) are not counted;
-                // they expire within a proposal's longest lifetime.
+                // they expire within a proposal's longest lifetime. Rows
+                // hidden after a network reset are counted here, unlike for
+                // the cap: `observe` still reads the chain for them.
                 if let (Some(max_keys), Some(key)) =
                     (max_observation_keys, &admission.observation_key)
                 {

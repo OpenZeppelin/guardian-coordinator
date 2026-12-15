@@ -336,12 +336,13 @@ async fn create<N: Proposals>(
             &actor.signer_kind,
             admission,
             N::MAX_OBSERVATION_KEYS_PER_ACCOUNT,
+            N::RESET_MARGIN_LEDGERS,
         )
     };
     let (created, observed) = match attempt(admitted).await {
         // The cap, the proposer's share and the family's limit on distinct
-        // observation keys count every stored proposal not yet expired,
-        // including ones executed on chain that no list has observed. Remove
+        // observation keys count stored proposals not yet expired, including
+        // ones executed on chain that no list has observed. Remove
         // those, as a list would, trying again until the create fits or no
         // page is left.
         Err(CommonError::PendingProposalsLimit) => {

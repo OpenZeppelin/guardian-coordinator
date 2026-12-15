@@ -49,7 +49,7 @@ Each must fail on a broken variant, or it proves nothing:
 |---|---|
 | `CreateRead` | `crates/core/src/proposals/handlers.rs` `create`: `admit` (chain reads, a used nonce refused; Stellar's observed ledger) |
 | `CreateLock` | `crates/core/src/proposals/store.rs` `ProposalStore::create`: `lock_active_account(.., AccountLock::Update)` |
-| `CreateCount` | the same transaction: pause check, delete of the account's expired rows of the current network identity (any id), existing-row lookup, refusal of a new proposal whose admitted expiry has already passed, count of unexpired rows against the cap, then of the proposer's unexpired rows against its share (`ProposalLimits::per_proposer`), then, for a key the proposer's unexpired rows do not hold, of the proposer's distinct observation keys against half the family's `MAX_OBSERVATION_KEYS_PER_ACCOUNT` (at least one) and, for a key no unexpired row of the account holds, of the account's distinct keys against the limit (with or without a cap). Stellar judges expiry by the admission's observed ledger (admit's, or a later one the create's cleanup observed), EVM by `Utc::now()` read after the locks (and once more right before the insert, for the refusal). A refusal rolls the delete back; returning the existing row commits it. The model leaves out the expiry refusal: it only refuses more, and refusals insert and delete nothing |
+| `CreateCount` | the same transaction: pause check, delete of the account's expired rows of the current network identity (any id), existing-row lookup, refusal of a new proposal whose admitted expiry has already passed, count of unexpired rows against the cap, then of the proposer's unexpired rows against its share (`ProposalLimits::per_proposer`), neither counting a row whose creation ledger is more than the family's `RESET_MARGIN_LEDGERS` above the observed ledger (Stellar: hidden after a network reset; see Left out), then, for a key the proposer's unexpired rows do not hold, of the proposer's distinct observation keys against half the family's `MAX_OBSERVATION_KEYS_PER_ACCOUNT` (at least one) and, for a key no unexpired row of the account holds, of the account's distinct keys against the limit (with or without a cap). Stellar judges expiry by the admission's observed ledger (admit's, or a later one the create's cleanup observed), EVM by `Utc::now()` read after the locks (and once more right before the insert, for the refusal). A refusal rolls the delete back; returning the existing row commits it. The model leaves out the expiry refusal: it only refuses more, and refusals insert and delete nothing |
 | `CreateInsert` | the same transaction: insert of the instance and its first signature, commit |
 | `ApproveLoad` | `handlers.rs` `approve` up to `verify_approval`: `load_active` loads the row and observes it; an inactive row is not approved |
 | `ApproveLock`, `ApproveCommit` | `store.rs` `append_signature`: account row `FOR SHARE` (pause), instance `FOR SHARE`, insert `(instance_id, signer_id)` (primary key; a duplicate is `proposal_already_signed`) |
@@ -129,6 +129,20 @@ explore about 9.1 million (Stellar) and 4.8 million (EVM) distinct states.
   `an_account_holds_at_most_eight_nonce_keys_and_a_proposer_opens_four`
   and, for the cleanup going on page by page until a key is free,
   `a_refused_create_keeps_removing_until_a_key_is_free`.
+- Rows hidden after a network reset. Stellar reports a row `Absent` when
+  its creation ledger is more than `NETWORK_RESET_MARGIN_LEDGERS` above the
+  latest ledger, and the cap and the share do not count such a row
+  (`Proposals::RESET_MARGIN_LEDGERS`, judged by the create's observed
+  ledger). A reset moves the observed ledger backward, which the model's
+  assumption that observations only move forward excludes, so the model has
+  no hidden rows: every stored row it counts is one a request can see, and
+  `CapHolds` is the promise for those rows. Hidden rows are only kept, never
+  deleted or written, so they add no transition. Tests cover the count
+  instead: in `crates/core/tests/postgres_store.rs`
+  `proposals_created_past_the_reset_margin_do_not_count_against_the_cap`,
+  `proposals_created_past_the_reset_margin_do_not_count_against_the_share`,
+  `proposals_created_within_the_reset_margin_still_count_against_the_cap`
+  and `proposals_without_a_creation_ledger_still_count_against_the_cap`.
 
 ## What `check.sh` cannot see
 

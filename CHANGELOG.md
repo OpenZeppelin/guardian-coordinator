@@ -61,6 +61,15 @@ use it.
 - Login challenge issuance queues in the process instead of holding a
   database connection while it waits, so a flood of challenge requests
   cannot starve other requests of the pool.
+- Stellar: a create no longer counts, against
+  `GUARDIAN_MAX_ACTIVE_PROPOSALS_PER_ACCOUNT` or the proposer's share,
+  proposals hidden after a network reset (created more than 720 ledgers
+  above the latest ledger). Before, they could refuse every new create with
+  `409 pending_proposals_limit` until the new network reached their old
+  expiry. They are still kept and still hidden. While an RPC lags more than
+  720 ledgers, recent proposals are hidden and not counted the same way, so
+  an account can then hold more than the cap, and one proposer more than its
+  share, until they expire, execute or are cancelled.
 - A create deletes the account's expired proposals before it counts the
   per-account cap, so short-lived proposals no longer pile up outside the
   cap until the sweep.
