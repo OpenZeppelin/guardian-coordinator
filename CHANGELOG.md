@@ -21,6 +21,31 @@ use it.
 
 ### Server
 
+- EVM: registering an account again with another validator replaces the
+  stored validator when the account answers `false` to `isModuleInstalled`
+  for the stored one, read at the same block number (the latest when read,
+  not a finalized block) as the usual checks of the new one (installed, and
+  the acting signer is one of its signers). A revert or an empty answer
+  keeps the stored validator. The stored validator is read before those
+  checks; a registration whose stored validator changed in between answers
+  `409 account_settings_conflict`, and a replacement applies only while the
+  account's settings revision is the one read. This adds the migration
+  `2026-12-15-000001_account_settings_revision` (a plaintext
+  `accounts.settings_revision BIGINT NOT NULL DEFAULT 0`, incremented only
+  by a replacement). Tasks still running the previous release during a
+  rolling deploy never replace settings, so they leave it unchanged. While the stored validator is
+  still installed the answer is `409 account_settings_conflict`, as before.
+  On a paused account the replacement answers `GUARDIAN_ACCOUNT_PAUSED`;
+  registering again with the stored validator still succeeds there, and
+  another validator while the stored one is installed still answers 409.
+  Two registrations replacing with the same validator both succeed. An
+  account that moved to another validator no longer needs its database row
+  edited. Proposals created under the previous validator are not deleted:
+  the signers recorded on them still see, approve and cancel them (cancel:
+  their proposer), signers of the new validator who are not recorded on
+  them do not see them, they count against the account's proposal limits
+  until they expire, are cancelled or their nonce is used, and they cannot
+  execute while that validator is not installed.
 - **Breaking** (EVM): an account's active proposals may use at most 8
   distinct nonce keys (the nonce's high 192 bits), and one proposer's
   active proposals at most 4, with or without

@@ -14,6 +14,9 @@ pub enum Mode {
     WrongNetwork,
     Down,
     Held,
+    /// Holds `eth_call` only; other reads pass, so a request that pins a
+    /// block with `eth_blockNumber` is held at its first call at that block.
+    HeldCalls,
 }
 
 struct Inner {
@@ -56,6 +59,10 @@ async fn handle(State(inner): State<Arc<Inner>>, Json(body): Json<Value>) -> Res
             inner.held.fetch_add(1, Ordering::SeqCst);
             let _ = inner.release.acquire().await;
         }
+        4 if method == "eth_call" => {
+            inner.held.fetch_add(1, Ordering::SeqCst);
+            let _ = inner.release.acquire().await;
+        }
         _ => {}
     }
     match inner.client.post(&inner.target).json(&body).send().await {
@@ -94,6 +101,7 @@ impl RpcProxy {
             Mode::WrongNetwork => 1,
             Mode::Down => 2,
             Mode::Held => 3,
+            Mode::HeldCalls => 4,
         };
         self.inner.mode.store(value, Ordering::SeqCst);
     }

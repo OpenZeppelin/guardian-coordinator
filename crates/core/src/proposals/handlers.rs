@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use super::store::{self, CreateOutcome, RawProposal};
+use super::store::{self, CreateOutcome, RawProposal, ReplaceOutcome};
 use crate::auth::cookie::{cookie_name, read_cookie};
 use crate::auth::guard::SessionGuard;
 use crate::auth::handlers::{FamilyState, no_store};
@@ -258,12 +258,32 @@ async fn register<N: Proposals>(
         .check_register(&client, auth.session.session_id, &account.account_id)?;
     let actor = auth.actor(&state, &acting)?;
     let guard = auth.guard::<N>(&actor);
+    // The stored settings are read before the chain checks, so a replacement
+    // judges and replaces only the settings this request saw: a row another
+    // registration changed after this read is not replaced by it.
+    let stored = state.proposals.account(&account.account_id).await?;
     let registration = state.network.register(&account, &actor, body).await?;
     let settings =
         serde_json::to_value(&registration.settings).map_err(|e| CommonError::StorageError {
             detail: e.to_string(),
         })?;
-    let created_at = state.proposals.register(&guard, &account, settings).await?;
+    let created_at = match stored {
+        Some(row) if row.settings != settings => {
+            replace_superseded(
+                &state,
+                &guard,
+                &account,
+                row,
+                settings,
+                registration.read_at,
+            )
+            .await?
+        }
+        // A new account, or the stored settings: an ordinary registration,
+        // whose `account_settings_conflict` (the settings changed since they
+        // were read) is the answer.
+        _ => state.proposals.register(&guard, &account, settings).await?,
+    };
     Ok(typed(RegisterResponse {
         account_id: account.account_id,
         network: account.network,
@@ -271,6 +291,54 @@ async fn register<N: Proposals>(
         details: registration.details,
         created_at: created_at.timestamp_millis(),
     }))
+}
+
+/// A registration whose settings differ from `row`, the stored ones read
+/// before the family's chain checks, which accepted these settings for the
+/// account: the stored settings are replaced when the family judges them
+/// superseded on chain, at the block number the registration read
+/// (`read_at`), and the settings revision is still the one read with them;
+/// otherwise it is `account_settings_conflict`. Settings another
+/// registration stored meanwhile that equal these are an ordinary
+/// registration. The chain is read outside the store's transaction.
+/// Proposals stored under the previous settings are not deleted or
+/// changed: their recorded signers still see, approve and cancel them, they
+/// count against the account's limits until they expire, are cancelled or
+/// their nonce is used, and (EVM) they cannot execute while their validator
+/// is not installed.
+async fn replace_superseded<N: Proposals>(
+    state: &FamilyState<N>,
+    guard: &SessionGuard,
+    account: &AccountTarget,
+    row: store::AccountRow,
+    settings: Value,
+    read_at: Option<u64>,
+) -> Result<chrono::DateTime<Utc>, ApiError> {
+    let stored: N::AccountSettings =
+        serde_json::from_value(row.settings).map_err(|e| CommonError::StorageError {
+            detail: format!("stored account settings cannot be decoded: {e}"),
+        })?;
+    if !state
+        .network
+        .settings_superseded(account, &stored, read_at)
+        .await?
+    {
+        return Err(CommonError::AccountSettingsConflict.into());
+    }
+    match state
+        .proposals
+        .replace_settings(guard, account, row.settings_revision, settings)
+        .await?
+    {
+        ReplaceOutcome::Replaced(created_at) => {
+            tracing::info!(
+                account_id = %account.account_id,
+                "account settings replaced: the stored ones no longer hold on chain"
+            );
+            Ok(created_at)
+        }
+        ReplaceOutcome::AlreadyStored(created_at) => Ok(created_at),
+    }
 }
 
 async fn create<N: Proposals>(

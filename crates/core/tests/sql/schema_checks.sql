@@ -199,3 +199,24 @@ BEGIN
     END IF;
     RAISE NOTICE 'ok: operator tables enforce token uniqueness, key form and reason length';
 END $$;
+
+DO $$
+BEGIN
+    IF (SELECT settings_revision FROM accounts
+        WHERE account_id = 'stellar:stellar-testnet:CACC') <> 0 THEN
+        RAISE EXCEPTION 'an account does not start at settings revision 0';
+    END IF;
+    BEGIN
+        UPDATE accounts SET settings_revision = -1
+        WHERE account_id = 'stellar:stellar-testnet:CACC';
+        RAISE EXCEPTION 'a negative settings revision was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        UPDATE accounts SET settings_revision = NULL
+        WHERE account_id = 'stellar:stellar-testnet:CACC';
+        RAISE EXCEPTION 'a null settings revision was accepted';
+    EXCEPTION WHEN not_null_violation THEN NULL;
+    END;
+    RAISE NOTICE 'ok: an account settings revision starts at 0 and is never negative or null';
+END $$;

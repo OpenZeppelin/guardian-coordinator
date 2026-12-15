@@ -182,7 +182,26 @@ those signers. A validator that is not installed on the account fails with
 while executing it (most often a module that is not the multisig validator)
 fails with `evm_validator_unsupported`, at registration and at proposal
 creation, until the contract or the account changes. Registering again with
-another validator fails with `account_settings_conflict`.
+another validator fails with `account_settings_conflict` while the account
+still has the registered validator installed. Once the account has
+uninstalled it, registering again with the account's new validator replaces
+the registered one (the usual response; an operator's pause refuses it with
+`GUARDIAN_ACCOUNT_PAUSED`), and a create that answers
+`evm_validator_not_installed` is the cue to do so. Only an explicit `false`
+from the account for the registered validator counts as uninstalled; a
+revert or an empty answer keeps it. Two registrations replacing it with the
+same validator both succeed. The registered validator is read before the
+on-chain checks, so a registration during which another one changed it
+answers `account_settings_conflict`; registering again reads the new state.
+
+Replacing the registration does not delete or invalidate proposals created
+under the previous validator. Each stays visible to the signers recorded on
+it, who can still approve it, and its proposer can still cancel it; signers
+of the new validator who are not recorded on it do not see it. Such
+proposals count against the account's proposal limits (the cap, the
+proposer's share and the nonce-key limits) until they expire, are cancelled
+or their nonce is used, and they cannot execute while that validator is not
+installed on the account.
 
 ## Proposals
 

@@ -11,6 +11,7 @@ diesel::table! {
         paused_at -> Nullable<Timestamptz>,
         paused_reason -> Nullable<Text>,
         paused_by -> Nullable<Text>,
+        settings_revision -> Int8,
     }
 }
 

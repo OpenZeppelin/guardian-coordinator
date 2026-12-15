@@ -40,6 +40,10 @@ pub struct AccountTarget {
 pub struct Registration<S, D> {
     pub settings: S,
     pub details: D,
+    /// The block number the family's registration reads were made at, when
+    /// the family pins one (EVM: the latest block when registration read
+    /// it, not a finalized one); passed to `Proposals::settings_superseded`.
+    pub read_at: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -183,6 +187,25 @@ pub trait Proposals: Network {
             Self::Error,
         >,
     > + Send;
+
+    /// Whether the settings an account is stored with no longer hold on
+    /// chain, so that a registration with other settings, which `register`
+    /// accepted, may replace them. Asked only when a registration's settings
+    /// differ from the stored ones read before its chain checks, with that
+    /// registration's `Registration::read_at`, so the stored settings are
+    /// read at the block number the new ones were checked at. Only
+    /// an explicit answer that the stored settings no longer hold is true;
+    /// an answer that says neither is false, and a failed read is an error.
+    /// Either way nothing is replaced. By default never: such a registration
+    /// is `account_settings_conflict`.
+    fn settings_superseded(
+        &self,
+        _account: &AccountTarget,
+        _stored: &Self::AccountSettings,
+        _read_at: Option<u64>,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        std::future::ready(Ok(false))
+    }
 
     fn create_target(
         &self,

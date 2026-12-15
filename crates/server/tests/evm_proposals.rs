@@ -4,7 +4,8 @@
 mod common;
 
 use common::evm::*;
-use common::{env, start};
+use common::rpc_proxy::{Mode, RpcProxy};
+use common::{StartOptions, env, start, start_with};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -161,6 +162,315 @@ async fn evm_create_with_a_registered_validator_that_now_reverts_on_the_signer_r
     .await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
     assert_eq!(listed.body["proposals"], json!([]), "{}", listed.body);
+}
+
+/// An address no other test uses, in this run or an earlier one on the same
+/// Anvil.
+fn fresh_address(round: u64) -> String {
+    format!("0x{}", hex::encode(&fresh_hash(round)[12..]))
+}
+
+/// Registers `account` with `validator`, acting as `wallet`.
+async fn register_account(
+    base: &str,
+    wallet: &Wallet,
+    token: &str,
+    account: &str,
+    validator: &str,
+) -> common::Reply {
+    post(
+        base,
+        "/evm/accounts",
+        json!({
+            "network": CHAIN,
+            "account_address": account,
+            "multisig_validator_address": validator,
+            "signer_id": wallet.address,
+        }),
+        Some(token),
+    )
+    .await
+}
+
+/// Proposes a fresh operation on `account` as `wallet`.
+async fn create_on(
+    base: &str,
+    wallet: &Wallet,
+    token: &str,
+    account: &str,
+    round: u64,
+) -> common::Reply {
+    let hash = fresh_hash(round);
+    post(
+        base,
+        "/evm/proposals",
+        json!({
+            "account_id": format!("evm:{CHAIN}:{account}"),
+            "signer_id": wallet.address,
+            "user_op_hash": format!("0x{}", hex::encode(hash)),
+            "nonce": fresh_nonce(round).to_string(),
+            "ttl_seconds": 3600,
+            "payload": "{\"user_operation\":\"opaque\"}",
+            "signature": {"kind": "ecdsa", "value": sign(wallet, &hash)},
+        }),
+        Some(token),
+    )
+    .await
+}
+
+/// Points the mock account's only storage slot, its installed validator, at
+/// `validator`. Hold `finality_window()` and mine after it.
+async fn install_only(account: &str, validator: &str) {
+    let slot = format!("0x{:0>64}", &validator[2..]);
+    let reply: Value = reqwest::Client::new()
+        .post(env("EVM_LOCAL_RPC_URL"))
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "anvil_setStorageAt", "params": [account, "0x0", slot]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        reply.get("error").is_none(),
+        "anvil_setStorageAt failed: {reply}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_registration_with_another_installed_validator_keeps_the_registered_one() {
+    // This test's own "account" that answers 1 (true) to every call, so both
+    // of its validators (copies of the fixture validator's code) count as
+    // installed, each configured with `a` for that account.
+    let fake_account = fresh_address(1);
+    let (first, second) = (fresh_address(2), fresh_address(3));
+    let a = wallet(0x44);
+    let validator_code = code_at(&env("EVM_LOCAL_VALIDATOR")).await;
+    let window = finality_window().await;
+    set_code(&fake_account, "0x600160005260206000f3").await;
+    for validator in [&first, &second] {
+        set_code(validator, &validator_code).await;
+        configure_validator(validator, &fake_account, &[&a.address], 1).await;
+    }
+    mine(1).await;
+    drop(window);
+
+    let base = start().await;
+    let token = session(&base, &a).await;
+    let registered = register_account(&base, &a, &token, &fake_account, &first).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+
+    let refused = register_account(&base, &a, &token, &fake_account, &second).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "account_settings_conflict");
+
+    // The account is still registered with the first validator.
+    let created = create_on(&base, &a, &token, &fake_account, 1).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(
+        created.body["signer_snapshot"]["multisig_validator_address"],
+        first.as_str()
+    );
+    let again = register_account(&base, &a, &token, &fake_account, &first).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["created_at"], registered.body["created_at"]);
+}
+
+/// The proposal ids of `account` the session of `token` is shown.
+async fn listed_ids(base: &str, token: &str, account: &str) -> Vec<Value> {
+    let listed = get(
+        base,
+        &format!("/evm/proposals?account_id=evm:{CHAIN}:{account}"),
+        token,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    listed.body["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["proposal_id"].clone())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_registration_follows_an_account_that_moved_to_another_validator() {
+    // This test's own account, a copy of the fixture account's code, whose
+    // only installed validator is its storage slot: first the fixture
+    // validator with signers `a` and `b`, then a copy of its code at another
+    // address with signers `c` and `d`.
+    let account = fresh_address(11);
+    let first = env("EVM_LOCAL_VALIDATOR");
+    let second = fresh_address(12);
+    let (a, b) = (wallet(0x44), wallet(0x45));
+    let (c, d) = (wallet(0x49), wallet(0x4a));
+    let account_code = code_at(&env("EVM_LOCAL_ACCOUNT")).await;
+    let validator_code = code_at(&first).await;
+    let window = finality_window().await;
+    set_code(&account, &account_code).await;
+    install_only(&account, &first).await;
+    configure_validator(&first, &account, &[&a.address, &b.address], 2).await;
+    mine(1).await;
+    drop(window);
+
+    let base = start().await;
+    let (ta, tc, td) = (
+        session(&base, &a).await,
+        session(&base, &c).await,
+        session(&base, &d).await,
+    );
+    let registered = register_account(&base, &a, &ta, &account, &first).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    let before = create_on(&base, &a, &ta, &account, 11).await;
+    assert_eq!(before.status, StatusCode::OK, "{}", before.body);
+    assert_eq!(
+        before.body["signer_snapshot"]["multisig_validator_address"],
+        first.as_str()
+    );
+
+    // The account installs the second validator and uninstalls the first.
+    let window = finality_window().await;
+    set_code(&second, &validator_code).await;
+    configure_validator(&second, &account, &[&c.address, &d.address], 2).await;
+    install_only(&account, &second).await;
+    mine(1).await;
+    drop(window);
+
+    // A signer of the first validator only cannot register the second, so
+    // nothing is replaced.
+    let outsider = register_account(&base, &a, &ta, &account, &second).await;
+    assert_eq!(outsider.status, StatusCode::FORBIDDEN, "{}", outsider.body);
+    assert_eq!(outsider.body["code"], "signer_not_authorized");
+    let stuck = create_on(&base, &a, &ta, &account, 12).await;
+    assert_eq!(stuck.status, StatusCode::BAD_REQUEST, "{}", stuck.body);
+    assert_eq!(stuck.body["code"], "evm_validator_not_installed");
+
+    let moved = register_account(&base, &c, &tc, &account, &second).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["multisig_validator_address"], second.as_str());
+    assert_eq!(moved.body["created_at"], registered.body["created_at"]);
+
+    // Registering again with the stored validator is an ordinary
+    // registration.
+    let again = register_account(&base, &d, &td, &account, &second).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["created_at"], registered.body["created_at"]);
+
+    let after = create_on(&base, &c, &tc, &account, 13).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.body);
+    assert_eq!(
+        after.body["signer_snapshot"]["multisig_validator_address"],
+        second.as_str()
+    );
+
+    // The proposal created under the first validator is kept, and shown to
+    // the signers recorded on it only.
+    let seen_by_c = listed_ids(&base, &tc, &account).await;
+    assert!(
+        seen_by_c.contains(&after.body["proposal_id"]),
+        "{seen_by_c:?}"
+    );
+    assert!(
+        !seen_by_c.contains(&before.body["proposal_id"]),
+        "{seen_by_c:?}"
+    );
+    let seen_by_a = listed_ids(&base, &ta, &account).await;
+    assert!(
+        seen_by_a.contains(&before.body["proposal_id"]),
+        "{seen_by_a:?}"
+    );
+    assert!(
+        !seen_by_a.contains(&after.body["proposal_id"]),
+        "{seen_by_a:?}"
+    );
+
+    // The first validator is no longer installed: registering with it again
+    // is refused before the stored registration is looked at.
+    let old = register_account(&base, &a, &ta, &account, &first).await;
+    assert_eq!(old.status, StatusCode::BAD_REQUEST, "{}", old.body);
+    assert_eq!(old.body["code"], "evm_validator_not_installed");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, Anvil and a local Stellar network: scripts/test-e2e.sh"]
+async fn evm_registration_whose_stored_settings_changed_after_its_chain_reads_is_refused() {
+    // This test's own account, whose only installed validator is its storage
+    // slot: first validator A (signer `a`), then validator B (signer `c`).
+    let account = fresh_address(31);
+    let (validator_a, validator_b) = (fresh_address(32), fresh_address(33));
+    let (a, c) = (wallet(0x44), wallet(0x49));
+    let account_code = code_at(&env("EVM_LOCAL_ACCOUNT")).await;
+    let validator_code = code_at(&env("EVM_LOCAL_VALIDATOR")).await;
+    let window = finality_window().await;
+    set_code(&account, &account_code).await;
+    install_only(&account, &validator_a).await;
+    for (validator, signer) in [(&validator_a, &a), (&validator_b, &c)] {
+        set_code(validator, &validator_code).await;
+        configure_validator(validator, &account, &[&signer.address], 1).await;
+    }
+    mine(1).await;
+    drop(window);
+
+    // R1 goes through a coordinator whose RPC is held at its first
+    // `eth_call`, after it pinned the block where A is installed; R2 goes
+    // through another coordinator on the same database.
+    let proxy = RpcProxy::start(&env("EVM_LOCAL_RPC_URL")).await;
+    let held = start_with(StartOptions {
+        evm_rpc_urls: Some(vec![proxy.url.clone()]),
+        ..StartOptions::default()
+    })
+    .await;
+    let direct = start().await;
+    let (ta_held, ta, tc) = (
+        session(&held, &a).await,
+        session(&direct, &a).await,
+        session(&direct, &c).await,
+    );
+    let registered = register_account(&direct, &a, &ta, &account, &validator_a).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+
+    proxy.set(Mode::HeldCalls);
+    let r1 = tokio::spawn({
+        let (held, account, validator_a) = (held.clone(), account.clone(), validator_a.clone());
+        async move { register_account(&held, &a, &ta_held, &account, &validator_a).await }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while proxy.held() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "R1 never reached its chain reads"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // The account moves to B, and R2 replaces A with B. Anvil serves the
+    // latest block from its live state, so a block is mined first to keep
+    // the state R1 pinned.
+    let window = finality_window().await;
+    mine(1).await;
+    install_only(&account, &validator_b).await;
+    mine(1).await;
+    drop(window);
+    let r2 = register_account(&direct, &c, &tc, &account, &validator_b).await;
+    assert_eq!(r2.status, StatusCode::OK, "{}", r2.body);
+    assert_eq!(r2.body["multisig_validator_address"], validator_b.as_str());
+
+    // R1's reads, pinned to the block where A was installed, now complete.
+    proxy.set(Mode::Forward);
+    proxy.release();
+    let r1 = r1.await.unwrap();
+    assert_eq!(r1.status, StatusCode::CONFLICT, "{}", r1.body);
+    assert_eq!(r1.body["code"], "account_settings_conflict");
+
+    // B is still the stored validator.
+    let created = create_on(&direct, &c, &tc, &account, 31).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(
+        created.body["signer_snapshot"]["multisig_validator_address"],
+        validator_b.as_str()
+    );
 }
 
 #[tokio::test]

@@ -2,7 +2,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use coordinator_core::auth::guard::SessionGuard;
-use coordinator_core::proposals::store::{CreateOutcome, ProposalLimits, ProposalStore};
+use coordinator_core::proposals::store::{
+    CreateOutcome, ProposalLimits, ProposalStore, ReplaceOutcome,
+};
 use coordinator_core::secret::{CredentialUrl, session_digest};
 use coordinator_core::storage::encryption::{self, ColumnCipher, KeyProvider};
 use coordinator_core::storage::schema::{accounts, proposals, session_signers, sessions};
@@ -242,6 +244,71 @@ async fn sensitive_columns_are_sealed_at_rest_and_open_through_the_store() {
         ProposalStore::load(&wrong_key_reader, &account.account_id, "p1").await,
         Err(CommonError::StorageError { .. })
     ));
+
+    drop(conn);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: scripts/test-postgres.sh"]
+async fn replaced_settings_are_sealed_and_compared_opened() {
+    let db = FreshDb::new("replace").await;
+    let columns = encryption::prepare(&db.pool, Some(provider(1, "k1")))
+        .await
+        .unwrap();
+    let store =
+        ProposalStore::new(db.pool.clone(), ProposalLimits::default()).with_encryption(columns);
+    let guard = session(&db.pool, "token-a", "a").await;
+    let account = AccountTarget {
+        account_id: format!("{FAMILY}:{NETWORK}:CACCOUNT"),
+        network: NETWORK.into(),
+        address: "CACCOUNT".into(),
+    };
+    let old = json!({"secret_setting": "old"});
+    let new = json!({"secret_setting": "new"});
+    let created_at = store.register(&guard, &account, old.clone()).await.unwrap();
+
+    assert_eq!(
+        store
+            .replace_settings(&guard, &account, 1, new.clone())
+            .await
+            .unwrap_err(),
+        CommonError::AccountSettingsConflict,
+        "a revision the account does not have"
+    );
+    assert_eq!(
+        store
+            .replace_settings(&guard, &account, 0, new.clone())
+            .await
+            .unwrap(),
+        ReplaceOutcome::Replaced(created_at)
+    );
+    let row = store.account(&account.account_id).await.unwrap().unwrap();
+    assert_eq!(
+        row.settings, new,
+        "the sealed settings open to the new ones"
+    );
+    assert_eq!(row.settings_revision, 1);
+    // The stored settings are compared opened: equal ones are kept.
+    assert_eq!(
+        store
+            .replace_settings(&guard, &account, 0, new.clone())
+            .await
+            .unwrap(),
+        ReplaceOutcome::AlreadyStored(created_at)
+    );
+
+    let mut conn = db.pool.get().await.unwrap();
+    let raw_settings: Value = accounts::table
+        .select(accounts::settings)
+        .first(&mut conn)
+        .await
+        .unwrap();
+    assert!(raw_settings.get("ct").is_some(), "{raw_settings}");
+    assert!(
+        !raw_settings.to_string().contains("secret_setting"),
+        "the replaced settings are stored sealed"
+    );
 
     drop(conn);
     db.drop().await;

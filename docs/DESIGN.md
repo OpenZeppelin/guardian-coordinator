@@ -93,7 +93,7 @@ packages/
 | Account id | prefix routing (`stellar:`, `evm:`) | parse and canonicalize the rest |
 | Login | nonce, times, deployment id; single-use challenges; bounds; sessions; cookies | challenge view, signer id syntax, proof verification, chain checks after the proof |
 | Acting signer | checks `signer_id` is a signer of the session | none |
-| Registration | idempotent record, pause fields | request body, chain checks, settings to store (EVM: the validator) |
+| Registration | idempotent record, pause fields, replacing superseded settings | request body, chain checks, settings to store (EVM: the validator), whether stored settings are superseded |
 | Create | idempotency by id, atomic insert, payload size, pause gate, limits on active proposals | facts and proposal id, snapshot read, first-signature check, observation key |
 | Membership | through `SnapshotView` | snapshot contents |
 | Approve | one signature per signer, atomic insert, pause gate | signature structure, verification, chain checks |
@@ -290,7 +290,7 @@ row that expired meanwhile as still active, which errs toward the cap.
 | Verify (join) | lock the presented session; check token, expiry, revocation and signer count; consume the challenge and add its signer, rotating the token for a new signer |
 | Initial login | with no cookie: consume the challenge and create the session with its signer |
 | Logout | lock the session, recheck its token, remove the signer or revoke |
-| Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference) |
+| Registration | recheck the session; insert, or validate existing settings without overwriting them or the pause (`409 account_settings_conflict` on a difference). The stored settings and their revision are read before the chain checks. A registration with the settings read is an ordinary one, and stored settings that changed in between answer `409 account_settings_conflict`. One with other settings asks the family whether the settings read are superseded (EVM: the account answers `false` for the stored validator, read at the block number the new validator was checked at), read from chain outside any transaction; if so, a transaction locks the account: stored settings that already equal the new ones (another registration replaced them first) are an ordinary registration; otherwise it checks the settings revision is still the one read (`409 account_settings_conflict` otherwise), rechecks the session and the pause (`GUARDIAN_ACCOUNT_PAUSED`), and replaces the settings and the registrant and increments the revision. The account's proposals are not deleted or changed (Known limitations) |
 | Create | recheck session and pause; lock the account; delete the account's expired proposals; return an existing proposal before the cap; refuse an admitted expiry that has passed; count against the cap, then the proposer's share, then the proposer's distinct observation keys against half the family's limit and the account's against the limit; insert the instance and first signature together |
 | Approve | recheck session, pause and membership; insert against the instance (`proposal_already_signed` on a duplicate) |
 | Cancel | recheck session, pause and proposer; delete the loaded instance |
@@ -379,7 +379,7 @@ affects.
 | PROP-17 | A default cap of 100 active proposals per account, of which each proposer may hold half (at a cap of 1, the whole cap); a refused create first removes executed and expired proposals, page by page until it fits, and either refusal is `pending_proposals_limit` (409) at step 13 of PROP-19 |
 | REG-4, LIM-9, STATUS-4 | For account code listed in `account_wasm_hashes`, registration reads rules from contract storage, ids up to 1000, not only 0 to 31; `/status` lists the hashes |
 | REG-3 | `stellar_account_code_unsupported` with reason `too_many_rules` when listed code has rule ids past 1000 |
-| REG-7 | `409 account_settings_conflict` when an account is registered again with different settings |
+| REG-7 | `409 account_settings_conflict` when an account is registered again with different settings. EVM only: a registration with another validator (which passed the usual checks) replaces the stored one, read before those checks, when the account answers `false` to `isModuleInstalled` for it and the settings revision is still the one read, unless the account is paused; proposals created under the previous validator are kept for the signers recorded on them, count against the account's limits and cannot execute while that validator is not installed (Known limitations). Stellar is unchanged |
 | ERR-1 | `404 not_found` for a path that is no operation; every rejected body is `400 invalid_input`, including a wrong `Content-Type` |
 | PROP read and approve errors | A non-member gets `404 proposal_not_found`, not `403 signer_not_authorized`, so proposal ids cannot be probed |
 | PROP-3, duplicate create | `409 proposal_payload_conflict` when a create names an existing id with another payload |
@@ -402,9 +402,29 @@ affects.
   cannot create or approve, which need signatures over the proposal's
   digest. Passkeys are not affected: WebAuthn binds the relying party.
 - EVM: no setting for the finality block tag on chains without `finalized`;
-  no operator reset for an account whose validator changed; lifecycle reads
-  are not batched with multicall (one `getNonce` per nonce key in each
-  observed page, which is why an account's active proposals may hold at most
-  8 keys: Admission above).
+  lifecycle reads are not batched with multicall (one `getNonce` per nonce
+  key in each observed page, which is why an account's active proposals may
+  hold at most 8 keys: Admission above).
+- EVM: an account that moves to another validator is registered with it
+  again only once the previous one is uninstalled (while both are
+  installed, the registered one stays). The stored validator and its
+  settings revision are read from the database before the chain checks; a
+  registration whose stored settings changed in between answers `409
+  account_settings_conflict`, and a replacement applies only while the
+  revision is the one read. On chain, the stored validator is read at the
+  same block number as the new validator's checks: the latest block when
+  registration read it, which is not a finalized block, so a reorg can
+  change what that number refers to between the reads. Only an explicit
+  "not installed" answer (`false`) replaces it: a revert or an empty answer
+  keeps it. Two registrations replacing with the same validator both
+  succeed. Replacing
+  the registration does not delete or invalidate proposals created under
+  the previous validator. Each stays visible to the signers recorded on it,
+  who can still approve it, and its proposer can still cancel it; signers
+  of the new validator who are not recorded on it do not see it. Such
+  proposals count against the account's proposal limits (the cap, the
+  proposer's share and the nonce-key limits) until they expire, are
+  cancelled or their nonce is used, and they cannot execute while that
+  validator is not installed on the account.
 - A shared Postgres is the only coordination between replicas; rate limits are
   per process, divided by `GUARDIAN_MAX_REPLICAS`.
