@@ -11,7 +11,7 @@ once. It follows each production recommendation:
 | Storage encryption at rest | `GUARDIAN_STORAGE_ENCRYPTION_KEY` (on AWS, `GUARDIAN_STORAGE_ENCRYPTION_KEY_SECRET_ID`); set before the first start |
 | HTTPS in front, server not exposed | Caddy terminates TLS on 443 and is the only way in; cookies are `Secure` |
 | Rate limits keyed on the real client | Caddy sets `X-Forwarded-For` to the client it sees and trusts no incoming one; `GUARDIAN_MAX_REPLICAS` is set |
-| Explicit browser origins | `GUARDIAN_CORS_ALLOWED_ORIGINS`, https only |
+| Explicit browser origins | `GUARDIAN_CORS_ALLOWED_ORIGINS`, required and https only; the stack's own origin when no browser app calls it |
 | Protected metrics | `GUARDIAN_METRICS_BEARER_TOKEN`; published on the host's loopback only |
 | A deployment id per deployment | `GUARDIAN_DEPLOYMENT_ID` is the public host name |
 | A clean shutdown | `stop_grace_period` exceeds the ready delay plus the grace period |
@@ -37,7 +37,8 @@ curl -sk https://localhost/ready           # -k: Caddy's local CA for localhost
 
 With other host ports (`COORDINATOR_HTTPS_PORT`), use the https port
 directly (`https://localhost:8443`): Caddy's redirect from http names the
-default port.
+default port. Put that port in `GUARDIAN_CORS_ALLOWED_ORIGINS` too
+(`https://localhost:8443`).
 
 With `COORDINATOR_DOMAIN=localhost` Caddy issues its own certificate, which
 browsers and clients do not trust until you trust Caddy's root
@@ -51,7 +52,10 @@ Real production also needs:
 - **Your networks.** `stellar.config.json` and `evm.config.json` serve
   Stellar testnet and Sepolia through public, rate-limited RPCs. Replace them
   with the networks you serve (mainnet) and provider RPC URLs, and set
-  `COORDINATOR_DOMAIN` and `GUARDIAN_DEPLOYMENT_ID` to the public host name.
+  `COORDINATOR_DOMAIN` and `GUARDIAN_DEPLOYMENT_ID` to the public host name
+  and `GUARDIAN_CORS_ALLOWED_ORIGINS` to the https origins of your browser
+  apps, or with none to the coordinator's own (`https://<host name>`, with
+  the port when it is not 443).
 - **Certificate renewal.** `gen-certs.sh` certificates last 365 days; after
   that the database connection fails. Renew before then, or use a managed
   database with its provider's CA. Keep `certs/ca.key` off the host once the

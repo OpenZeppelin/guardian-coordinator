@@ -132,6 +132,14 @@ pub fn production_problems(inputs: &ProductionInputs<'_>) -> Vec<String> {
                 .to_string(),
         );
     }
+    // Unset, any web page could make its visitors' browsers call the API and
+    // read the answers. An empty value is refused before this check.
+    if inputs.cors_origins.is_none() {
+        problems.push(
+            "GUARDIAN_CORS_ALLOWED_ORIGINS must be set to the https origins of the browser apps that call the API (with none, the coordinator's own public origin); unset allows any origin"
+                .to_string(),
+        );
+    }
     for (name, raw) in [
         ("GUARDIAN_CORS_ALLOWED_ORIGINS", &inputs.cors_origins),
         ("GUARDIAN_OPERATOR_ORIGINS", &inputs.operator_origins),
@@ -217,6 +225,19 @@ mod tests {
             );
         }
         assert!(!problems.iter().any(|p| p.contains("ok.example")));
+    }
+
+    #[test]
+    fn unset_cors_origins_are_refused() {
+        let l = limits();
+        let mut inputs = good(&l);
+        inputs.cors_origins = None;
+        let problems = production_problems(&inputs);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("GUARDIAN_CORS_ALLOWED_ORIGINS must be set"),
+            "{problems:?}"
+        );
     }
 
     #[test]

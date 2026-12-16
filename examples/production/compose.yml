@@ -8,7 +8,8 @@
 #
 # GUARDIAN_ENV=prod refuses to start unless the database uses
 # sslmode=verify-full, storage encryption is on, GUARDIAN_MAX_REPLICAS is
-# set, cookies are Secure, rate limits are on and origins are https, and
+# set, cookies are Secure, rate limits are on, GUARDIAN_CORS_ALLOWED_ORIGINS
+# is set and origins are https, and
 # lists every problem at once. The bundled Postgres has TLS but no backups or
 # replication: for real production use a managed database and start only the
 # coordinator and the proxy (docker compose up -d coordinator proxy, after

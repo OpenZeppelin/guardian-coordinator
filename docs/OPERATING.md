@@ -61,7 +61,9 @@ it checks:
   `SameSite=Strict`: the API host must be same-site with every browser
   client origin (for example `coordinator.example.com` and
   `app.example.com`) and with any operator console origin in
-  `GUARDIAN_OPERATOR_ORIGINS`.
+  `GUARDIAN_OPERATOR_ORIGINS`. `GUARDIAN_ENV=prod` refuses to start without
+  `GUARDIAN_CORS_ALLOWED_ORIGINS`: list the browser client origins, or, with
+  none, the coordinator's own public origin.
 - **Egress to every RPC URL**, on its port.
 - **Enough database connections.** Each replica holds up to
   `GUARDIAN_DB_POOL_MAX_SIZE` (default 16) pooled connections, plus one per

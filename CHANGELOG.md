@@ -21,6 +21,12 @@ use it.
 
 ### Server
 
+- **Breaking**: under `GUARDIAN_ENV=prod` the server refuses to start when
+  `GUARDIAN_CORS_ALLOWED_ORIGINS` is unset, which allowed any web page to
+  call the API from its visitors' browsers. Requires a configuration change:
+  set `GUARDIAN_CORS_ALLOWED_ORIGINS` to the https origins of the browser
+  apps, or, with none, to the coordinator's own public origin. Outside prod
+  nothing changes.
 - **Breaking** (EVM): an account's active proposals may use at most 8
   distinct nonce keys (the nonce's high 192 bits), and one proposer's
   active proposals at most 4, with or without
