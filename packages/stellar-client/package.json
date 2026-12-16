@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@openzeppelin/guardian-coordinator-client-core": "0.1.0",
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.1",
     "@stellar/stellar-sdk": "17.4.0",
     "@types/node": "20.19.43",
     "esbuild": "0.28.2",
