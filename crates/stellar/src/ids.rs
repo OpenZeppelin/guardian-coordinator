@@ -45,9 +45,14 @@ pub fn network_id(passphrase: &str) -> [u8; 32] {
     Sha256::digest(passphrase.as_bytes()).into()
 }
 
+/// `Strkey::to_string` returns a fixed-capacity string, not a `String`.
+fn encode_strkey(key: Strkey) -> String {
+    key.to_string().as_str().to_owned()
+}
+
 fn canonical_strkey(raw: &str) -> Option<Strkey> {
     let key = Strkey::from_string(raw).ok()?;
-    (key.to_string() == raw).then_some(key)
+    (key.to_string().as_str() == raw).then_some(key)
 }
 
 pub fn account_key(raw: &str) -> Option<[u8; 32]> {
@@ -69,7 +74,7 @@ impl ContractAddress {
     }
 
     pub fn to_strkey(&self) -> String {
-        Strkey::Contract(Contract(self.0)).to_string()
+        encode_strkey(Strkey::Contract(Contract(self.0)))
     }
 
     pub fn to_sc_address(&self) -> ScAddress {
@@ -174,7 +179,8 @@ impl SignerId {
                     Strkey::Contract(_)
                     | Strkey::MuxedAccountEd25519(_)
                     | Strkey::ClaimableBalance(_)
-                    | Strkey::LiquidityPool(_),
+                    | Strkey::LiquidityPool(_)
+                    | Strkey::MuxedContract(_),
                 ) => Ok(SignerId::Delegated(DelegatedAddress::Other(
                     address.to_owned(),
                 ))),
@@ -267,7 +273,7 @@ impl fmt::Display for SignerId {
 pub fn address_strkey(address: &ScAddress) -> String {
     match delegated_address(address) {
         DelegatedAddress::Account(key) => {
-            Strkey::PublicKeyEd25519(ed25519::PublicKey(key)).to_string()
+            encode_strkey(Strkey::PublicKeyEd25519(ed25519::PublicKey(key)))
         }
         DelegatedAddress::Other(strkey) => strkey,
     }
@@ -279,23 +285,28 @@ fn delegated_address(address: &ScAddress) -> DelegatedAddress {
             DelegatedAddress::Account(*key)
         }
         ScAddress::Contract(ContractId(Hash(id))) => {
-            DelegatedAddress::Other(Strkey::Contract(Contract(*id)).to_string())
+            DelegatedAddress::Other(encode_strkey(Strkey::Contract(Contract(*id))))
         }
-        ScAddress::MuxedAccount(muxed) => DelegatedAddress::Other(
+        ScAddress::MuxedAccount(muxed) => DelegatedAddress::Other(encode_strkey(
             Strkey::MuxedAccountEd25519(ed25519::MuxedAccount {
                 ed25519: muxed.ed25519.0,
                 id: muxed.id,
-            })
-            .to_string(),
-        ),
+            }),
+        )),
         ScAddress::ClaimableBalance(ClaimableBalanceId::ClaimableBalanceIdTypeV0(Hash(id))) => {
-            DelegatedAddress::Other(
-                Strkey::ClaimableBalance(stellar_strkey::ClaimableBalance::V0(*id)).to_string(),
-            )
+            DelegatedAddress::Other(encode_strkey(Strkey::ClaimableBalance(
+                stellar_strkey::ClaimableBalance::V0(*id),
+            )))
         }
-        ScAddress::LiquidityPool(PoolId(Hash(id))) => DelegatedAddress::Other(
-            Strkey::LiquidityPool(stellar_strkey::LiquidityPool(*id)).to_string(),
-        ),
+        ScAddress::LiquidityPool(PoolId(Hash(id))) => DelegatedAddress::Other(encode_strkey(
+            Strkey::LiquidityPool(stellar_strkey::LiquidityPool(*id)),
+        )),
+        ScAddress::MuxedContract(muxed) => DelegatedAddress::Other(encode_strkey(
+            Strkey::MuxedContract(stellar_strkey::MuxedContract {
+                contract_id: muxed.contract_id.0.0,
+                id: muxed.id,
+            }),
+        )),
     }
 }
 
@@ -338,5 +349,43 @@ pub fn classify(
             }
             _ => SignerKind::Unsupported,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stellar_xdr::{MuxedContract, ScSymbol, ScVec};
+
+    use super::*;
+
+    /// Encoded by @stellar/stellar-sdk 17.4.0: contract id 32 x 0x07, id 9.
+    const MUXED_CONTRACT: &str =
+        "WADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOAAAAAAAAAAABEHN4";
+
+    #[test]
+    fn a_muxed_contract_address_is_read_and_unsupported_as_a_signer() {
+        let address = ScAddress::MuxedContract(MuxedContract {
+            id: 9,
+            contract_id: ContractId(Hash([7; 32])),
+        });
+        assert_eq!(address_strkey(&address), MUXED_CONTRACT);
+
+        let on_chain = SignerId::from_scval(&ScVal::Vec(Some(ScVec(
+            vec![
+                ScVal::Symbol(ScSymbol("Delegated".try_into().unwrap())),
+                ScVal::Address(address),
+            ]
+            .try_into()
+            .unwrap(),
+        ))))
+        .unwrap();
+        let id = format!("delegated:{MUXED_CONTRACT}");
+        assert_eq!(SignerId::parse(&id).unwrap(), on_chain);
+        assert_eq!(on_chain.to_string(), id);
+        assert_eq!(
+            on_chain.local_form(),
+            Err(SignerUnsupportedReason::DelegatedAddressUnsupported)
+        );
+        assert!(ContractAddress::parse(MUXED_CONTRACT).is_none());
     }
 }

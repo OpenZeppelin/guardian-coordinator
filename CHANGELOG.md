@@ -132,9 +132,16 @@ use it.
   the likely cause is a module installed on the account that is not the
   multisig validator. A client that retried `rpc_validation_failed` or
   treated it as an outage sees a request error for this case instead.
+- Stellar: the server reads protocol 30 data (`stellar-xdr` 30), which adds
+  muxed contract addresses (`W...`). An authorization entry that carries one
+  now decodes. As a delegated signer, such an address is refused with
+  `stellar_signer_unsupported`, as contract and muxed account addresses are.
 
 ### Stellar client
 
+- `stellarSignerId` and the response checks accept `delegated:W...` (a muxed
+  contract address, protocol 30) as a well-formed signer id. The server does
+  not support it as a signer.
 - `proposal_network_conflict` is a known error code.
 
 ### EVM client

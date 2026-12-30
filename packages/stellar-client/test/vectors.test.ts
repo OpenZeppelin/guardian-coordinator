@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { Address, xdr } from '@stellar/stellar-sdk';
+import { Address, StrKey, xdr } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { GuardianStellarClient, GuardianStellarClientError } from '../src/index.js';
@@ -13,7 +13,7 @@ import {
   stellarSignerId,
   webauthnSessionChallenge,
 } from '../src/index.js';
-import { stellarProposalIdPreimage } from '../src/ids.js';
+import { isSignerId, signerIdKind, stellarProposalIdPreimage } from '../src/ids.js';
 import { parseChallenge } from '../src/parse.js';
 import { decodeStrkey } from '../src/strkey.js';
 import type { StellarSessionSigner } from '../src/types.js';
@@ -223,5 +223,16 @@ describe('claimable balance strkeys', () => {
     v1[0] = 1;
     expect(decodeStrkey(encodeStrkey('claimable', v0))).not.toBeNull();
     expect(decodeStrkey(encodeStrkey('claimable', v1))).toBeNull();
+  });
+});
+
+describe('muxed contract strkeys (protocol 30)', () => {
+  it('are signer ids of an unsupported kind, as the coordinator reads them', () => {
+    const payload = new Uint8Array(40).fill(7, 0, 32);
+    payload[39] = 9;
+    const address = StrKey.encodeMuxedContract(Buffer.from(payload));
+    expect(decodeStrkey(address)).toEqual({ type: 'muxed-contract', payload });
+    expect(isSignerId(`delegated:${address}`)).toBe(true);
+    expect(signerIdKind(`delegated:${address}`)).toBeNull();
   });
 });

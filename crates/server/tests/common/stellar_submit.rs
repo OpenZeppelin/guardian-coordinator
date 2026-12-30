@@ -175,7 +175,10 @@ impl SourceAccount {
     }
 
     pub fn strkey(&self) -> String {
-        stellar_strkey::ed25519::PublicKey(self.public()).to_string()
+        stellar_strkey::ed25519::PublicKey(self.public())
+            .to_string()
+            .as_str()
+            .to_owned()
     }
 
     pub fn from_env() -> Self {
