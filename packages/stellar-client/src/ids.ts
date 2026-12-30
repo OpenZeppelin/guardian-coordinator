@@ -6,7 +6,7 @@ import { decodeStrkey, strkeyPayload } from './strkey.js';
 
 const NETWORK_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const PROPOSAL_ID_TAG = 'guardian.stellar.proposal.v1';
-const DELEGATED_TYPES = new Set(['account', 'contract', 'muxed', 'claimable', 'pool']);
+const DELEGATED_TYPES = new Set(['account', 'contract', 'muxed', 'claimable', 'pool', 'muxed-contract']);
 
 export const isNetworkName = (value: string): boolean => NETWORK_NAME.test(value);
 export const isContractAddress = (value: string): boolean => strkeyPayload(value, 'contract') !== null;

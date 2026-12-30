@@ -1,6 +1,6 @@
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-export type StrkeyType = 'account' | 'contract' | 'muxed' | 'claimable' | 'pool';
+export type StrkeyType = 'account' | 'contract' | 'muxed' | 'claimable' | 'pool' | 'muxed-contract';
 
 const FORMS: Record<StrkeyType, { version: number; length: number }> = {
   account: { version: 6 << 3, length: 32 },
@@ -8,6 +8,7 @@ const FORMS: Record<StrkeyType, { version: number; length: number }> = {
   muxed: { version: 12 << 3, length: 40 },
   claimable: { version: 1 << 3, length: 33 },
   pool: { version: 11 << 3, length: 32 },
+  'muxed-contract': { version: 22 << 3, length: 40 },
 };
 
 function crc16(bytes: Uint8Array): number {

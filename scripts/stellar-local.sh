@@ -7,7 +7,7 @@ source "${root}/scripts/lib.sh"
 contracts="${root}/crates/stellar/tests/contracts"
 out="${root}/target/stellar-local.env"
 name="coordinator-stellar-local"
-image="stellar/quickstart@sha256:dcb99032d2292c8408d551518edbd23448b5c7d8a8999211157ac4d3d6a1f56f"
+image="stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c"
 rpc_url="http://localhost:8000/rpc"
 passphrase="Standalone Network ; February 2017"
 signer_a="d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48"
@@ -18,7 +18,7 @@ passkey_key_data="046ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594
 
 if ! docker ps --format '{{.Names}}' | grep -qx "${name}"; then
   docker rm -f "${name}" >/dev/null 2>&1 || true
-  docker run -d --name "${name}" -p 127.0.0.1:8000:8000 "${image}" --local --protocol-version 29 >/dev/null
+  docker run -d --name "${name}" -p 127.0.0.1:8000:8000 "${image}" --local --protocol-version 30 >/dev/null
 fi
 
 for _ in $(seq 1 120); do

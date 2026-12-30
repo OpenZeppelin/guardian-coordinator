@@ -17,8 +17,10 @@ impl Wallet {
 
     pub fn from_seed(seed: [u8; 32]) -> Self {
         let signing = SigningKey::from_bytes(&seed);
-        let address =
-            stellar_strkey::ed25519::PublicKey(signing.verifying_key().to_bytes()).to_string();
+        let address = stellar_strkey::ed25519::PublicKey(signing.verifying_key().to_bytes())
+            .to_string()
+            .as_str()
+            .to_owned();
         Self { signing, address }
     }
 
