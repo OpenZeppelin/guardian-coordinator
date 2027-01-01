@@ -2,7 +2,7 @@
 # the compromised eMudhra intermediates.
 ARG MIN_CA_CERTIFICATES_VERSION=20250419~deb12u2
 
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS builder
 ARG MIN_CA_CERTIFICATES_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libpq-dev \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "$MIN_CA_CERTIFICATES_VERSION" \
@@ -24,7 +24,7 @@ RUN case "$FAMILIES" in ""|*[!a-z,]*) echo "FAMILIES must be comma-separated fam
     && cargo build --release --locked -p coordinator-server --bin guardian-coordinator \
        --no-default-features --features "$FAMILIES"
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG MIN_CA_CERTIFICATES_VERSION
 ARG GUARDIAN_GIT_COMMIT=unknown
 ARG FAMILIES=stellar,evm
