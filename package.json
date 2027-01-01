@@ -17,8 +17,8 @@
   },
   "license": "AGPL-3.0-only",
   "devDependencies": {
-    "@stellar/freighter-api": "6.0.1",
-    "@stellar/stellar-sdk": "17.4.0"
+    "@stellar/freighter-api": "6.0.2",
+    "@stellar/stellar-sdk": "17.5.0"
   },
   "overrides": {
     "axios": "1.23.0",
